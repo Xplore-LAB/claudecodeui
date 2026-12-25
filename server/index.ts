@@ -51,7 +51,7 @@ import browserUseRoutes from './modules/browser-use/browser-use.routes.js';
 import { paperLibraryRoutes } from './modules/paper-library/index.js';
 import { assetsRoutes } from './modules/assets/index.js';
 import { wechatArticlesRoutes } from './modules/wechat-articles/index.js';
-import { fileTreeRoutes } from './modules/file-tree/index.js';
+import { browserDownloadRoutes, fileTreeRoutes } from './modules/file-tree/index.js';
 import { worktreesRoutes } from './modules/worktrees/index.js';
 import browserUseMcpRoutes from './modules/browser-use/browser-use-mcp.routes.js';
 import { browserUseService } from './modules/browser-use/browser-use.service.js';
@@ -184,6 +184,8 @@ app.use('/api', validateApiKey);
 app.use('/api/auth', authRoutes);
 
 // File Tree API Routes (protected)
+// The download router authenticates preparation by bearer and retrieval by a per-file cookie.
+app.use('/api/file-tree/downloads', browserDownloadRoutes);
 app.use('/api/file-tree', authenticateToken, fileTreeRoutes);
 
 // Projects API Routes (protected)

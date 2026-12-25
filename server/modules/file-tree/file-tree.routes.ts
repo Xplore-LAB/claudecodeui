@@ -6,6 +6,7 @@ import type {
   FileTreeServices,
   FileTreeUploadedFile,
 } from '@/shared/types.js';
+import type { createBrowserDownloadService } from '@/modules/file-tree/services/browser-download.service.js';
 import { previewWorkspacePdfPage } from '@/modules/file-tree/services/pdf-page-preview.service.js';
 import { renderPresentationPreview } from '@/modules/file-tree/services/presentation-preview.service.js';
 import { AppError } from '@/shared/utils.js';
@@ -119,6 +120,94 @@ function createRouteHandler(
   };
 }
 
+function streamFile(request: Request, response: Response, file: Awaited<ReturnType<FileTreeServices['openFile']>>,
+  logger: FileTreeLogger, filename?: string) {
+  if (filename) {
+    response.attachment(filename);
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  }
+  response.setHeader('Content-Type', filename ? 'application/octet-stream' : file.contentType);
+  response.setHeader('Accept-Ranges', 'bytes');
+  response.setHeader('Cache-Control', 'no-store, no-transform');
+  if (file.etag) response.setHeader('ETag', file.etag);
+  if (file.range) {
+    const { start, end } = file.range;
+    response.status(206);
+    response.setHeader('Content-Range', `bytes ${start}-${end}/${file.size}`);
+    response.setHeader('Content-Length', end - start + 1);
+  } else if (filename || file.contentType === 'application/pdf') {
+    response.setHeader('Content-Length', file.size);
+  }
+  // Keep open-ended previews for growing files. Downloads advertise the exact length.
+  response.setHeader('X-CloudCLI-File-Size', file.size);
+  response.on('close', () => file.stream.destroy());
+  file.stream.on('error', (error) => {
+    logger.error('Error streaming File Tree content', error);
+    if (response.destroyed || response.writableEnded) return;
+    if (!response.headersSent) {
+      response.removeHeader('Content-Disposition');
+      response.removeHeader('Content-Length');
+      response.removeHeader('Content-Range');
+      response.status(500).json({ error: 'Error reading file' });
+    } else {
+      response.destroy();
+    }
+  });
+  if (response.destroyed || request.method === 'HEAD') {
+    file.stream.destroy();
+    response.end();
+    return;
+  }
+  file.stream.pipe(response);
+}
+
+/** Mounted by File Tree before the normal bearer-only routes so a browser can use its file-scoped cookie. */
+export function createBrowserDownloadRouter(
+  downloads: ReturnType<typeof createBrowserDownloadService>,
+  authenticate: RequestHandler,
+  logger: FileTreeLogger,
+): express.Router {
+  const router = express.Router();
+  router.use((request, response, next) => {
+    response.setHeader('Cache-Control', 'no-store');
+    const site = request.get('Sec-Fetch-Site');
+    if (site && site !== 'same-origin' && site !== 'none') {
+      response.sendStatus(403);
+      return;
+    }
+    next();
+  });
+  router.post('/:id/prepare', authenticate, createRouteHandler(async (request, response) => {
+    const id = readRequiredString(request.params.id, 'id');
+    const owner = (request as Request & { user?: { id?: number } }).user?.id;
+    if (!owner || request.query.token !== undefined) {
+      response.sendStatus(401);
+      return;
+    }
+    if (!/^[a-f0-9]{32}$/.test(id)) {
+      response.sendStatus(400);
+      return;
+    }
+    const body = readBody(request);
+    const grant = await downloads.prepare(id, owner, readRequiredString(body.projectId, 'projectId'),
+      readRequiredString(body.path, 'path'));
+    const secure = request.secure || request.get('Origin')?.startsWith('https://')
+      || request.get('X-Forwarded-Proto')?.split(',')[0]?.trim() === 'https';
+    // Omit Path so the browser scopes this to the unique transfer directory, including any proxy prefix.
+    response.setHeader('Set-Cookie', `cloudcli_download=${grant.key}; HttpOnly; SameSite=Strict; Max-Age=${grant.seconds}${secure ? '; Secure' : ''}`);
+    response.json({ size: grant.size });
+  }, logger));
+  router.get('/:id/file', createRouteHandler(async (request, response) => {
+    const id = readRequiredString(request.params.id, 'id');
+    const key = /(?:^|;\s*)cloudcli_download=([a-f0-9]{64})(?:;|$)/.exec(request.headers.cookie ?? '')?.[1] ?? '';
+    const { file, filename } = await downloads.open(id, key, request.method === 'HEAD',
+      request.get('Range'), request.get('If-Range'));
+    streamFile(request, response, file, logger, filename);
+  }, logger));
+  return router;
+}
+
 /**
  * Builds the File Tree HTTP router for the server composition root and route tests.
  * Paths are relative to the module's `/api/file-tree` mount point so the
@@ -176,35 +265,7 @@ export function createFileTreeRouter(
   router.get('/projects/:projectId/files/content', createRouteHandler(async (request, response) => {
     const filePath = readRequiredString(request.query.path, 'path', 'Invalid file path');
     const file = await services.openFile(readProjectId(request), filePath, request.get('Range'), request.get('If-Range'));
-    response.setHeader('Content-Type', file.contentType);
-    response.setHeader('Accept-Ranges', 'bytes');
-    response.setHeader('Cache-Control', 'no-store, no-transform');
-    if (file.etag) response.setHeader('ETag', file.etag);
-    if (file.range) {
-      const { start, end } = file.range;
-      response.status(206);
-      response.setHeader('Content-Range', `bytes ${start}-${end}/${file.size}`);
-      response.setHeader('Content-Length', end - start + 1);
-    } else if (file.contentType === 'application/pdf') {
-      response.setHeader('Content-Length', file.size);
-    }
-    // Keep existing open-ended streams for growing files outside ranged transfers.
-    response.setHeader('X-CloudCLI-File-Size', file.size);
-    response.on('close', () => file.stream.destroy());
-    if (response.destroyed || request.method === 'HEAD') {
-      file.stream.destroy();
-      response.end();
-      return;
-    }
-    file.stream.on('error', (error) => {
-      logger.error('Error streaming File Tree content', error);
-      if (!response.headersSent) {
-        response.status(500).json({ error: 'Error reading file' });
-      } else {
-        response.destroy();
-      }
-    });
-    file.stream.pipe(response);
+    streamFile(request, response, file, logger);
   }, logger));
 
   router.put('/projects/:projectId/file', createRouteHandler(async (request, response) => {

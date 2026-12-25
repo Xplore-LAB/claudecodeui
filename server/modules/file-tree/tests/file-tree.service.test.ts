@@ -104,6 +104,8 @@ test('binary downloads bind closed, open and suffix ranges to the file revision'
   const service = createFileTreeService(createDependencies(fs, path.resolve('workspace')));
   const open = (range: string, revision?: string) => service.openFile('project', 'archive.tar.gz', range, revision);
   const first = await open('bytes=0-7');
+  assert.deepEqual(await service.describeDownload('project', 'archive.tar.gz'), { size: 24, etag: first.etag });
+  await assert.rejects(service.describeDownload('project', '../outside.tar.gz'), { statusCode: 403 });
   assert.match(first.etag!, /^"[a-f0-9]+"$/);
   assert.deepEqual(first.range, { start: 0, end: 7 });
   assert.deepEqual((await open('bytes=8-', first.etag)).range, { start: 8, end: 23 });

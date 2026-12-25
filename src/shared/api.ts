@@ -3,7 +3,7 @@ import {
   getStoredAuthToken,
   storeAuthToken,
 } from '@/shared/authToken';
-import { IS_PLATFORM } from '@/shared/utils';
+import { createUuid, IS_PLATFORM } from '@/shared/utils';
 import { readVoiceConfig, voiceConfigHeaders } from '@/shared/voiceConfig';
 import type {
   AgentModelChannelDraft, AgentModelChannelRequest, AndroidNotificationState, ChatAttachment, ConfigurableModelAgent,
@@ -858,6 +858,32 @@ function supportsAndroidBridge(minorVersion: number): boolean {
 }
 
 //----------------- WORKSPACE DOWNLOADS ------------
+
+/** Chat, editor and file tree can hand a single file to the browser without buffering its bytes in the tab. */
+export async function startBrowserDownload(projectId: string, filePath: string, signal?: AbortSignal): Promise<void> {
+  const id = createUuid().replace(/-/g, '');
+  const directory = `/api/file-tree/downloads/${id}`;
+  const prepared = await post(directory + '/prepare', { projectId, path: filePath }, { signal, redirect: 'error' });
+  if (!prepared.ok) throw new ApiRequestError('Could not prepare download', { status: prepared.status });
+  const { size } = await prepared.json() as { size: number };
+  // A navigation cannot add the API Authorization header. Verify its scoped cookie, proxy path and
+  // attachment headers before triggering it, so a sign-in page cannot be saved as the requested file.
+  const href = import.meta.env.BASE_URL.replace(/\/+$/, '') + directory + '/file';
+  const check = await fetch(href, { method: 'HEAD', signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+  if (!check.ok) throw new ApiRequestError('Browser download unavailable', { status: check.status });
+  if (check.status !== 200 || !Number.isSafeInteger(size) || size < 0
+    || check.headers.get('Content-Length') !== String(size)
+    || !/^attachment(?:;|$)/i.test(check.headers.get('Content-Disposition') ?? '')) {
+    throw new ApiRequestError('Unexpected browser download response', { status: 412 });
+  }
+  if (signal?.aborted) throw signal.reason;
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = filePath.split(/[\\/]/).pop() || 'file';
+  link.referrerPolicy = 'no-referrer';
+  document.body.appendChild(link);
+  try { link.click(); } finally { link.remove(); }
+}
 
 /** Bound each request so that a large file never relies on a single long-lived proxy connection. */
 const DOWNLOAD_REQUEST_BYTES = 8 * 1024 * 1024;

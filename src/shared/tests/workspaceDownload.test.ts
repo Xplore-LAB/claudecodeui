@@ -2,11 +2,46 @@ import assert from 'node:assert/strict';
 
 import { afterEach, test, vi } from 'vitest';
 
-import { api, readWorkspaceDownload } from '@/shared/api';
+import { api, readWorkspaceDownload, startBrowserDownload } from '@/shared/api';
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+test('browser download checks the cookie-only response before a single click and keeps the path out of the URL', async () => {
+  const request = vi.fn()
+    .mockResolvedValueOnce(Response.json({ size: 12 }))
+    .mockResolvedValueOnce(new Response(null, { headers: { 'Content-Length': '12', 'Content-Disposition': 'attachment' } }));
+  vi.stubGlobal('fetch', request);
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    assert.equal(this.download, '原始文件.tar.gz');
+    assert.equal(this.getAttribute('href'), request.mock.calls[1][0]);
+    assert.ok(this.isConnected);
+  });
+  await startBrowserDownload('project', '资料/原始文件.tar.gz');
+  assert.equal(click.mock.calls.length, 1);
+  const [[url, init], [href, check]] = request.mock.calls;
+  assert.match(url, /^\/api\/file-tree\/downloads\/[a-f0-9]{32}\/prepare$/);
+  assert.equal(href, url.replace(/prepare$/, 'file'));
+  assert.equal(init.method, 'POST');
+  assert.deepEqual(JSON.parse(init.body), { projectId: 'project', path: '资料/原始文件.tar.gz' });
+  assert.equal(check.method, 'HEAD');
+  assert.equal(check.credentials, 'same-origin');
+  assert.equal(check.headers, undefined);
+});
+
+test('missing cookies or an HTML response never trigger a file save', async () => {
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ size: 10 }))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ size: 10 }))
+    .mockResolvedValueOnce(new Response(null, { headers: { 'Content-Type': 'text/html', 'Content-Length': '10' } }));
+  vi.stubGlobal('fetch', request);
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  await assert.rejects(startBrowserDownload('project', 'a.zip'), { status: 401 });
+  await assert.rejects(startBrowserDownload('project', 'a.zip'), { status: 412 });
+  assert.equal(click.mock.calls.length, 0);
 });
 
 function interval(text: string, start: number, size: number, etag = '"first"') {

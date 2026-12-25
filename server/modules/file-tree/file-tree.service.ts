@@ -377,6 +377,22 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
     return resolvePathInsideProject(projectRoot, targetPath);
   }
 
+  async function describeFile(projectId: string, filePath: string) {
+    const projectRoot = await resolveProjectRoot(projectId);
+    const resolvedPath = await resolveReadablePath(projectRoot, filePath);
+    let stats: FileTreeStats;
+    try {
+      stats = await fileSystem.stat(resolvedPath);
+    } catch {
+      throw createFileTreeError('File not found', 404, 'FILE_NOT_FOUND');
+    }
+    const { size, dev, ino, ctimeMs, mtimeMs } = stats;
+    // Keep the same revision validator for the browser handoff, previews and range retries.
+    const revision = JSON.stringify([dev, ino, size, ctimeMs, mtimeMs ?? stats.mtime.getTime()]);
+    const etag = '"' + createHash('sha256').update(revision).digest('hex') + '"';
+    return { resolvedPath, stats, etag };
+  }
+
   async function cleanupTemporaryFiles(files: FileTreeUploadedFile[]): Promise<void> {
     await Promise.all(files.map(async (file) => {
       try {
@@ -483,21 +499,18 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       }
     },
 
-    async openFile(projectId, filePath, rangeHeader, ifRange) {
-      const projectRoot = await resolveProjectRoot(projectId);
-      const resolvedPath = await resolveReadablePath(projectRoot, filePath);
-      let stats: FileTreeStats;
-      try {
-        stats = await fileSystem.stat(resolvedPath);
-      } catch {
-        throw createFileTreeError('File not found', 404, 'FILE_NOT_FOUND');
+    async describeDownload(projectId, filePath) {
+      const { stats, etag } = await describeFile(projectId, filePath);
+      if (stats.isDirectory()) {
+        throw createFileTreeError('Path is a directory', 400, 'NOT_A_FILE');
       }
+      return { size: stats.size, etag };
+    },
 
+    async openFile(projectId, filePath, rangeHeader, ifRange) {
+      const { resolvedPath, stats, etag } = await describeFile(projectId, filePath);
       const contentType = dependencies.resolveMimeType(resolvedPath);
-      const { size, dev, ino, ctimeMs, mtimeMs } = stats;
-      // Opaque revision validator, not a checksum. If-Range must fall back to a full response on replacement.
-      const revision = JSON.stringify([dev, ino, size, ctimeMs, mtimeMs ?? stats.mtime.getTime()]);
-      const etag = '"' + createHash('sha256').update(revision).digest('hex') + '"';
+      const { size } = stats;
       const range = !ifRange || ifRange === etag ? requestedBytes(rangeHeader, size) : undefined;
       return { contentType, size, range, etag, stream: fileSystem.createReadStream(resolvedPath, range) };
     },

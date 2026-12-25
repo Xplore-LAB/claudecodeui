@@ -2,7 +2,7 @@ import { Download, LoaderCircle } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { readWorkspaceDownload, saveWorkspaceFileOnAndroid } from '@/shared/api';
+import { readWorkspaceDownload, saveWorkspaceFileOnAndroid, startBrowserDownload } from '@/shared/api';
 
 type WorkspaceFileDownloadButtonProps = {
   projectId: string;
@@ -16,8 +16,8 @@ type DownloadProgress = {
 };
 
 type DownloadState =
-  | { phase: 'idle' | 'saved' | 'native-picker' | 'native-outdated' }
-  | { phase: 'failed'; status?: number; local?: boolean }
+  | { phase: 'idle' | 'saved' | 'native-picker' | 'native-outdated' | 'preparing' | 'browser' }
+  | { phase: 'failed'; status?: number; local?: boolean; browser?: boolean }
   | ({ phase: 'downloading' } & DownloadProgress)
   | { phase: 'ready'; url: string };
 
@@ -32,7 +32,7 @@ function formatBytes(bytes: number): string {
 }
 
 function trackDownloadStream(response: Response, signal: AbortSignal, update: (progress: DownloadProgress) => void) {
-  if (!response.body) return undefined;
+  if (!response.body || typeof TransformStream === 'undefined') return undefined;
 
   const encoding = response.headers.get('content-encoding');
   // Fetch yields decoded bytes, so an encoded response's length is not comparable.
@@ -74,7 +74,7 @@ async function chooseLocalFile(filename: string): Promise<FileSystemFileHandle |
   }
 }
 
-/** Used by chat and the code editor to save the original bytes of a workspace file. */
+/** Used by chat, the paper library and the code editor to save the original bytes of a workspace file. */
 export function WorkspaceFileDownloadButton({ projectId, filePath }: WorkspaceFileDownloadButtonProps) {
   const { t } = useTranslation('common');
   // Show live transfer progress and keep a real save link when a browser has no save picker.
@@ -85,14 +85,18 @@ export function WorkspaceFileDownloadButton({ projectId, filePath }: WorkspaceFi
   const fallbackUrl = state.phase === 'ready' ? state.url : null;
   const filename = filePath.split(/[\\/]/).pop() || 'file';
   const downloading = state.phase === 'downloading';
-  const label = t('buttons.download');
+  const busy = downloading || state.phase === 'preparing';
+  const offerBrowser = !/CloudCLIAndroid\//.test(navigator.userAgent)
+    && (/\.(?:zip|tar|gz|tgz|bz2|xz|zst|7z|rar)$/i.test(filename)
+      || ['failed', 'preparing', 'browser'].includes(state.phase));
+  const label = t(offerBrowser ? 'buttons.pageDownload' : 'buttons.download');
 
   useEffect(() => () => activeRequest.current?.abort(), []);
   useEffect(() => () => {
     if (fallbackUrl) URL.revokeObjectURL(fallbackUrl);
   }, [fallbackUrl]);
 
-  const download = async () => {
+  const download = async (browser = false) => {
     if (activeRequest.current) return;
     const native = saveWorkspaceFileOnAndroid(projectId, filePath);
     if (native) {
@@ -102,9 +106,14 @@ export function WorkspaceFileDownloadButton({ projectId, filePath }: WorkspaceFi
     const request = new AbortController();
     activeRequest.current = request;
     setRetry(0);
-    setState({ phase: 'downloading', received: 0, total: undefined, bytesPerSecond: 0 });
+    setState(browser ? { phase: 'preparing' } : { phase: 'downloading', received: 0, total: undefined, bytesPerSecond: 0 });
     let stopReporting: (() => void) | undefined;
     try {
+      if (browser) {
+        await startBrowserDownload(projectId, filePath, request.signal);
+        if (!request.signal.aborted) setState({ phase: 'browser' });
+        return;
+      }
       const localFile = await chooseLocalFile(filename);
       if (request.signal.aborted) return;
       const response = await readWorkspaceDownload(projectId, filePath, request.signal, setRetry);
@@ -137,7 +146,7 @@ export function WorkspaceFileDownloadButton({ projectId, filePath }: WorkspaceFi
       const status = error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.status : undefined;
       setState(error instanceof DOMException && error.name === 'AbortError'
         ? { phase: 'idle' }
-        : { phase: 'failed', status, local: error instanceof DOMException });
+        : { phase: 'failed', status, browser, local: !browser && error instanceof DOMException });
     } finally {
       stopReporting?.();
       activeRequest.current = null;
@@ -156,10 +165,23 @@ export function WorkspaceFileDownloadButton({ projectId, filePath }: WorkspaceFi
 
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5 align-middle">
+      {offerBrowser && (
+        <button
+          type="button"
+          onClick={() => void download(true)}
+          disabled={busy}
+          aria-busy={state.phase === 'preparing'}
+          aria-label={`${t('buttons.browserDownload')} ${filename}`}
+          className={actionClass}
+        >
+          {state.phase === 'preparing' ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Download className="h-3.5 w-3.5" aria-hidden />}
+          {t('buttons.browserDownload')}
+        </button>
+      )}
       <button
         type="button"
         onClick={() => void download()}
-        disabled={downloading}
+        disabled={busy}
         aria-busy={downloading}
         aria-label={`${label} ${filename}`}
         className={actionClass}
@@ -181,15 +203,18 @@ export function WorkspaceFileDownloadButton({ projectId, filePath }: WorkspaceFi
           {retry > 0 && <span role="status">{t('buttons.downloadRetry', { attempt: retry })}</span>}
         </span>
       )}
+      {state.phase === 'browser' && <span role="status" className="text-xs text-muted-foreground">{t('buttons.browserDownloadStatus')}</span>}
       {state.phase === 'saved' && <span role="status" className="text-xs text-muted-foreground">{t('buttons.savedToDevice')}</span>}
       {state.phase === 'native-picker' && <span role="status" className="text-xs text-muted-foreground">{t('buttons.devicePickerOpened')}</span>}
       {state.phase === 'native-outdated' && <span role="alert" className="text-xs text-destructive">{t('buttons.downloadAndroidUpgrade')}</span>}
       {state.phase === 'failed' && (
         <span role="alert" className="text-xs text-destructive">
-          {state.local ? t('buttons.downloadWriteError')
+          {state.browser ? t('buttons.browserDownloadFailed', { status: state.status ? ` (HTTP ${state.status})` : '' })
+            : state.local ? t('buttons.downloadWriteError')
             : state.status === 412 || state.status === 416 ? t('buttons.downloadChanged')
             : state.status === 0 ? t('buttons.downloadInterrupted')
             : state.status ? t('buttons.downloadHttpError', { status: state.status })
+            : !offerBrowser ? t('buttons.deviceDownloadFailed')
             : t('buttons.downloadFailed')}
         </span>
       )}

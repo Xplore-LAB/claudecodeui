@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import JSZip from 'jszip';
 
-import { api, readWorkspaceDownload } from '@/shared/api';
+import { api, readWorkspaceDownload, startBrowserDownload } from '@/shared/api';
 import type { FileTreeNode,Project } from '@/shared/types';
 
 // Invalid filename characters
@@ -265,6 +265,13 @@ export function useFileTreeOperations({
   const downloadSingleFile = useCallback(async (item: FileTreeNode) => {
     if (!selectedProject) return;
 
+    // Large files can exceed the browser's blob storage quota. Keep the previous path on older servers.
+    if ((item.size ?? 0) >= 64 * 1024 * 1024 && !/CloudCLIAndroid\//.test(navigator.userAgent)) {
+      try {
+        await startBrowserDownload(selectedProject.projectId, item.path);
+        return;
+      } catch { /* Browser cookies or native downloads may be unavailable. */ }
+    }
     const response = await readWorkspaceDownload(selectedProject.projectId, item.path);
 
     if (!response.ok) {

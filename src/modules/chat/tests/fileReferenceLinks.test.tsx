@@ -1,4 +1,3 @@
-import { RemoteBrowserProvider } from '@/modules/remote-browser';
 import assert from 'node:assert/strict';
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -7,6 +6,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 import { MarkdownWorkspaceContext } from '@/modules/chat/context/MarkdownWorkspaceContext';
 import { IntelligentReplyDraftContext } from '@/modules/chat/context/IntelligentReplyDraftContext';
 import { WorkspacePdfPreviewProvider } from '@/modules/paper-library';
+import { RemoteBrowserProvider } from '@/modules/remote-browser';
 import type { readApiJson } from '@/shared/api';
 
 /**
@@ -20,6 +20,7 @@ import type { readApiJson } from '@/shared/api';
 const openFileInEditor = vi.fn();
 const openDirectory = vi.fn();
 const readFileBlob = vi.fn();
+const startBrowserDownload = vi.fn();
 const saveWorkspaceFileOnAndroid = vi.fn();
 const readWorkspacePdfPage = vi.fn();
 const translatePaperExcerpt = vi.fn();
@@ -35,6 +36,7 @@ vi.mock('@/shared/api', async (importOriginal) => ({
     readWorkspacePdfPage: (...args: unknown[]) => readWorkspacePdfPage(...args),
     translatePaperExcerpt: (...args: unknown[]) => translatePaperExcerpt(...args) },
   readWorkspaceDownload: (...args: unknown[]) => readFileBlob(...args),
+  startBrowserDownload: (...args: unknown[]) => startBrowserDownload(...args),
   saveWorkspaceFileOnAndroid: (...args: unknown[]) => saveWorkspaceFileOnAndroid(...args),
   getRemoteBrowserUrl: (...args: unknown[]) => getRemoteBrowserUrl(...args),
 }));
@@ -54,6 +56,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   readFileBlob.mockReset();
+  startBrowserDownload.mockReset();
   saveWorkspaceFileOnAndroid.mockReset();
   getRemoteBrowserUrl.mockReset();
   vi.restoreAllMocks();
@@ -170,6 +173,32 @@ test('non-assistant Markdown leaves the browser fragment as an ordinary link', (
   assert.equal(screen.getByRole('link', { name: '普通片段' }).getAttribute('href'), '#server-browser');
   assert.equal(screen.queryByRole('dialog'), null);
   assert.equal(getRemoteBrowserUrl.mock.calls.length, 0);
+});
+
+test('archive links let the browser download a single file without a save picker or a blob in the page', async () => {
+  const picker = vi.fn();
+  vi.stubGlobal('showSaveFilePicker', picker);
+  const path = '/project/研究资料/release/archive-no-weights.tar.gz';
+  renderInProject(`[完整迁移包](<${path}>)`);
+  const browser = screen.getByRole('button', { name: 'buttons.browserDownload archive-no-weights.tar.gz' });
+  assert.ok(screen.getByRole('button', { name: 'buttons.pageDownload archive-no-weights.tar.gz' }));
+  fireEvent.click(browser);
+  assert.equal((await screen.findByRole('status')).textContent, 'buttons.browserDownloadStatus');
+  assert.deepEqual(startBrowserDownload.mock.calls[0].slice(0, 2), ['project-download', path]);
+  assert.equal(startBrowserDownload.mock.calls.length, 1);
+  assert.equal(picker.mock.calls.length, 0);
+  assert.equal(readFileBlob.mock.calls.length, 0);
+});
+
+test('the browser action is offered after a normal save failure and a blocked handoff leaves the retry available', async () => {
+  readFileBlob.mockRejectedValueOnce(new TypeError('write failed'));
+  startBrowserDownload.mockRejectedValueOnce(new Error('blocked'));
+  renderInProject('[数据](data.bin)');
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'buttons.download data.bin' });
+  fireEvent.click(button);
+  fireEvent.click(await screen.findByRole('button', { name: 'buttons.browserDownload data.bin' }));
+  assert.equal((await screen.findByRole('alert')).textContent, 'buttons.browserDownloadFailed');
+  assert.equal(button.disabled, false);
 });
 
 test('the fallback is a clickable local save link with the original name and the same path as the preview', async () => {

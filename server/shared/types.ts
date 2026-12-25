@@ -1476,6 +1476,8 @@ export type FileTreeServices = {
   }>;
   createWorkspaceFolder(folderPath: string): Promise<{ success: true; path: string }>;
   readTextFile(projectId: string, filePath: string): Promise<{ content: string; path: string }>;
+  /** Resolve an authorized regular file and pin its revision before the browser starts a download. */
+  describeDownload(projectId: string, filePath: string): Promise<{ etag: string; size: number }>;
   /** Serves one requested byte interval from the same file revision across download retries. */
   openFile(projectId: string, filePath: string, rangeHeader?: string, ifRange?: string): Promise<{
     contentType: string; size: number; stream: Readable; range?: { start: number; end: number }; etag?: string;

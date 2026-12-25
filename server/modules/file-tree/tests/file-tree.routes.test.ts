@@ -6,7 +6,8 @@ import test from 'node:test';
 
 import express, { type RequestHandler } from 'express';
 
-import { createFileTreeRouter } from '@/modules/file-tree/file-tree.routes.js';
+import { createBrowserDownloadRouter, createFileTreeRouter } from '@/modules/file-tree/file-tree.routes.js';
+import { createBrowserDownloadService } from '@/modules/file-tree/services/browser-download.service.js';
 import type { FileTreeServices } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -19,6 +20,7 @@ function createFakeServices(overrides: Partial<FileTreeServices> = {}): FileTree
     browseWorkspace: unexpectedOperation,
     createWorkspaceFolder: unexpectedOperation,
     readTextFile: unexpectedOperation,
+    describeDownload: unexpectedOperation,
     openFile: unexpectedOperation,
     saveTextFile: unexpectedOperation,
     listProjectFiles: unexpectedOperation,
@@ -31,6 +33,94 @@ function createFakeServices(overrides: Partial<FileTreeServices> = {}): FileTree
 }
 
 const passUploadRequest: RequestHandler = (_request, _response, next) => next();
+
+test('browser handoff requires a signed-in owner, scopes cookies by transfer and streams resumable attachments', async () => {
+  let active = true;
+  let timestamp = 0;
+  let etag = '"v1"';
+  const filename = '数据 100%.tar.gz';
+  const path = 'project/' + filename;
+  const services = createFakeServices({
+    describeDownload: async (project, file) => {
+      assert.deepEqual([project, file], ['p', path]);
+      return { size: 6, etag };
+    },
+    openFile: async (project, file, bytes, version) => {
+      assert.deepEqual([project, file], ['p', path]);
+      if (bytes) assert.deepEqual([bytes, version], ['bytes=3-', '"v1"']);
+      return { size: 6, etag, contentType: 'application/gzip', stream: Readable.from([bytes ? 'def' : 'abcdef']),
+        range: bytes ? { start: 3, end: 5 } : undefined };
+    },
+  });
+  const app = express();
+  app.use(express.json());
+  const downloads = createBrowserDownloadService(services, id => active && id === 1, () => timestamp);
+  app.use('/api/file-tree/downloads', createBrowserDownloadRouter(downloads, (req, res, next) => {
+    if (req.get('authorization') !== 'Bearer example') { res.sendStatus(401); return; }
+    Object.assign(req, { user: { id: 1 } });
+    next();
+  }, { error: () => undefined }));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/file-tree/downloads/`;
+    const url = base + 'a'.repeat(32);
+    const init = { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer example' },
+      body: JSON.stringify({ projectId: 'p', path }) };
+    assert.equal((await fetch(url + '/prepare', { method: 'POST' })).status, 401);
+    assert.equal((await fetch(url + '/prepare?token=ignored', init)).status, 401);
+    assert.equal((await fetch(base + 'bad/prepare', init)).status, 400);
+    const prepare = await fetch(url + '/prepare', init);
+    assert.deepEqual(await prepare.json(), { size: 6 });
+    const cookieHeader = prepare.headers.get('set-cookie')!;
+    assert.match(cookieHeader, /HttpOnly; SameSite=Strict; Max-Age=3600/i);
+    assert.doesNotMatch(cookieHeader, /Path=|Domain=|Bearer|example/i);
+    const headers = { cookie: cookieHeader.split(';')[0] };
+    assert.equal((await fetch(url + '/file')).status, 401);
+    assert.equal((await fetch(base + 'b'.repeat(32) + '/file', { headers })).status, 401);
+    const head = await fetch(url + '/file', { method: 'HEAD', headers });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('Content-Length'), '6');
+    assert.equal(head.headers.get('ETag'), etag);
+    assert.equal(head.headers.get('Content-Type'), 'application/octet-stream');
+    assert.match(head.headers.get('Content-Disposition')!, /^attachment;.*filename\*=UTF-8''/);
+    assert.ok(head.headers.get('Content-Disposition')!.includes(encodeURIComponent(filename)));
+    const full = await fetch(url + '/file?path=other', { headers });
+    assert.equal(await full.text(), 'abcdef');
+    timestamp += 180_000;
+    const part = await fetch(url + '/file', { headers: { ...headers, Range: 'bytes=3-', 'If-Range': etag } });
+    assert.equal(part.status, 206);
+    assert.equal(part.headers.get('Content-Range'), 'bytes 3-5/6');
+    assert.equal(await part.text(), 'def');
+    active = false;
+    assert.equal((await fetch(url + '/file', { headers })).status, 401);
+    active = true;
+    etag = '"v2"';
+    assert.equal((await fetch(url + '/file', { headers })).status, 412);
+    assert.equal((await fetch(url + '/file', { headers })).status, 401);
+    const secure = await fetch(url + '/prepare', { ...init, headers: { ...init.headers, Origin: 'https://example.org' } });
+    assert.match(secure.headers.get('set-cookie')!, /; Secure$/);
+  } finally {
+    server.close();
+  }
+});
+
+test('an unused download expires after two minutes, and started downloads have a bounded resume window', async () => {
+  let now = 0;
+  const files = createFakeServices({
+    describeDownload: async () => ({ size: 0, etag: '"a"' }),
+    openFile: async () => ({ size: 0, etag: '"a"', contentType: 'text/plain', stream: Readable.from([]) }),
+  });
+  const downloads = createBrowserDownloadService(files, () => true, () => now);
+  const waiting = await downloads.prepare('one', 1, 'p', 'sample');
+  const started = await downloads.prepare('two', 1, 'p', 'sample');
+  (await downloads.open('one', waiting.key, true)).file.stream.destroy();
+  (await downloads.open('two', started.key, false)).file.stream.destroy();
+  now = 120_000;
+  await assert.rejects(downloads.open('one', waiting.key, false), { statusCode: 401 });
+  now = 3_600_000;
+  await assert.rejects(downloads.open('two', started.key, false), { statusCode: 401 });
+});
 
 async function withFileTreeServer(
   services: FileTreeServices,

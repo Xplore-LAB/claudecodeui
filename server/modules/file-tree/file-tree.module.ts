@@ -5,9 +5,11 @@ import os from 'node:os';
 import mime from 'mime-types';
 import multer from 'multer';
 
-import { projectsDb } from '@/modules/database/index.js';
-import { createFileTreeRouter } from '@/modules/file-tree/file-tree.routes.js';
+import { authenticateToken } from '@/modules/auth/index.js';
+import { projectsDb, userDb } from '@/modules/database/index.js';
+import { createBrowserDownloadRouter, createFileTreeRouter } from '@/modules/file-tree/file-tree.routes.js';
 import { createFileTreeService } from '@/modules/file-tree/file-tree.service.js';
+import { createBrowserDownloadService } from '@/modules/file-tree/services/browser-download.service.js';
 import type {
   FileTreeFileSystem,
   FileTreeLogger,
@@ -91,6 +93,13 @@ const fileTreeServices = createFileTreeService({
 
 /** Opens a project file for the paper-library sync using the same workspace policy as downloads. */
 export const openWorkspaceFile = fileTreeServices.openFile;
+
+/** The entrypoint mounts this dedicated download endpoint behind the existing API key check. */
+export const browserDownloadRoutes = createBrowserDownloadRouter(
+  createBrowserDownloadService(fileTreeServices, id => Boolean(userDb.getUserById(id))),
+  authenticateToken,
+  fileTreeLogger,
+);
 
 const fileUploadMiddleware = multer({
   storage: multer.diskStorage({
