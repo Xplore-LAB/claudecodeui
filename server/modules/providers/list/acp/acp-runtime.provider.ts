@@ -21,10 +21,19 @@ import { createCompleteMessage, createNormalizedMessage, generateMessageId, read
 type RpcRecord = Record<string, unknown>;
 
 /** One bounded stdio connection per turn. The Agent owns the resumable session. */
-function openAcpConnection(command: string, args: string[], cwd: string, receive: (message: RpcRecord) => void) {
+function openAcpConnection(agentId: string, command: string, args: string[], cwd: string, receive: (message: RpcRecord) => void) {
   const child = spawn(command, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   // Agent diagnostics may contain local configuration. Keep them out of the chat transport.
-  child.stderr.resume();
+  let regionRejected = false;
+  if (agentId === 'agy') {
+    const rejection = 'agy: 拒绝启动：专用代理出口未通过预期地区（US 或 SG）核验。';
+    let tail = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      const text = tail + chunk;
+      regionRejected ||= text.includes(rejection);
+      tail = text.slice(1 - rejection.length);
+    });
+  } else child.stderr.resume();
   const reader = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const pending = new Map<number, { resolve: (value: unknown) => void; reject: (reason: Error) => void }>();
   let nextId = 0;
@@ -36,7 +45,9 @@ function openAcpConnection(command: string, args: string[], cwd: string, receive
   };
   child.on('error', () => fail(new Error('Could not launch the conversation agent.')));
   child.stdin.on('error', () => fail(new Error('The conversation agent closed its connection.')));
-  child.on('close', () => fail(new Error('The conversation agent exited before replying.')));
+  child.on('close', (code) => fail(new Error(code === 69 && regionRejected
+    ? 'Antigravity 启动失败，专用代理未通过美国（US）或新加坡（SG）出口核验。请检查 AGY 专用代理。'
+    : 'The conversation agent exited before replying.')));
   reader.on('line', (line) => {
     if (closed) return;
     let frame: RpcRecord | null;
@@ -414,7 +425,7 @@ async function probeAcpSupportedModels(): Promise<ProviderModelsDefinition> {
   if (!agent) return { OPTIONS: [], DEFAULT: '' };
 
   const cwd = os.tmpdir();
-  const connection = openAcpConnection(agent.command, agent.args, cwd, () => {});
+  const connection = openAcpConnection(agent.id, agent.command, agent.args, cwd, () => {});
   let nativeId: string | null = null;
   let supportsClose = false;
   try {
@@ -673,7 +684,7 @@ export const acpRuntime: IProviderRuntime = {
         }
       }
     };
-    const connection = openAcpConnection(agent.command, agent.args, cwd, receive);
+    const connection = openAcpConnection(agent.id, agent.command, agent.args, cwd, receive);
     active.set(sessionId, { abort: () => {
       if (aborted) return;
       aborted = true;

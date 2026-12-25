@@ -651,8 +651,6 @@ function ChatInterface({
           <ChatComposer
           draftRefinement={isActive && draftScope && !editingAnchorId ? {
             scope: draftScope,
-            projectId: selectedProject.projectId,
-            messages: chatMessages,
             replaceDraft: replaceComposerDraft,
           } : undefined}
           statusExtras={isActive && <>

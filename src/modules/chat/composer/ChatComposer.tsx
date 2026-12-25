@@ -16,7 +16,7 @@ import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
 import { CHAT_INLINE_TEXT_BYTES, MAX_CHAT_DRAFT_BYTES } from '@/shared/constants';
 import { chatDraftBytes } from '@/shared/utils';
-import type { ChatMessage, QueuedDraft, ScheduledMessage, SlashCommand,SessionActivity,PendingPermissionRequest,PermissionMode,ProviderModelOption } from '@/shared/types';
+import type { QueuedDraft, ScheduledMessage, SlashCommand,SessionActivity,PendingPermissionRequest,PermissionMode,ProviderModelOption } from '@/shared/types';
 import {
   PromptInput,
   PromptInputHeader,
@@ -53,8 +53,6 @@ type ChatComposerProps = {
   /** Allows a draft-only edit to be applied within the current chat scope. */
   draftRefinement?: {
     scope: string;
-    projectId: string;
-    messages: ChatMessage[];
     replaceDraft: (expected: string, text: string) => boolean;
   };
   attachmentContent?: ReactNode;
@@ -509,7 +507,6 @@ export default function ChatComposer({
 
             {draftRefinement && (
               <DraftRefinementButton key={draftRefinement.scope} draft={input}
-                projectId={draftRefinement.projectId} messages={draftRefinement.messages}
                 disabled={Boolean(submissionPending || isRecording || isTranscribing)}
                 replaceDraft={draftRefinement.replaceDraft} />
             )}

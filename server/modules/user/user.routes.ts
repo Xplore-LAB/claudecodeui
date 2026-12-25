@@ -1,7 +1,6 @@
 import express from 'express';
 
 import { refineDraft } from './draft-refinement.service.js';
-import { suggestResearchFile } from './research-index.service.js';
 import type { createUserService } from './user.service.js';
 
 type AuthenticatedRequest = express.Request & { user?: { id?: number | string } };
@@ -14,7 +13,6 @@ function readUserId(request: express.Request): number {
 /** Creates thin user routes that parse authenticated input and call the service. */
 export function createUserRouter(
   service: ReturnType<typeof createUserService>,
-  getProjectPath: (userId: number, projectId: string) => string | null,
 ): express.Router {
   const router = express.Router();
 
@@ -80,13 +78,8 @@ export function createUserRouter(
     const abort = () => controller.abort();
     res.once('close', abort);
     try {
-      const result = await refineDraft(req.body?.draft, controller.signal, req.body?.mode);
-      const id = req.body?.projectId;
-      const project = req.body?.mode === 'organize' && typeof id === 'string' && id.length > 0 && id.length <= 200
-        ? getProjectPath(readUserId(req), id) : null;
-      // The lookup happens after editing so file names never enter the editor's model request.
-      const source = project ? await suggestResearchFile(project, req.body.draft) : undefined;
-      if (!res.destroyed) res.json({ ...result, source });
+      const result = await refineDraft(req.body?.draft, controller.signal);
+      if (!res.destroyed) res.json(result);
     } catch (error) {
       if (!res.destroyed) next(error);
     } finally {

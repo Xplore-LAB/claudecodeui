@@ -1,4 +1,4 @@
-# CloudCLI Android 0.9.17
+# CloudCLI Android 0.9.19
 
 Android 8.0+ 的本地安装测试版，使用 Android 系统 WebView 连接已有 CloudCLI 服务。Claude/Codex 和项目文件仍在服务器运行。首次启动填写手机可访问的完整网址，例如 `https://example.com/cloudcli/`，然后使用现有网页账号登录。`localhost` 指手机本身；访问本机服务器时使用电脑的局域网地址或既有远程访问地址。
 

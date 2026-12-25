@@ -278,6 +278,26 @@ test('ACP model discovery folds effort variants into base models and switches na
       ],
     );
     assert.equal(traceEntries.filter(({ method }) => method === 'session/close').length, 3);
+
+    // Report only the known startup failure, never arbitrary agent diagnostics.
+    for (const rejected of [true, false]) {
+      await writeFile(fixture, `
+        process.stderr.write('private diagnostic');
+        if (${rejected}) process.stderr.write('agy: 拒绝启动：专用代理出口未通过预期地区（US 或 SG）核验。');
+        process.exitCode = 69;
+      `);
+      const fresh = sessionsService.createAppSession('acp', directory, '', 'agy');
+      const errors: string[] = [];
+      await acpRuntime.run('hello', { sessionId: fresh.sessionId }, {
+        send(message) {
+          const row = message as NormalizedMessage;
+          if (row.kind === 'error') errors.push(String(row.content));
+        },
+      }, {} as ProviderRuntimeContext);
+      assert.equal(errors.length, 1);
+      assert.match(errors[0], rejected ? /美国.*新加坡/ : /exited before replying/);
+      assert.doesNotMatch(errors[0], /private diagnostic/);
+    }
   } finally {
     resetAcpModelsCache();
     closeConnection();

@@ -71,11 +71,11 @@ test('missing, malformed, or out-of-scope indexes quietly omit references', asyn
   assert.equal(await suggestResearchFile(project, '叠衣综述'), undefined);
 });
 
-test('draft route isolates the selected project and sends just the draft in one editor call', async t => {
+test('draft route ignores legacy project and mode fields and sends just the draft in one editor call', async t => {
   const { project } = await fixture(t);
   const draft = '评价一下叠衣综述';
   const realFetch = globalThis.fetch;
-  let focus = 'evidence';
+  const focus = 'evidence';
   const editor = t.mock.method(globalThis, 'fetch', async (_url: unknown, options: RequestInit) => {
     const body = JSON.parse(String(options.body));
     assert.equal(body.messages.length, 2);
@@ -85,12 +85,11 @@ test('draft route isolates the selected project and sends just the draft in one 
     const content = body.response_format ? JSON.stringify({ text: draft, focus, questions: [] }) : draft;
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   });
-  const lookup = t.mock.fn((id: number, projectId: string) => id === 1 && projectId === 'registered' ? project : null);
   const app = express();
   app.use(express.json(), (req, _res, next) => {
     Object.assign(req, { user: { id: Number(req.get('x-user')) } });
     next();
-  }, createUserRouter({} as Parameters<typeof createUserRouter>[0], lookup));
+  }, createUserRouter({} as Parameters<typeof createUserRouter>[0]));
   const server = app.listen(0, '127.0.0.1');
   t.after(() => { server.close(); });
   await once(server, 'listening');
@@ -104,14 +103,8 @@ test('draft route isolates the selected project and sends just the draft in one 
     assert.equal(response.status, 200);
     return response.json() as Promise<Record<string, unknown>>;
   };
-  assert.deepEqual(await post('organize', '1', 'registered'), {
-    text: draft, focus: 'evidence', questions: [], source: 'deliverables/叠衣与决策_方法综述.md',
-  });
-  assert.equal(editor.mock.callCount(), 1);
-  assert.deepEqual(await post('polish', '1', 'registered'), { text: draft, questions: [] });
-  assert.equal(lookup.mock.callCount(), 1);
-  focus = 'arbitrary text';
-  assert.deepEqual(await post('organize', '1', project), { text: draft, questions: [] });
-  assert.deepEqual(await post('organize', '2', 'registered'), { text: draft, questions: [] });
-  assert.equal(editor.mock.callCount(), 4);
+  for (const mode of ['organize', 'polish']) {
+    assert.deepEqual(await post(mode, '1', 'registered'), { text: draft });
+  }
+  assert.equal(editor.mock.callCount(), 2);
 });

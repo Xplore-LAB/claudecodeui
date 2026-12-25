@@ -730,8 +730,8 @@ export const api = {
     savePreferences: (updates: Record<string, unknown>) =>
       patch('/api/user/preferences', updates),
     drafts: () => get('/api/user/drafts'),
-    refineDraft: (draft: string, mode: 'organize' | 'polish', options?: ApiRequestOptions, projectId?: string) =>
-      post('/api/user/drafts/refine', { draft, mode, projectId }, options),
+    refineDraft: (draft: string, options?: ApiRequestOptions) =>
+      post('/api/user/drafts/refine', { draft }, options),
     saveDraft: (scope: string, draft: { text: string; queuedMessage?: unknown }) =>
       put('/api/user/drafts', { scope, ...draft }),
     deleteDraft: (scope: string) => del('/api/user/drafts', { scope }),

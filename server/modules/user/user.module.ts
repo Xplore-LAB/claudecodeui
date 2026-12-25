@@ -1,6 +1,6 @@
 import spawn from 'cross-spawn';
 
-import { projectsDb, sessionDraftsDb, userDb, userPreferencesDb } from '@/modules/database/index.js';
+import { sessionDraftsDb, userDb, userPreferencesDb } from '@/modules/database/index.js';
 
 import { createUserRouter } from './user.routes.js';
 import { createUserService } from './user.service.js';
@@ -64,8 +64,4 @@ const userService = createUserService({
 });
 
 /** User router assembled for the authenticated server mount. */
-export const userRoutes = createUserRouter(userService, (userId, projectId) => {
-  if (!process.env.CLOUDCLI_RESEARCH_ROOT || userId !== userDb.getFirstUser()?.id) return null;
-  const project = projectsDb.getProjectById(projectId);
-  return project && !project.isArchived ? project.project_path : null;
-});
+export const userRoutes = createUserRouter(userService);

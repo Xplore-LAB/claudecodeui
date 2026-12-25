@@ -27,10 +27,14 @@ test('refines a draft as data and preserves its references', async (t) => {
     assert.equal(body.messages[0].role, 'system');
     assert.deepEqual(body.messages[1], { role: 'user', content: draft });
     assert.equal(options?.redirect, 'error');
+    assert.doesNotMatch(body.messages[0].content, /focus/);
+    assert.deepEqual(body.response_format, { type: 'json_object' });
+    assert.ok(body.max_tokens >= 768);
     const content = [
-      edited, '先读结果。',
-      JSON.stringify({ text: edited, questions: ['需要核对哪个指标？'] }),
-      JSON.stringify({ text: '先读结果。', questions: ['引用不能只出现在问题里，@data/results.csv 和 `test.py` 呢？'] }),
+      JSON.stringify({ text: edited }),
+      JSON.stringify({ text: '先读结果。' }),
+      'broken',
+      JSON.stringify({ text: '' }),
     ][fetchMock.mock.callCount()];
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   });
@@ -38,9 +42,9 @@ test('refines a draft as data and preserves its references', async (t) => {
   const signal = new AbortController().signal;
   await assert.rejects(refineDraft('  ', signal), { code: 'DRAFT_REFINEMENT_EMPTY' });
   await assert.rejects(refineDraft('x'.repeat(8_001), signal), { code: 'DRAFT_REFINEMENT_LIMIT' });
-  assert.deepEqual(await refineDraft(draft, signal), { text: edited, questions: [] });
-  await assert.rejects(refineDraft(draft, signal), { code: 'DRAFT_REFINEMENT_FAILED' });
-  assert.deepEqual(await refineDraft(draft, signal, 'organize'), { text: edited, questions: ['需要核对哪个指标？'] });
-  await assert.rejects(refineDraft(draft, signal, 'organize'), { code: 'DRAFT_REFINEMENT_FAILED' });
+  assert.deepEqual(await refineDraft(draft, signal), { text: edited });
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(refineDraft(draft, signal), { code: 'DRAFT_REFINEMENT_FAILED' });
+  }
   assert.equal(fetchMock.mock.callCount(), 4);
 });
