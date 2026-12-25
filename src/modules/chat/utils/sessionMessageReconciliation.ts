@@ -74,6 +74,13 @@ function findServerEchoForLocalUser(
     }
 
     const serverTime = readMessageTime(serverMessage);
+    if (localMessage.terminalSubmittedAt !== undefined) {
+      // The durable server receipt, not a possibly skewed phone clock,
+      // bounds this terminal send. Native queues can persist a prompt much
+      // later than five minutes; never match an earlier identical "continue".
+      if (serverTime !== null && serverTime >= localMessage.terminalSubmittedAt) return serverMessage;
+      continue;
+    }
     if (
       serverTime === null
       || serverTime < localTime - LOCAL_USER_DEDUPE_CLOCK_SKEW_MS
@@ -106,6 +113,7 @@ export function removeOptimisticUserEchoes(
     if (!message.id.startsWith('local_')) {
       return true;
     }
+    if (message.deliveryState === 'sending') return true;
 
     const serverEcho = findServerEchoForLocalUser(message, serverMessages, claimedServerIds);
     if (!serverEcho) {

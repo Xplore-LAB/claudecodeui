@@ -33,6 +33,7 @@ type SettingsDependencies = {
   pushSubscriptions: {
     save(userId: number, endpoint: string, p256dh: string, auth: string): void;
     remove(endpoint: string): void;
+    count?(userId: number): number;
   };
   getVapidPublicKey(): string | null;
 };
@@ -142,9 +143,13 @@ export function createSettingsService(dependencies: SettingsDependencies) {
       return { success: true, preferences: dependencies.notifications.getPreferences(userId) };
     },
     updateNotificationPreferences(userId: number, preferences: NotificationPreferences) {
+      // Older browsers omit native channel keys. Saving an unrelated setting
+      // must not silently switch off devices enrolled by a newer client.
+      const previous = dependencies.notifications.getPreferences(userId);
+      const merged = { ...preferences, channels: { ...previous?.channels, ...preferences.channels } };
       return {
         success: true,
-        preferences: dependencies.notifications.updatePreferences(userId, preferences),
+        preferences: dependencies.notifications.updatePreferences(userId, merged),
       };
     },
     getVapidPublicKey() {
@@ -174,7 +179,7 @@ export function createSettingsService(dependencies: SettingsDependencies) {
       const endpoint = requiredString(endpointInput, 'Endpoint', 'PUSH_ENDPOINT_REQUIRED');
       dependencies.pushSubscriptions.remove(endpoint);
       const currentPreferences = dependencies.notifications.getPreferences(userId);
-      if (currentPreferences?.channels?.webPush) {
+      if (currentPreferences?.channels?.webPush && (dependencies.pushSubscriptions.count?.(userId) ?? 0) === 0) {
         dependencies.notifications.updatePreferences(userId, {
           ...currentPreferences,
           channels: { ...currentPreferences.channels, webPush: false },

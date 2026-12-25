@@ -40,7 +40,7 @@ export const PromptInput = React.forwardRef<HTMLFormElement, PromptInputProps>(
           ref={ref}
           data-slot="prompt-input"
           className={cn(
-            'relative overflow-hidden rounded-2xl border border-primary/15 bg-card shadow-lg shadow-black/[0.035] transition-all duration-200 focus-within:border-primary/35 focus-within:shadow-xl focus-within:shadow-primary/5 focus-within:ring-2 focus-within:ring-primary/10',
+            'relative rounded-2xl border border-primary/15 bg-card shadow-lg shadow-black/[0.035] transition-all duration-200 focus-within:border-primary/35 focus-within:shadow-xl focus-within:shadow-primary/5 focus-within:ring-2 focus-within:ring-primary/10',
             className
           )}
           {...props}
@@ -114,7 +114,7 @@ export const PromptInputFooter = React.forwardRef<
   <div
     ref={ref}
     data-slot="prompt-input-footer"
-    className={cn('flex items-center justify-between border-t border-border/20 bg-muted/20 px-2 py-2 sm:px-3', className)}
+    className={cn('flex items-center justify-between rounded-b-2xl border-t border-border/20 bg-muted/20 px-2 py-2 sm:px-3', className)}
     {...props}
   />
 ));

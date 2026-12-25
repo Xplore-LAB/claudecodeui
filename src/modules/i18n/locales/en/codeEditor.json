@@ -1,4 +1,14 @@
 {
+  "presentation": {
+    "thumbnails": "Slide thumbnails",
+    "slideNumber": "Slide {{number}}",
+    "loading": "Converting slides for preview…",
+    "failed": "The slides could not be displayed. You can refresh or download the PPTX.",
+    "previous": "Previous slide",
+    "next": "Next slide",
+    "play": "Present",
+    "exit": "Exit presentation"
+  },
   "toolbar": {
     "changes": "changes",
     "previousChange": "Previous change",
@@ -25,7 +35,8 @@
     "close": "Close",
     "previewMarkdown": "Preview markdown",
     "editMarkdown": "Edit markdown",
-    "previewHtml": "Open HTML preview in new tab"
+    "previewHtml": "Preview HTML",
+    "editHtml": "View HTML source"
   },
   "footer": {
     "lines": "Lines:",
@@ -36,7 +47,20 @@
     "title": "Binary File",
     "message": "The file \"{{fileName}}\" cannot be displayed in the text editor because it is a binary file."
   },
+  "spreadsheet": {
+    "sheet": "Worksheet",
+    "empty": "This worksheet is empty.",
+    "tooLarge": "This workbook exceeds the 10 MB preview limit.",
+    "rows": "Rows {{first}}–{{last}} of {{total}}",
+    "columnLimit": "Only the first {{count}} columns are shown.",
+    "previous": "Previous rows",
+    "next": "Next rows"
+  },
+  "word": {
+    "tooLarge": "This document exceeds the 10 MB preview limit."
+  },
   "filePreview": {
+    "htmlAssetsUnavailable": "Some page assets could not be loaded.",
     "loading": "Loading preview...",
     "error": "Unable to display this file.",
     "openInNewTab": "Open in new tab"

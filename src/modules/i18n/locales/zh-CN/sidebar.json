@@ -58,7 +58,7 @@
     "openCommandPalette": "打开命令面板",
     "attentionRequiredIndicator": "会话需要处理",
     "backgroundWorkIndicator": "后台任务正在运行",
-    "processingSessionIndicator": "正在处理会话"
+    "processingSessionIndicator": "AI 正在思考或回答"
   },
   "navigation": {
     "chat": "聊天",
@@ -68,6 +68,15 @@
     "tasks": "任务"
   },
   "actions": {
+    "remoteBrowser": "服务器浏览器",
+    "remoteBrowserConnecting": "正在连接服务器浏览器…",
+    "remoteBrowserUnavailable": "当前工作台或账号无法打开服务器浏览器。",
+    "switchServer": "切换服务器",
+    "currentWebServer": "当前服务器",
+    "loadingWebServers": "正在加载服务器…",
+    "webServersError": "无法加载服务器列表。",
+    "noWebServers": "暂未配置其他服务器。",
+    "serverPickerUnavailable": "可用安卓返回键打开服务器列表。",
     "refresh": "刷新",
     "settings": "设置",
     "collapseAll": "全部折叠",
@@ -78,7 +87,57 @@
     "rename": "重命名",
     "joinCommunity": "加入社区",
     "reportIssue": "报告问题",
-    "starOnGithub": "在GitHub上加星"
+    "starOnGithub": "在GitHub上加星",
+    "more": "更多"
+  },
+  "agyQuota": {
+    "title": "AGY 额度",
+    "unavailable": "AGY 额度暂不可用",
+    "retry": "点击重试获取 AGY 额度"
+  },
+  "codexQuota": {
+    "apiBalance": "API 余额",
+    "staleBalance": "上次读数",
+    "resetCards": "重置卡 · 剩余 {{count}} 张",
+    "resetCardsCompact": "重置卡 {{count}} 张",
+    "cardExpiresAt": "{{time}} 到期",
+    "cardNeverExpires": "无到期时间",
+    "cardExpiryUnavailable": "有重置卡未提供到期时间",
+
+    "title": "Codex 额度",
+    "unavailable": "Codex 额度暂不可用",
+    "unavailableShort": "暂不可用",
+    "refreshQuota": "刷新额度",
+    "window": "额度周期",
+    "days": "{{count}} 天",
+    "hours": "{{count}} 小时",
+    "minutes": "{{count}} 分钟",
+    "remaining": "剩余 {{percent}}",
+    "resetsAt": "{{time}} 重置",
+    "switchNext": "切换下一个 Codex 账号",
+    "switching": "正在切换账号...",
+    "accountsTitle": "Codex 账号",
+    "currentAccount": "当前",
+    "addAccount": "添加账号",
+    "removeAccount": "删除账号 {{slot}}",
+    "switchFailed": "切换账号失败",
+    "switchTerminalBusy": "当前 Codex 终端正在运行或有未提交输入，可点下方强制重启终端切换。",
+    "switchNativeRequired": "当前会话没有可恢复的 Codex 记录，账号未切换。",
+    "switchReconnectFailed": "服务器账号已切换，当前会话未能重新连接。可重试连接并继续此会话。",
+    "reconnectSwitchRetry": "重新连接当前会话",
+    "forceSwitchRetry": "强制重启终端并切换",
+    "deleteFailed": "删除账号失败",
+    "deviceLoginTitle": "浏览器登录新账号",
+    "deviceLoginHint": "已自动跳转浏览器；如未自动打开，请点击下方按钮并在页面粘贴验证码：",
+    "deviceLoginAutoCopiedHint": "已自动复制验证码并跳转浏览器，在登录页直接粘贴即可完成授权：",
+    "deviceLoginOpen": "重新打开登录页",
+    "deviceLoginCopy": "复制验证码",
+    "deviceLoginCopied": "已复制",
+    "deviceLoginWaiting": "等待浏览器完成授权...",
+    "deviceLoginCancel": "取消",
+    "deviceLoginSaved": "已保存账号 {{slot}}，点击即可切换",
+    "deviceLoginFailed": "登录失败，请重试",
+    "onlyOneAccountHint": "添加第二个账号后即可一键切换额度"
   },
   "branding": {
     "openSource": "开源"
@@ -131,6 +190,7 @@
     "restartRequired": "已安装更新 — 请重启服务器以生效"
   },
   "search": {
+    "failed": "正文搜索暂时失败，请清空后重试。",
     "modeProjects": "项目",
     "modeConversations": "对话",
     "modeMore": "更多",
@@ -174,8 +234,31 @@
     "archiveSessionsNotice_one": "归档会将所选会话移出活动列表，但保留其历史记录。",
     "archiveSessionsNotice_other": "归档会将所选会话移出活动列表，但保留其历史记录。"
   },
+  "workbench": {
+    "title": "会话工作台",
+    "close": "关闭会话工作台",
+    "conversation": "会话",
+    "project": "项目",
+    "category": "大类",
+    "updated": "更新",
+    "status": "状态",
+    "running": "运行中",
+    "updatedActivity": "有更新",
+    "attention": "待处理",
+    "action_required": "等待操作",
+    "completed": "本轮已结束",
+    "interrupted": "已中断",
+    "failed": "本轮失败",
+    "idle": "空闲"
+  },
   "recent": {
     "title": "最近对话",
+    "untitled": "未命名对话",
+    "categoryTasks": "任务",
+    "categoryResearch": "科研",
+    "categoryOperations": "运维",
+    "categoryDevelopment": "开发",
+    "categoryGeneral": "通用",
     "emptyTitle": "暂无对话",
     "emptyDescription": "最近更新的对话将显示在这里。",
     "loadFailed": "无法加载最近对话",

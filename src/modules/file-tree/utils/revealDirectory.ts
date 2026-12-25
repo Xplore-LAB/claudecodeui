@@ -8,6 +8,15 @@ const normalizePath = (value: string): string =>
 
 const isAbsolutePath = (value: string): boolean => /^(\/|[A-Za-z]:\/)/.test(value);
 
+/** Resolves in-project directory links to a project-relative path for loading and persistence. */
+export function relativeDirectoryReference(projectPath: string, reference: string): string | null {
+  const root = normalizePath(projectPath);
+  const target = normalizePath(reference);
+  if (target === root) return '';
+  if (!isAbsolutePath(target)) return target;
+  return target.startsWith(`${root}/`) ? target.slice(root.length + 1) : null;
+}
+
 /**
  * The paths to expand, root first, so `reference` becomes visible in the file
  * tree; empty when the reference is not inside the loaded tree.
@@ -16,26 +25,16 @@ const isAbsolutePath = (value: string): boolean => /^(\/|[A-Za-z]:\/)/.test(valu
  * than composed as a string: an in-chat reference is usually relative
  * (`decisions/`, as the model wrote it) while every node is keyed by the
  * absolute path the server built with its own platform separator. Expansion
- * stops at the last level actually present, so a folder hidden by `.gitignore`
- * or below the walk depth still opens as far as the tree goes.
+ * stops at the last level actually present, so a missing folder or one below
+ * the walk depth still opens as far as the tree goes.
  */
 export function directoryRevealPaths(
   files: FileTreeNode[],
   projectPath: string,
   reference: string,
 ): string[] {
-  const root = normalizePath(projectPath);
-  const target = normalizePath(reference);
-
-  let relative = target;
-  if (isAbsolutePath(target)) {
-    if (!target.startsWith(`${root}/`)) {
-      // Either the project root itself (nothing to expand) or a path outside
-      // it — `/workspace/apple` must not be read as a child of `/workspace/app`.
-      return [];
-    }
-    relative = target.slice(root.length + 1);
-  }
+  const relative = relativeDirectoryReference(projectPath, reference);
+  if (!relative) return [];
 
   const paths: string[] = [];
   let level = files;

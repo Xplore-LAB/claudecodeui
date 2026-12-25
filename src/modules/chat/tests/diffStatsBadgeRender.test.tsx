@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
+import PermissionContext from '@/modules/chat/context/PermissionContext';
 import ToolGroupContainer from '@/modules/chat/transcript/ToolGroupContainer';
 import { ToolRenderer } from '@/modules/chat/tools/ToolRenderer';
 import { createCachedDiffCalculator } from '@/modules/chat/utils/messageTransforms';
@@ -130,5 +131,82 @@ describe('diff stats on a collapsed tool group', () => {
     } as unknown as ChatMessage;
 
     expect(renderGroup('Read', [readMessage, readMessage])).not.toContain('lines added');
+  });
+});
+
+describe('localized tool activity', () => {
+  it('shows Chinese action summaries for shell groups and sandbox scripts', async () => {
+    const { createInstance } = await import('i18next');
+    const { I18nextProvider } = await import('react-i18next');
+    const { default: chat } = await import('@/modules/i18n/locales/zh-CN/chat.json');
+    const i18n = createInstance();
+    await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { chat } } });
+    const renderInChinese = (child: React.ReactElement) => renderToStaticMarkup(
+      React.createElement(I18nextProvider, { i18n, children: child }),
+    );
+    const command = 'ls -l /tmp/work';
+    const message = {
+      type: 'assistant',
+      content: '',
+      timestamp: new Date(),
+      isToolUse: true,
+      toolName: 'Bash',
+      toolInput: serializeToolInput({ command }),
+    } as ChatMessage;
+    const shellGroup = renderInChinese(React.createElement(ToolGroupContainer, {
+      group: { _isGroup: true, toolName: 'Bash', messages: [message, message], timestamp: message.timestamp, preview: command },
+      prevMessage: null,
+      createDiff,
+      getMessageKey: () => 'tool',
+      provider: 'codex',
+    }));
+    expect(shellGroup).toContain('终端');
+    expect(shellGroup).toContain('查看目录内容');
+    expect(shellGroup).not.toContain(command);
+
+    const trajectory = React.createElement(ToolGroupContainer, {
+      group: { _isGroup: true, toolName: 'Bash', timestamp: message.timestamp, preview: command, messages: [
+        { ...message, toolStatus: 'failed', toolResult: { content: 'Tests 20 passed (20)', isError: true } },
+        { ...message, toolResult: { content: '      Tests 17 passed (17)', isError: false } },
+        { ...message, toolResult: { content: '✓ built in 11.01s', isError: false } },
+        { ...message, toolCallId: 'pending-build' },
+      ] },
+      prevMessage: null,
+      createDiff,
+      getMessageKey: () => 'tool',
+      provider: 'codex',
+    });
+    const markup = renderInChinese(React.createElement(PermissionContext.Provider, {
+      value: {
+        pendingPermissionRequests: [{ requestId: 'pending-build', toolName: 'Bash' }],
+        handlePermissionDecision: () => {},
+      },
+      children: trajectory,
+    }));
+    expect(markup).toContain('1 项失败');
+    expect(markup).toContain('等待确认');
+    expect(markup).toContain('17 项测试通过');
+    expect(markup).toContain('构建成功');
+    expect(markup).not.toContain('20 项测试通过');
+
+    const wrapped = '/bin/bash -lc "cd /tmp/work && rg needle | head -20"';
+    const shell = renderInChinese(React.createElement(ToolRenderer, {
+      toolName: 'Bash', toolInput: serializeToolInput({ command: wrapped }), mode: 'input',
+    }));
+    expect(shell).toContain('搜索文件或内容');
+    expect(shell).not.toContain(wrapped);
+
+    const build = renderInChinese(React.createElement(ToolRenderer, {
+      toolName: 'Bash', toolInput: serializeToolInput({ command: 'npm run build:client' }), mode: 'input',
+    }));
+    expect(build).toContain('构建项目');
+
+    const script = renderInChinese(React.createElement(ToolRenderer, {
+      toolName: 'exec',
+      toolInput: serializeToolInput({ script: 'text(1)' }),
+      mode: 'input',
+    }));
+    expect(script).toContain('运行沙盒脚本');
+    expect(script).not.toContain('Sandbox script');
   });
 });

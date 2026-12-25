@@ -16,7 +16,7 @@ function ProjectWorkspaceShell({
 }: ProjectWorkspaceShellProps) {
   return (
     <div
-      className="workspace-shell fixed inset-x-0 flex bg-background"
+      className="workspace-shell desktop-workspace fixed inset-x-0 flex bg-background"
       style={{ top: 'var(--workspace-viewport-top, 0px)', height: 'var(--workspace-viewport-height, 100dvh)' }}
     >
       <ProjectEffects navigate={navigate} />
@@ -33,7 +33,7 @@ function ProjectWorkspaceShell({
 
       <ProjectCommandPalette />
       {/* Last flex child on purpose: when pinned it docks to the right of the main region. */}
-      <ProjectQuickSettingsRegion />
+      {!isMobile && <ProjectQuickSettingsRegion />}
     </div>
   );
 }

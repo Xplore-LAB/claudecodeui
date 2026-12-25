@@ -22,6 +22,7 @@ import {
 
 import { usePlugins } from '@/modules/plugins/context/PluginsContext';
 import type { Plugin } from '@/shared/types';
+import { DshGoPluginPanels } from '@/modules/plugins/DshGoPluginPanels';
 import PluginIcon from '@/modules/plugins/PluginIcon';
 
 const STARTER_PLUGIN_URL = 'https://github.com/cloudcli-ai/cloudcli-plugin-starter';
@@ -461,7 +462,7 @@ function PluginRecommendationCard({
 
 /* ─── Main Component ────────────────────────────────────────────────────── */
 /** Rendered by the settings module as its Plugins tab, for installing, updating and toggling plugins. */
-export default function PluginSettingsTab() {
+export default function PluginSettingsTab({ onRunCommand }: { onRunCommand?: () => void } = {}) {
   const { t } = useTranslation('settings');
   const { plugins, loading, installPlugin, uninstallPlugin, updatePlugin, togglePlugin } =
     usePlugins();
@@ -581,6 +582,8 @@ export default function PluginSettingsTab() {
           {t('pluginSettings.description')}
         </p>
       </div>
+
+      <DshGoPluginPanels onRunCommand={onRunCommand} />
 
       {/* Install from Git — compact */}
       <div className="flex items-center gap-0 overflow-hidden rounded-lg border border-border bg-card">

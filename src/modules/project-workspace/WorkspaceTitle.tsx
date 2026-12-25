@@ -8,6 +8,7 @@ import { useSessionTitleRename } from '@/modules/project-workspace/hooks/useSess
 
 type WorkspaceTitleProps = {
   activeTab: AppTab;
+  workspaceAgentLabel?: string;
   selectedProject: Project;
   selectedSession: ProjectSession | null;
   shouldShowTasksTab: boolean;
@@ -23,6 +24,9 @@ function getTabTitle(activeTab: AppTab, shouldShowTasksTab: boolean, t: (key: st
   if (activeTab === 'files') {
     return t('mainContent.projectFiles');
   }
+
+  if (activeTab === 'papers') return t('tabs.papers');
+  if (activeTab === 'overview') return t('tabs.overview');
 
   if (activeTab === 'git') {
     return t('tabs.git');
@@ -46,6 +50,7 @@ function getTabTitle(activeTab: AppTab, shouldShowTasksTab: boolean, t: (key: st
  */
 export default function WorkspaceTitle({
   activeTab,
+  workspaceAgentLabel,
   selectedProject,
   selectedSession,
   shouldShowTasksTab,
@@ -80,8 +85,8 @@ export default function WorkspaceTitle({
   return (
     <div className="scrollbar-hide flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">
       {showSessionIcon && (
-        <div className="flex h-5 w-5 flex-shrink-0 items-center justify-center">
-          <LLMProviderLogo provider={selectedSession?.__provider} className="h-4 w-4" />
+        <div className="flex h-5 w-5 flex-shrink-0 items-center justify-center" title={workspaceAgentLabel}>
+          <LLMProviderLogo provider={selectedSession?.__provider ?? selectedSession?.provider} agentId={selectedSession?.agentId} className="h-4 w-4" />
         </div>
       )}
 

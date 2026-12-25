@@ -1,0 +1,12 @@
+<resources>
+    <style name="CloudCliDialogAnimation">
+        <item name="android:windowEnterAnimation">@anim/cloudcli_dialog_enter</item>
+        <item name="android:windowExitAnimation">@anim/cloudcli_dialog_exit</item>
+    </style>
+    <style name="CloudCliDialogLight" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:windowAnimationStyle">@style/CloudCliDialogAnimation</item>
+    </style>
+    <style name="CloudCliDialogDark" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowAnimationStyle">@style/CloudCliDialogAnimation</item>
+    </style>
+</resources>

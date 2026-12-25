@@ -5,7 +5,7 @@ import readline from 'node:readline';
 
 import { sessionsDb } from '@/modules/database/index.js';
 import { codexAppServer } from '@/modules/providers/list/codex/codex-app-server.client.js';
-import { parseFilesInputTag, toImageAttachments } from '@/shared/image-attachments.js';
+import { parseFilesInputTag, parseImagesInputTag, toImageAttachments } from '@/shared/image-attachments.js';
 import type { IProviderSessions } from '@/shared/interfaces.js';
 import { prepareTranscriptMessages } from '@/shared/message-unification.js';
 import type {
@@ -415,6 +415,10 @@ export function readCodexMemoryCitations(text: string): { text: string; memoryCi
 
   const prose = text.slice(0, block.index).trimEnd();
   return memoryCitations.length > 0 ? { text: prose, memoryCitations } : { text: prose };
+}
+
+function readDshGoToolView(result: unknown) {
+  return readObjectRecord(readObjectRecord(result)?._meta)?.['dsh-go/view'];
 }
 
 function extractCodexToolOutput(output: unknown): string {
@@ -968,13 +972,16 @@ type CodexSubagentRecord = {
   message: AnyRecord;
   agentPath?: string;
   agentThreadId?: string;
-  isComplete: boolean;
+  model?: string;
+  finalAnswer?: string;
+  updates: SubagentActivity[];
 };
 
 function parseCodexSubagentMessage(payload: AnyRecord): {
   author: string;
   messageType: string;
   result: string;
+  hasEncryptedContent: boolean;
 } | null {
   const text = extractCodexTextContent(payload.content);
   const header = /Message Type:\s*([^\r\n]+)[\s\S]*?Sender:\s*([^\r\n]+)[\s\S]*?Payload:\s*\r?\n([\s\S]*)/i.exec(text);
@@ -987,6 +994,8 @@ function parseCodexSubagentMessage(payload: AnyRecord): {
     author,
     messageType: header?.[1]?.trim().toUpperCase() || 'MESSAGE',
     result: header?.[3]?.trim() || '',
+    hasEncryptedContent: Array.isArray(payload.content)
+      && payload.content.some((part) => readObjectRecord(part)?.type === 'encrypted_content'),
   };
 }
 
@@ -1116,7 +1125,7 @@ async function readCodexSubagentTranscript(filePath: string): Promise<CodexSubag
 
     const timestamp = typeof entry.timestamp === 'string' ? entry.timestamp : undefined;
 
-    if (payload.type === 'message' && payload.role === 'assistant') {
+    if (payload.type === 'message' && payload.role === 'assistant' && payload.phase !== 'final_answer') {
       const content = extractCodexTextContent(payload.content).trim();
       if (content) {
         activity.push({ kind: 'text', content, timestamp });
@@ -1135,6 +1144,11 @@ async function readCodexSubagentTranscript(filePath: string): Promise<CodexSubag
     }
 
     if (payload.type === 'function_call' || payload.type === 'custom_tool_call') {
+      // The parent records delivered progress separately. Raw collaboration
+      // calls can carry transport ciphertext and add no readable activity.
+      if (CODEX_COLLABORATION_CONTROL_TOOLS.has(String(payload.name))) {
+        continue;
+      }
       const callId = readNonEmptyString(payload.call_id) ?? generateMessageId('codex-subagent-call');
       for (const child of translateCodexToolCall(payload, callId)) {
         const record: SubagentActivity = { ...child, timestamp };
@@ -1209,6 +1223,8 @@ function translateCodexToolCall(payload: AnyRecord, callId: string): SubagentAct
     if (rows.length > 0) {
       return rows;
     }
+
+    return [{ kind: 'tool', toolId: callId, toolName: 'exec', toolInput: rawInput }];
   }
 
   if (name === 'shell_command' || name === 'exec_command') {
@@ -1323,14 +1339,16 @@ async function getCodexSessionMessages(sessionId: string): Promise<CodexHistoryR
   const turns = createCodexTurnTracker();
   /** Turns whose prompt already carries the anchor, so only the first does. */
   const anchoredTurnIds = new Set<string>();
+  const assistantTextThisTurn = new Set<string>();
+  let emittedFinalAnswer = false;
 
   /** Emits a tool_result row unless the call already produced one. */
-  const pushToolResult = (callId: string, timestamp: string, output: string, isError: boolean) => {
+  const pushToolResult = (callId: string, timestamp: string, output: string, isError: boolean, meta?: unknown) => {
     if (completedExecCalls.has(callId)) {
       return;
     }
     completedExecCalls.add(callId);
-    messages.push({ type: 'tool_result', timestamp, toolCallId: callId, output, isError });
+    messages.push({ type: 'tool_result', timestamp, toolCallId: callId, output, isError, meta });
   };
 
   for await (const line of readCodexRolloutLines(sessionFilePath)) {
@@ -1357,26 +1375,68 @@ async function getCodexSessionMessages(sessionId: string): Promise<CodexHistoryR
 
     // ── event_msg ──────────────────────────────────────────────────────────
     if (entry.type === 'event_msg') {
+      if (payload.type === 'task_started') {
+        emittedFinalAnswer = false;
+        assistantTextThisTurn.clear();
+      }
+      if (payload.type === 'task_complete' && !payload.error) {
+        const finalText = readNonEmptyString(payload.last_agent_message);
+        if (finalText && !emittedFinalAnswer && !assistantTextThisTurn.has(finalText.trim())) {
+          const cited = readCodexMemoryCitations(finalText);
+          messages.push({ type: 'assistant', timestamp, message: { role: 'assistant', content: cited.text },
+            memoryCitations: cited.memoryCitations });
+        }
+        emittedFinalAnswer = true;
+        assistantTextThisTurn.clear();
+        continue;
+      }
+      const completedItem = payload.type === 'item_completed' ? readObjectRecord(payload.item) : undefined;
+      // Paginated rollouts wrap the launch event in an item and use its id as
+      // the spawn call id. Legacy rollouts record the same link directly.
+      const launch = completedItem?.type === 'SubAgentActivity' ? completedItem
+        : payload.type === 'sub_agent_activity' ? payload : undefined;
+      if (launch?.kind === 'started') {
+        const eventId = readNonEmptyString(launch.event_id) ?? readNonEmptyString(launch.id);
+        const agentPath = readNonEmptyString(launch.agent_path);
+        const subagent = eventId ? subagentsByCallId.get(eventId) : undefined;
+        if (subagent) {
+          subagent.agentThreadId = readNonEmptyString(launch.agent_thread_id) ?? subagent.agentThreadId;
+          subagent.model = readNonEmptyString(launch.model) ?? subagent.model;
+          if (agentPath) {
+            subagent.agentPath = agentPath;
+            subagentsByPath.set(agentPath, subagent);
+          }
+        }
+        continue;
+      }
+
+      // Codex code mode records successful MCP items out of band. The exec
+      // wrapper's output contains text, while this SDK event keeps _meta.
+      if (completedItem) {
+        const item = completedItem;
+        const callId = readNonEmptyString(item?.id);
+        const server = readNonEmptyString(item?.server);
+        const tool = readNonEmptyString(item?.tool);
+        const nativeView = item?.type === 'McpToolCall' && item.status === 'completed'
+          ? readDshGoToolView(item.result)
+          : undefined;
+        if (callId && server && tool && nativeView !== undefined && !completedExecCalls.has(callId)) {
+          messages.push({
+            type: 'tool_use', timestamp, toolCallId: callId,
+            toolName: `mcp__${server}__${tool}`, toolInput: item?.arguments,
+          });
+          pushToolResult(callId, timestamp, extractCodexToolOutput(readObjectRecord(item?.result)?.content), false, {
+            'dsh-go/view': nativeView,
+          });
+          continue;
+        }
+      }
+
       if (payload.type === 'token_count' && payload.info) {
         const info = payload.info as AnyRecord;
         if (info.total_token_usage) {
           const usage = info.total_token_usage as AnyRecord;
           tokenUsage = { used: usage.total_tokens || 0, total: info.model_context_window || 200000 };
-        }
-        continue;
-      }
-
-      if (payload.type === 'sub_agent_activity' && payload.kind === 'started') {
-        const eventId = readNonEmptyString(payload.event_id);
-        const agentPath = readNonEmptyString(payload.agent_path);
-        const agentThreadId = readNonEmptyString(payload.agent_thread_id);
-        const subagent = eventId ? subagentsByCallId.get(eventId) : undefined;
-        if (subagent) {
-          subagent.agentThreadId = agentThreadId ?? subagent.agentThreadId;
-          if (agentPath) {
-            subagent.agentPath = agentPath;
-            subagentsByPath.set(agentPath, subagent);
-          }
         }
         continue;
       }
@@ -1417,6 +1477,14 @@ async function getCodexSessionMessages(sessionId: string): Promise<CodexHistoryR
             failure: String(payload.stderr || payload.stdout || ''),
           });
         }
+        continue;
+      }
+
+      if ((payload.type === 'task_complete' && payload.error) || payload.type === 'task_failed') {
+        const error = readObjectRecord(payload.error);
+        const content = readNonEmptyString(error?.message) ?? readNonEmptyString(payload.error)
+          ?? readNonEmptyString(payload.message) ?? 'Codex reported that this turn failed.';
+        messages.push({ type: 'turn_error', timestamp, content });
         continue;
       }
 
@@ -1491,7 +1559,12 @@ async function getCodexSessionMessages(sessionId: string): Promise<CodexHistoryR
 
     // ── response_item ──────────────────────────────────────────────────────
     if (payload.type === 'message' && payload.role === 'assistant') {
-      const cited = readCodexMemoryCitations(extractCodexTextContent(payload.content));
+      const rawText = extractCodexTextContent(payload.content);
+      if (rawText.trim()) {
+        assistantTextThisTurn.add(rawText.trim());
+        if (payload.phase === 'final_answer') emittedFinalAnswer = true;
+      }
+      const cited = readCodexMemoryCitations(rawText);
       const textContent = cited.text;
       if (!textContent.trim()) {
         continue;
@@ -1553,14 +1626,18 @@ async function getCodexSessionMessages(sessionId: string): Promise<CodexHistoryR
 
     if (payload.type === 'agent_message') {
       const agentMessage = parseCodexSubagentMessage(payload);
-      if (!agentMessage || agentMessage.messageType !== 'FINAL_ANSWER' || !agentMessage.result) {
+      if (!agentMessage) {
+        continue;
+      }
+      const isUpdate = agentMessage.messageType === 'MESSAGE' && (agentMessage.result || agentMessage.hasEncryptedContent);
+      const isAnswer = agentMessage.messageType === 'FINAL_ANSWER' && agentMessage.result;
+      if (!isUpdate && !isAnswer) {
         continue;
       }
 
       let subagent = subagentsByPath.get(agentMessage.author);
       if (!subagent) {
-        // A resumed thread can replay an answer whose spawn call is not in this
-        // file. Synthesize the container so the answer still has a home.
+        // A resumed thread can receive a message whose launch is in another file.
         const fallbackCallId = readNonEmptyString(payload.id) ?? generateMessageId('codex-subagent');
         const taskName = agentMessage.author.split('/').filter(Boolean).pop() || 'agent';
         const taskMessage: AnyRecord = {
@@ -1572,19 +1649,21 @@ async function getCodexSessionMessages(sessionId: string): Promise<CodexHistoryR
           toolCallId: fallbackCallId,
         };
         messages.push(taskMessage);
-        subagent = { toolCallId: fallbackCallId, message: taskMessage, agentPath: agentMessage.author, isComplete: false };
+        subagent = { toolCallId: fallbackCallId, message: taskMessage, agentPath: agentMessage.author, updates: [] };
         subagentsByCallId.set(fallbackCallId, subagent);
         subagentsByPath.set(agentMessage.author, subagent);
       }
 
-      if (!subagent.isComplete) {
+      if (isUpdate) {
+        subagent.updates.push({ kind: 'update', content: agentMessage.result || undefined, timestamp });
+      } else if (!subagent.finalAnswer) {
         messages.push({
           type: 'tool_result',
           timestamp,
           toolCallId: subagent.toolCallId,
           output: agentMessage.result,
         });
-        subagent.isComplete = true;
+        subagent.finalAnswer = agentMessage.result;
       }
       continue;
     }
@@ -1622,7 +1701,7 @@ async function getCodexSessionMessages(sessionId: string): Promise<CodexHistoryR
           toolCallId: callId,
         };
         messages.push(taskMessage);
-        subagentsByCallId.set(callId, { toolCallId: callId, message: taskMessage, isComplete: false });
+        subagentsByCallId.set(callId, { toolCallId: callId, message: taskMessage, updates: [] });
         ignoredToolCallIds.add(callId);
         continue;
       }
@@ -1859,7 +1938,7 @@ async function getCodexSessionMessages(sessionId: string): Promise<CodexHistoryR
         continue;
       }
 
-      pushToolResult(callId, timestamp, rawOutput, false);
+      pushToolResult(callId, timestamp, rawOutput, false, payload.meta ?? readObjectRecord(payload.output)?._meta);
     }
   }
 
@@ -1918,24 +1997,30 @@ async function attachCodexSubagentTranscripts(
     const subagent: SubagentInfo = {
       id: record.agentThreadId ?? record.toolCallId,
       description: readNonEmptyString(parsedInput.description as string | undefined) ?? agentName,
-      status: record.isComplete ? 'completed' : 'running',
+      status: record.finalAnswer ? 'completed' : 'running',
+      model: record.model,
     };
 
+    const activity = [...record.updates];
     if (record.agentThreadId) {
       const rolloutPath = await findCodexSubagentRollout(parentFilePath, record.agentThreadId);
       if (rolloutPath) {
         const transcript = await readCodexSubagentTranscript(rolloutPath);
-        if (transcript.activity.length > 0) {
-          record.message.subagentTools = transcript.activity
-            .slice(0, MAX_TRANSMITTED_SUBAGENT_ACTIVITIES)
-            .map(truncateSubagentActivity);
-          subagent.activityCount = transcript.activity.length;
-        }
+        const reportedText = new Set(record.updates.map((update) => update.content));
+        if (record.finalAnswer) reportedText.add(record.finalAnswer);
+        // Keep received messages as the canonical copy when child prose
+        // repeats one verbatim. Legacy transcripts may omit the final phase.
+        activity.push(...transcript.activity.filter((entry) => entry.kind !== 'text' || !reportedText.has(entry.content)));
         subagent.name = transcript.nickname ?? agentName;
-        subagent.model = transcript.model;
+        subagent.model = transcript.model ?? subagent.model;
       }
     }
 
+    if (activity.length > 0) {
+      activity.sort((left, right) => (left.timestamp ?? '').localeCompare(right.timestamp ?? ''));
+      record.message.subagentTools = activity.slice(-MAX_TRANSMITTED_SUBAGENT_ACTIVITIES).map(truncateSubagentActivity);
+      subagent.activityCount = activity.length;
+    }
     subagent.name = subagent.name ?? agentName;
     record.message.subagent = subagent;
   }
@@ -2035,6 +2120,12 @@ export class CodexSessionsProvider implements IProviderSessions {
     const ts = raw.timestamp || new Date().toISOString();
     const baseId = raw.uuid || generateMessageId('codex');
 
+    if (raw.type === 'turn_error' && typeof raw.content === 'string') {
+      return [createNormalizedMessage({
+        id: baseId, sessionId, timestamp: ts, provider: PROVIDER, kind: 'error', content: raw.content,
+      })];
+    }
+
     if (raw.type === 'status_note' && typeof raw.content === 'string') {
       return [createNormalizedMessage({
         id: baseId,
@@ -2071,10 +2162,12 @@ export class CodexSessionsProvider implements IProviderSessions {
             .filter(Boolean)
             .join('\n')
           : String(raw.message.content || '');
-      const parsedFiles = parseFilesInputTag(content);
-      const rawImages = Array.isArray(raw.images) && raw.images.length > 0 ? raw.images : undefined;
+      const parsedImages = parseImagesInputTag(content);
+      const parsedFiles = parseFilesInputTag(parsedImages.text);
+      const imageAttachments = [...(Array.isArray(raw.images) ? raw.images : []), ...parsedImages.attachments];
+      const images = imageAttachments.length > 0 ? imageAttachments : undefined;
       const files = parsedFiles.attachments.length > 0 ? parsedFiles.attachments : undefined;
-      if (!parsedFiles.text.trim() && !rawImages && !files) {
+      if (!parsedFiles.text.trim() && !images && !files) {
         return [];
       }
       return [createNormalizedMessage({
@@ -2085,7 +2178,7 @@ export class CodexSessionsProvider implements IProviderSessions {
         kind: 'text',
         role: 'user',
         content: parsedFiles.text,
-        images: rawImages,
+        images,
         files,
         // The enclosing turn, when the reader could name one. `baseId` is not
         // usable for this: Codex rows carry no id, so it is synthesized per
@@ -2135,6 +2228,7 @@ export class CodexSessionsProvider implements IProviderSessions {
     }
 
     if (raw.type === 'tool_result') {
+      const nativeView = readObjectRecord(raw.meta)?.['dsh-go/view'];
       return [createNormalizedMessage({
         id: baseId,
         sessionId,
@@ -2143,6 +2237,7 @@ export class CodexSessionsProvider implements IProviderSessions {
         kind: 'tool_result',
         toolId: raw.toolCallId || '',
         content: raw.output || '',
+        ...(nativeView !== undefined ? { toolResultMeta: { 'dsh-go/view': nativeView } } : {}),
         isError: Boolean(raw.isError),
       })];
     }
@@ -2273,6 +2368,7 @@ export class CodexSessionsProvider implements IProviderSessions {
           if (raw.status === 'in_progress') {
             return [toolUse];
           }
+          const nativeView = readDshGoToolView(raw.result);
           return [toolUse, createNormalizedMessage({
             id: `${itemId}_result`,
             sessionId,
@@ -2282,7 +2378,10 @@ export class CodexSessionsProvider implements IProviderSessions {
             toolId: itemId,
             content: raw.error
               ? String((raw.error as AnyRecord)?.message ?? raw.error)
-              : JSON.stringify(raw.result ?? ''),
+              : nativeView !== undefined
+                ? extractCodexToolOutput(readObjectRecord(raw.result)?.content)
+                : JSON.stringify(raw.result ?? ''),
+            ...(nativeView !== undefined ? { toolResultMeta: { 'dsh-go/view': nativeView } } : {}),
             isError: Boolean(raw.error) || raw.status === 'failed',
           })];
         }
@@ -2399,7 +2498,11 @@ export class CodexSessionsProvider implements IProviderSessions {
       if (msg.kind === 'tool_use' && msg.toolId && toolResultMap.has(msg.toolId)) {
         const toolResult = toolResultMap.get(msg.toolId);
         if (toolResult) {
-          msg.toolResult = { content: toolResult.content, isError: toolResult.isError };
+          msg.toolResult = {
+            content: toolResult.content,
+            isError: toolResult.isError,
+            ...(toolResult.toolResultMeta !== undefined ? { toolResultMeta: toolResult.toolResultMeta } : {}),
+          };
         }
       }
     }

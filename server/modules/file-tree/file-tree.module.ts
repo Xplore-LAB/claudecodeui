@@ -53,7 +53,7 @@ const fileTreeFileSystem: FileTreeFileSystem = {
   },
   unlink: (filePath) => fsPromises.unlink(filePath),
   copyFile: (sourcePath, destinationPath) => fsPromises.copyFile(sourcePath, destinationPath),
-  createReadStream: (filePath) => fs.createReadStream(filePath),
+  createReadStream: (filePath, range) => fs.createReadStream(filePath, range),
 };
 
 /**
@@ -88,6 +88,9 @@ const fileTreeServices = createFileTreeService({
   fileSystemConcurrency: readFileSystemConcurrency(),
   logger: fileTreeLogger,
 });
+
+/** Opens a project file for the paper-library sync using the same workspace policy as downloads. */
+export const openWorkspaceFile = fileTreeServices.openFile;
 
 const fileUploadMiddleware = multer({
   storage: multer.diskStorage({

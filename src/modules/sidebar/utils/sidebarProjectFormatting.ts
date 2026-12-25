@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
 
+import { getSessionTitle } from '@/shared/utils';
 import type {
   LLMProvider,
   Project,
@@ -53,10 +54,6 @@ const getSessionDate = (session: SessionWithProvider): Date => {
   return new Date(getUpdatedTimestamp(session) || getCreatedTimestamp(session) || 0);
 };
 
-const getSessionName = (session: SessionWithProvider, t: TFunction): string => {
-  return session.summary || session.name || t('projects.newSession');
-};
-
 const getSessionTime = (session: SessionWithProvider): string => {
   return getUpdatedTimestamp(session) || getCreatedTimestamp(session);
 };
@@ -71,7 +68,7 @@ export const createSessionViewModel = (
 
   return {
     isActive: diffInMinutes < 10,
-    sessionName: getSessionName(session, t),
+    sessionName: getSessionTitle(session, t('projects.newSession')),
     sessionTime: getSessionTime(session),
     messageCount: Number(session.messageCount || 0),
   };
@@ -210,8 +207,18 @@ export const normalizeProjectForSettings = (project: Project): SettingsProject =
 
 /** Display names for the providers a session row can belong to. */
 export const PROVIDER_LABELS: Record<LLMProvider, string> = {
+  acp: 'Agent',
   claude: 'Claude',
   codex: 'Codex',
   cursor: 'Cursor',
   opencode: 'OpenCode',
+};
+
+/** Shared category colors for recent conversations and the conversation workbench. */
+export const conversationCategoryColors = {
+  categoryDevelopment: 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200',
+  categoryResearch: 'bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200',
+  categoryTasks: 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200',
+  categoryOperations: 'bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-200',
+  categoryGeneral: 'bg-muted text-muted-foreground',
 };

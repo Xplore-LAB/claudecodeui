@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 
+import { useSetUiPreference, useUiPreferences } from '@/shared/context/UiPreferencesContext';
 import { useTheme } from '@/shared/context/ThemeContext';
 import type { CodeEditorSettingsState, ProjectSortOrder, ThemeMode } from '@/shared/types';
 import { LanguageSelector } from '@/modules/i18n';
@@ -30,6 +31,9 @@ export default function AppearanceSettingsTab({
 }: AppearanceSettingsTabProps) {
   const { t } = useTranslation('settings');
   const { themeMode, setThemeMode } = useTheme();
+  const { autoVisualReplies } = useUiPreferences();
+  const setUiPreference = useSetUiPreference();
+  const visualRepliesLabel = t('appearanceSettings.visualReplies.label', { defaultValue: '自动可视化回复' });
 
   return (
     <div className="space-y-8">
@@ -56,6 +60,20 @@ export default function AppearanceSettingsTab({
       <SettingsSection title={t('mainTabs.appearance')}>
         <SettingsCard>
           <LanguageSelector />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title={visualRepliesLabel}>
+        <SettingsCard>
+          <SettingsRow label={visualRepliesLabel} description={t('appearanceSettings.visualReplies.description', {
+            defaultValue: '允许模型在适合时自动生成面板。关闭后仍可用 /ui 主动请求。',
+          })}>
+            <SettingsToggle
+              checked={autoVisualReplies}
+              onChange={value => setUiPreference('autoVisualReplies', value)}
+              ariaLabel={visualRepliesLabel}
+            />
+          </SettingsRow>
         </SettingsCard>
       </SettingsSection>
 

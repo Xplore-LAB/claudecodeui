@@ -226,3 +226,31 @@ test('an ordinary response leaves the stored token alone', async () => {
 
   assert.equal(localStorage.getItem('auth-token'), token);
 });
+
+test('anonymous startup requests do not announce an expired session on 401', async () => {
+  const onExpired = vi.fn();
+  window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, onExpired);
+  try {
+    respondWith({ 'X-Auth-Error': 'invalid-token' }, 401);
+    await (await loadFetch(false))('/api/plugins');
+    assert.equal(onExpired.mock.calls.length, 0);
+    assert.equal(localStorage.getItem('auth-token'), null);
+  } finally {
+    window.removeEventListener(AUTH_SESSION_EXPIRED_EVENT, onExpired);
+  }
+});
+
+test.each([
+  [401, { 'X-Auth-Error': 'invalid-token' }],
+  [200, { 'X-Refreshed-Token': liveToken().replace('signature', 'oldSession') }],
+])('a delayed %s reply from an old login leaves the new session intact', async (status, headers) => {
+  localStorage.setItem('auth-token', liveToken());
+  let finishRequest!: (response: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { finishRequest = resolve; })));
+  const request = (await loadFetch(false))('/api/projects');
+  const newToken = liveToken().replace('signature', 'newSession');
+  localStorage.setItem('auth-token', newToken);
+  finishRequest(new Response('{}', { status, headers }));
+  await request;
+  assert.equal(localStorage.getItem('auth-token'), newToken);
+});

@@ -1,22 +1,26 @@
+// web-push has no declarations in this installation.
+// @ts-expect-error -- runtime dependency is installed and exercised by channel tests.
 import webPush from 'web-push';
 
+import type { DeviceNotificationEvent, DeviceNotificationPayload } from '@/shared/types.js';
+import { appendNotificationFeed } from '@/modules/notifications/services/notification-feed.service.js';
 import { notificationPreferencesDb, pushSubscriptionsDb, sessionsDb } from '@/modules/database/index.js';
 import { sendDesktopNotification as sendDesktopNotificationToClients } from '@/modules/notifications/services/desktop-notification-clients.service.js';
 
-const KIND_TO_PREF_KEY = {
+const KIND_TO_PREF_KEY: Record<string, string> = {
   action_required: 'actionRequired',
   stop: 'stop',
   error: 'error'
 };
 
-const PROVIDER_LABELS = {
+const PROVIDER_LABELS: Record<string, string> = {
   claude: 'Claude',
   cursor: 'Cursor',
   codex: 'Codex',
   system: 'System'
 };
 
-const recentEventKeys = new Map();
+const recentEventKeys = new Map<string, number>();
 const DEDUPE_WINDOW_MS = 20000;
 
 const cleanupOldEventKeys = () => {
@@ -28,16 +32,16 @@ const cleanupOldEventKeys = () => {
   }
 };
 
-function isNotificationEventEnabled(preferences, event) {
-  const prefEventKey = KIND_TO_PREF_KEY[event.kind];
-  const eventEnabled = prefEventKey ? Boolean(preferences?.events?.[prefEventKey]) : true;
+function isNotificationEventEnabled(preferences: ReturnType<typeof notificationPreferencesDb.getPreferences>, event: DeviceNotificationEvent) {
+  const prefEventKey = KIND_TO_PREF_KEY[event.kind || 'info'];
+  const eventEnabled = prefEventKey ? Boolean((preferences.events as Record<string, boolean>)[prefEventKey]) : true;
 
   return eventEnabled;
 }
 
-function isDuplicate(event) {
+function isDuplicate(userId: number, event: DeviceNotificationEvent) {
   cleanupOldEventKeys();
-  const key = event.dedupeKey || `${event.provider}:${event.kind || 'info'}:${event.code || 'generic'}:${event.sessionId || 'none'}`;
+  const key = `${userId}:` + (event.dedupeKey || `${event.provider}:${event.kind || 'info'}:${event.code || 'generic'}:${event.sessionId || 'none'}`);
   if (recentEventKeys.has(key)) {
     return true;
   }
@@ -45,7 +49,8 @@ function isDuplicate(event) {
   return false;
 }
 
-function createNotificationEvent({
+/** Used by Providers, Settings and notification routes to describe one lifecycle occurrence. */
+export function createNotificationEvent({
   provider,
   sessionId = null,
   kind = 'info',
@@ -54,7 +59,7 @@ function createNotificationEvent({
   severity = 'info',
   dedupeKey = null,
   requiresUserAction = false
-}) {
+}: Omit<DeviceNotificationEvent, 'code'> & { code?: string }): DeviceNotificationEvent {
   return {
     provider,
     sessionId,
@@ -68,13 +73,13 @@ function createNotificationEvent({
   };
 }
 
-function normalizeErrorMessage(error) {
+function normalizeErrorMessage(error: unknown): string {
   if (typeof error === 'string') {
     return error;
   }
 
-  if (error && typeof error.message === 'string') {
-    return error.message;
+  if (error && 'message' in Object(error) && typeof (error as Error).message === 'string') {
+    return (error as Error).message;
   }
 
   if (error == null) {
@@ -84,7 +89,7 @@ function normalizeErrorMessage(error) {
   return String(error);
 }
 
-function normalizeSessionName(sessionName) {
+function normalizeSessionName(sessionName: unknown): string | null {
   if (typeof sessionName !== 'string') {
     return null;
   }
@@ -97,11 +102,11 @@ function normalizeSessionName(sessionName) {
   return normalized.length > 80 ? `${normalized.slice(0, 77)}...` : normalized;
 }
 
-function rowMatchesProvider(row, provider) {
+function rowMatchesProvider(row: ReturnType<typeof sessionsDb.getSessionById>, provider: string) {
   return row && (!provider || row.provider === provider);
 }
 
-function resolveSessionRow(sessionId, provider) {
+function resolveSessionRow(sessionId: string | null | undefined, provider: string) {
   if (!sessionId) {
     return null;
   }
@@ -119,7 +124,7 @@ function resolveSessionRow(sessionId, provider) {
   return null;
 }
 
-function normalizeNotificationSession(event) {
+function normalizeNotificationSession(event: DeviceNotificationEvent): DeviceNotificationEvent {
   if (!event?.sessionId || !event.provider || event.provider === 'system') {
     return event;
   }
@@ -135,7 +140,7 @@ function normalizeNotificationSession(event) {
   };
 }
 
-function resolveSessionName(event) {
+function resolveSessionName(event: DeviceNotificationEvent): string | null {
   const explicitSessionName = normalizeSessionName(event.meta?.sessionName);
   if (explicitSessionName) {
     return explicitSessionName;
@@ -148,13 +153,15 @@ function resolveSessionName(event) {
   return normalizeSessionName(sessionsDb.getSessionName(event.sessionId, event.provider));
 }
 
-function buildNotificationPayload(event) {
+/** Used by all delivery channels and tests to produce a canonical, named conversation notification. */
+export function buildNotificationPayload(event: DeviceNotificationEvent): DeviceNotificationPayload {
   const normalizedEvent = normalizeNotificationSession(event);
-  const CODE_MAP = {
+  const CODE_MAP: Record<string, string> = {
     'permission.required': normalizedEvent.meta?.toolName
       ? `Action Required: Tool "${normalizedEvent.meta.toolName}" needs approval`
       : 'Action Required: A tool needs your approval',
-    'run.stopped': normalizedEvent.meta?.stopReason || 'Run Stopped: The run has stopped',
+    'run.stopped': normalizedEvent.meta?.stopReason === 'completed' ? 'Task completed' : `Task ended: ${normalizedEvent.meta?.stopReason || 'stopped'}`,
+    'notification.test': 'Notification test: task alerts are connected',
     'run.background_completed': 'Background work finished',
     'run.failed': normalizedEvent.meta?.error ? `Run Failed: ${normalizedEvent.meta.error}` : 'Run Failed: The run encountered an error',
     'agent.notification': normalizedEvent.meta?.message ? String(normalizedEvent.meta.message) : 'You have a new notification',
@@ -166,7 +173,7 @@ function buildNotificationPayload(event) {
 
   return {
     title: sessionName || 'CloudCLI',
-    body: `${providerLabel}: ${message}`,
+    body: `${providerLabel}: ${message}`.slice(0, 500),
     data: {
       sessionId: normalizedEvent.sessionId || null,
       code: normalizedEvent.code,
@@ -177,7 +184,7 @@ function buildNotificationPayload(event) {
   };
 }
 
-function sendWebPushPayload(userId, payload) {
+function sendWebPushPayload(userId: number, payload: DeviceNotificationPayload): Promise<unknown> {
   const subscriptions = pushSubscriptionsDb.getSubscriptions(userId);
   if (!subscriptions.length) return Promise.resolve();
 
@@ -207,7 +214,7 @@ function sendWebPushPayload(userId, payload) {
   });
 }
 
-const notificationChannels = [
+const notificationChannels: Array<{ id: string; isEnabled: (preferences: ReturnType<typeof notificationPreferencesDb.getPreferences>) => boolean; send: (input: { userId: number; payload: DeviceNotificationPayload }) => unknown }> = [
   {
     id: 'webPush',
     // TODO: Web push still uses push_subscriptions. Do not remove that table until
@@ -222,33 +229,26 @@ const notificationChannels = [
   }
 ];
 
-function notifyUserIfEnabled({ userId, event }) {
-  if (!userId || !event) {
-    return;
-  }
-
+/** Used by provider runtimes, terminal observers and settings to deliver opted-in events with per-user deduplication. */
+export async function notifyUserIfEnabled({ userId, event }: { userId: number | string | null | undefined; event: DeviceNotificationEvent }): Promise<void> {
+  const recipient = Number(userId);
+  if (!Number.isInteger(recipient) || recipient <= 0 || !event) return;
   const normalizedEvent = normalizeNotificationSession(event);
-  const preferences = notificationPreferencesDb.getPreferences(userId);
-  if (!isNotificationEventEnabled(preferences, normalizedEvent)) {
-    return;
-  }
-  if (isDuplicate(normalizedEvent)) {
-    return;
-  }
-
+  const preferences = notificationPreferencesDb.getPreferences(recipient);
+  if (!isNotificationEventEnabled(preferences, normalizedEvent)) return;
+  if (!preferences.channels.webPush && !preferences.channels.desktop && !preferences.channels.android) return;
+  if (isDuplicate(recipient, normalizedEvent)) return;
   const payload = buildNotificationPayload(normalizedEvent);
-  for (const channel of notificationChannels) {
-    if (!channel.isEnabled(preferences)) {
-      continue;
-    }
-    Promise.resolve(channel.send({ userId, event: normalizedEvent, payload })).catch((err) => {
-      console.error(`Notification channel "${channel.id}" send error:`, err);
-    });
-  }
+  if (!appendNotificationFeed(recipient, payload, normalizedEvent.dedupeKey)) return;
+  await Promise.allSettled(notificationChannels.filter((channel) => channel.isEnabled(preferences)).map(async (channel) => {
+    try { await channel.send({ userId: recipient, payload }); }
+    catch (error) { console.error(`Notification channel "${channel.id}" send error:`, error instanceof Error ? error.message : 'Delivery failed'); }
+  }));
 }
 
-function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'completed', sessionName = null }) {
-  notifyUserIfEnabled({
+/** Used by Providers to report a completed or explicitly stopped turn. */
+export function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'completed', sessionName = null }: { userId: number | string | null; provider: string; sessionId?: string | null; stopReason?: string; sessionName?: string | null }) {
+  void notifyUserIfEnabled({
     userId,
     event: createNotificationEvent({
       provider,
@@ -269,8 +269,8 @@ function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'co
  * than needing a new opt-in that would default to off. No explicit dedupeKey, so
  * the default composite key collapses repeats inside the dedupe window.
  */
-function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, sessionName = null }) {
-  notifyUserIfEnabled({
+export function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, sessionName = null }: { userId: number | string | null; provider: string; sessionId?: string | null; sessionName?: string | null }) {
+  void notifyUserIfEnabled({
     userId,
     event: createNotificationEvent({
       provider,
@@ -283,10 +283,11 @@ function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, ses
   });
 }
 
-function notifyRunFailed({ userId, provider, sessionId = null, error, sessionName = null }) {
+/** Used by Providers to report a failed turn. */
+export function notifyRunFailed({ userId, provider, sessionId = null, error, sessionName = null }: { userId: number | string | null; provider: string; sessionId?: string | null; error: unknown; sessionName?: string | null }) {
   const errorMessage = normalizeErrorMessage(error);
 
-  notifyUserIfEnabled({
+  void notifyUserIfEnabled({
     userId,
     event: createNotificationEvent({
       provider,
@@ -299,12 +300,3 @@ function notifyRunFailed({ userId, provider, sessionId = null, error, sessionNam
     })
   });
 }
-
-export {
-  buildNotificationPayload,
-  createNotificationEvent,
-  notifyUserIfEnabled,
-  notifyRunStopped,
-  notifyRunFailed,
-  notifyBackgroundWorkCompleted
-};

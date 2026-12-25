@@ -3,7 +3,8 @@
  * =============================
  *
  * This module provides integration with the OpenAI Codex SDK for non-interactive
- * chat sessions. It mirrors the Claude runtime adapter for consistency.
+ * legacy chat sessions. New Codex sessions must start in the native interactive
+ * terminal; this adapter may only resume an existing provider-native thread.
  *
  * ## Usage
  *
@@ -24,6 +25,7 @@ import {
   createNormalizedMessage,
 } from '@/shared/index.js';
 import { notifyRunFailed, notifyRunStopped } from '@/modules/notifications/index.js';
+import { codexAccountsService } from '@/modules/providers/services/codex-accounts.service.js';
 import type { AnyRecord, ProviderRuntimeContext, ProviderRuntimeWriter } from '@/shared/index.js';
 
 type ActiveCodexSession = {
@@ -333,7 +335,16 @@ async function executeCodexQuery(
   // provider-native id recorded on the session row.
   const providerSessionId = context.resolveProviderSessionId(sessionId);
 
-  const resolvedModel = await context.resolveResumeModel(sessionId, model);
+  // Enforce this at the provider boundary as well as the UI: old clients,
+  // scheduled messages and API callers must never create an exec thread.
+  if (!providerSessionId) {
+    sendMessage(ws, createNormalizedMessage({ kind: 'error', content: 'Codex 新会话只能通过原生交互式 CLI 创建；非交互新建已禁用。', sessionId: sessionId || null, provider: 'codex' }));
+    sendMessage(ws, createCompleteMessage({ provider: 'codex', sessionId: sessionId || null, exitCode: 1 }));
+    return;
+  }
+
+  const configuredModel = await context.resolveResumeModel(sessionId, model);
+  const resolvedModel = configuredModel ?? 'gpt-6.2-sol';
 
   const workingDirectory = cwd || projectPath || process.cwd();
   const { sandboxMode, approvalPolicy } = mapPermissionModeToCodexOptions(permissionMode);
@@ -342,14 +353,12 @@ async function executeCodexQuery(
   const allowedEfforts = selectedModel?.effort?.values?.map((value) => value.value) || [];
   const resolvedEffort = typeof effort === 'string' && effort !== 'default' && allowedEfforts.includes(effort)
     ? effort as ModelReasoningEffort
-    : undefined;
+    : !configuredModel && allowedEfforts.includes('low') ? 'low' : undefined;
 
   let codex: Codex;
   let thread: Thread;
-  // Provider-native thread id (starts as the resume id, or is captured from
-  // the stream for brand-new sessions).
-  let capturedSessionId = providerSessionId;
-  let sessionCreatedSent = false;
+  // This adapter is resume-only. Never remap a legacy session to a fresh thread.
+  const capturedSessionId = providerSessionId;
   let terminalFailure: { message: string } | null = null;
   // Codex surfaces API failures as streamed error items/turn.failed events, and
   // then the SDK also throws "Codex Exec exited with code N: <stderr>" once the
@@ -363,6 +372,7 @@ async function executeCodexQuery(
   const sessionKey = () => sessionId || capturedSessionId || null;
 
   try {
+    await codexAccountsService.syncActiveAccountPreferences().catch(() => {});
     codex = new Codex();
 
     const threadOptions: ThreadOptions = {
@@ -374,11 +384,7 @@ async function executeCodexQuery(
       modelReasoningEffort: resolvedEffort,
     };
 
-    if (providerSessionId) {
-      thread = codex.resumeThread(providerSessionId, threadOptions);
-    } else {
-      thread = codex.startThread(threadOptions);
-    }
+    thread = codex.resumeThread(providerSessionId, threadOptions);
 
     const registerSession = (id: string | null) => {
       if (!id) {
@@ -408,22 +414,9 @@ async function executeCodexQuery(
       ? buildCodexInputItems(promptWithImageFallback, normalizedImages, workingDirectory)
       : promptWithFiles;
     for await (const event of streamCodexEvents(thread, turnInput, abortController.signal)) {
-      // Capture thread/session id lazily from the stream (Codex emits this asynchronously).
-      if (event.type === 'thread.started') {
-        const discoveredSessionId = event.thread_id || null;
-        if (discoveredSessionId && !capturedSessionId) {
-          capturedSessionId = discoveredSessionId;
-          registerSession(sessionKey());
-
-          if (ws.setSessionId && typeof ws.setSessionId === 'function') {
-            ws.setSessionId(capturedSessionId);
-          }
-
-          if (!providerSessionId && !sessionCreatedSent) {
-            sessionCreatedSent = true;
-            sendMessage(ws, createNormalizedMessage({ kind: 'session_created', newSessionId: capturedSessionId, sessionId: capturedSessionId, provider: 'codex' }));
-          }
-        }
+      if (event.type === 'thread.started' && event.thread_id && event.thread_id !== providerSessionId) {
+        abortController.abort();
+        throw new Error('Codex returned a different thread while resuming; a new non-interactive session is not allowed.');
       }
 
       // Check if session was aborted

@@ -3,7 +3,7 @@ import type { MutableRefObject } from 'react';
 import type { FitAddon } from '@xterm/addon-fit';
 import type { Terminal } from '@xterm/xterm';
 
-import type { Project, ProjectSession } from '@/shared/types';
+import type { Project, ProjectSession, WorkspaceTerminalAgent } from '@/shared/types';
 import { TERMINAL_INIT_DELAY_MS } from '@/shared/constants';
 import { getShellWebSocketUrl, parseShellMessage, sendSocketMessage } from '@/modules/shell/utils/socket';
 import { readSelectedProvider } from '@/shared/selectedProvider';
@@ -11,6 +11,7 @@ import { readSelectedProvider } from '@/shared/selectedProvider';
 const ANSI_ESCAPE_REGEX =
   /(?:\u001B\[[0-?]*[ -/]*[@-~]|\u009B[0-?]*[ -/]*[@-~]|\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)|\u009D[^\u0007\u009C]*(?:\u0007|\u009C)|\u001B[PX^_][^\u001B]*\u001B\\|[\u0090\u0098\u009E\u009F][^\u009C]*\u009C|\u001B[@-Z\\-_])/g;
 const PROCESS_EXIT_REGEX = /Process exited with code (\d+)/;
+const SHELL_HANDSHAKE_TIMEOUT_MS = 15000;
 
 type UseShellConnectionOptions = {
   wsRef: MutableRefObject<WebSocket | null>;
@@ -26,6 +27,7 @@ type UseShellConnectionOptions = {
   isInitialized: boolean;
   autoConnect: boolean;
   persistent?: boolean;
+  workspaceAgent?: WorkspaceTerminalAgent;
   closeSocket: () => void;
   clearTerminalScreen: () => void;
   onOutputRef?: MutableRefObject<(() => void) | null>;
@@ -41,6 +43,7 @@ type UseShellConnectionResult = {
   disconnectFromShell: (options?: { suppressAutoConnect?: boolean }) => void;
 };
 
+/** Used by the shell runtime to attach and recover the terminal transport. */
 export function useShellConnection({
   wsRef,
   terminalRef,
@@ -55,6 +58,7 @@ export function useShellConnection({
   isInitialized,
   autoConnect,
   persistent = false,
+  workspaceAgent,
   closeSocket,
   clearTerminalScreen,
   onOutputRef,
@@ -67,11 +71,33 @@ export function useShellConnection({
   const [claudeLaunchColorScheme, setClaudeLaunchColorScheme] = useState<'light' | 'dark' | null>(null);
   // The server supplies the command that attaches a local terminal to this same process.
   const [attachCommand, setAttachCommand] = useState<string | null>(null);
-  // Replace retained output only when this connection actually receives its replay.
+  // Only a replaced/expired stream needs a full replay; transient disconnects retain the screen.
   const awaitingReplayRef = useRef(persistent);
+  const outputCursorRef = useRef<{ key: string; terminal: Terminal; streamId: string; seq: number } | null>(null);
+  // Schedule another attempt even when a synchronous failure batches both connecting updates.
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const handshakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const initTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const connectingRef = useRef(false);
   const forceRestartOnInitRef = useRef(false);
   const suppressAutoConnectRef = useRef(false);
+  const mountedRef = useRef(false);
+
+  const clearConnectionTimers = useCallback(() => {
+    if (handshakeTimerRef.current !== null) clearTimeout(handshakeTimerRef.current);
+    if (initTimerRef.current !== null) clearTimeout(initTimerRef.current);
+    handshakeTimerRef.current = null;
+    initTimerRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearConnectionTimers();
+      // useShellRuntime/useShellTerminal own socket disposal; this hook owns its timers.
+    };
+  }, [clearConnectionTimers]);
 
   const handleProcessCompletion = useCallback(
     (output: string) => {
@@ -107,14 +133,29 @@ export function useShellConnection({
         return;
       }
 
+      if (message.type === 'terminal_replay') {
+        awaitingReplayRef.current = message.reset !== false;
+        if (message.reset !== false) outputCursorRef.current = null;
+        return;
+      }
+
       if (message.type === 'output') {
         const output = typeof message.data === 'string' ? message.data : '';
+        const cursor = outputCursorRef.current;
+        if (cursor && message.streamId === cursor.streamId && typeof message.seq === 'number' && message.seq <= cursor.seq) return;
         if (output && awaitingReplayRef.current) {
           clearTerminalScreen();
           awaitingReplayRef.current = false;
         }
         handleProcessCompletion(output);
         terminalRef.current?.write(output);
+        const terminal = terminalRef.current;
+        if (terminal && typeof message.streamId === 'string' && typeof message.seq === 'number') {
+          // xterm retains queued writes across reconnects, so advance when it accepts the data.
+          outputCursorRef.current = { key: JSON.stringify([selectedProjectRef.current?.fullPath || selectedProjectRef.current?.path,
+            selectedSessionRef.current?.id, isPlainShellRef.current]), terminal, streamId: message.streamId, seq: message.seq };
+        }
+        setReconnectAttempt(0);
         onOutputRef?.current?.();
         return;
       }
@@ -142,12 +183,12 @@ export function useShellConnection({
         setClaudeLaunchColorScheme(colorScheme === 'light' || colorScheme === 'dark' ? colorScheme : null);
       }
     },
-    [clearTerminalScreen, handleProcessCompletion, onOutputRef, terminalRef],
+    [clearTerminalScreen, handleProcessCompletion, isPlainShellRef, onOutputRef, selectedProjectRef, selectedSessionRef, terminalRef],
   );
 
   const connectWebSocket = useCallback(
     (isConnectionLocked = false) => {
-      if ((connectingRef.current && !isConnectionLocked) || isConnecting || isConnected) {
+      if (!mountedRef.current || wsRef.current || (connectingRef.current && !isConnectionLocked) || isConnecting || isConnected) {
         return;
       }
 
@@ -165,13 +206,35 @@ export function useShellConnection({
         const socket = new WebSocket(wsUrl);
         wsRef.current = socket;
 
+        const releaseSocket = () => {
+          if (!mountedRef.current || wsRef.current !== socket) return;
+          clearConnectionTimers();
+          socket.onopen = null;
+          socket.onmessage = null;
+          socket.onclose = null;
+          socket.onerror = null;
+          wsRef.current = null;
+          setIsConnected(false);
+          setIsConnecting(false);
+          setClaudeLaunchColorScheme(null);
+          setAttachCommand(null);
+          connectingRef.current = false;
+          setReconnectAttempt((attempt) => attempt + 1);
+          // Only the transport closes; persistent CLI processes and visible output survive.
+          if (!persistent) clearTerminalScreen();
+          socket.close();
+        };
+        handshakeTimerRef.current = setTimeout(releaseSocket, SHELL_HANDSHAKE_TIMEOUT_MS);
+
         socket.onopen = () => {
-          if (wsRef.current !== socket) return;
+          if (!mountedRef.current || wsRef.current !== socket) return;
+          clearConnectionTimers();
           setIsConnected(true);
           setIsConnecting(false);
           connectingRef.current = false;
 
-          window.setTimeout(() => {
+          initTimerRef.current = setTimeout(() => {
+            initTimerRef.current = null;
             if (wsRef.current !== socket || socket.readyState !== WebSocket.OPEN) return;
             const currentTerminal = terminalRef.current;
             const currentFitAddon = fitAddonRef.current;
@@ -183,19 +246,26 @@ export function useShellConnection({
             currentFitAddon.fit();
             const forceRestart = forceRestartOnInitRef.current;
             forceRestartOnInitRef.current = false;
+            const cursor = outputCursorRef.current;
+            const key = JSON.stringify([currentProject.fullPath || currentProject.path,
+              selectedSessionRef.current?.id, isPlainShellRef.current]);
+            const canResume = persistent && !forceRestart && cursor?.key === key && cursor.terminal === currentTerminal;
+            if (!canResume) outputCursorRef.current = null;
 
             sendSocketMessage(socket, {
               type: 'init',
               projectPath: currentProject.fullPath || currentProject.path || '',
               sessionId: isPlainShellRef.current ? null : selectedSessionRef.current?.id || null,
               hasSession: isPlainShellRef.current ? false : Boolean(selectedSessionRef.current),
-              provider: isPlainShellRef.current ? 'plain-shell' : (selectedSessionRef.current?.__provider || readSelectedProvider()),
+              provider: isPlainShellRef.current ? 'plain-shell' : (selectedSessionRef.current?.__provider ?? readSelectedProvider()),
+              ...(workspaceAgent ? { workspaceAgent: workspaceAgent.id } : {}),
               cols: currentTerminal.cols,
               rows: currentTerminal.rows,
               initialCommand: initialCommandRef.current,
               isPlainShell: isPlainShellRef.current,
               forceRestart,
               persistent,
+              ...(canResume ? { streamId: cursor.streamId, lastSeq: cursor.seq } : {}),
               // Launch-time flag: bypass mode can only join the CLI's
               // shift+tab cycle when claude starts with it.
               bypassPermissions: bypassPermissionsRef.current,
@@ -206,37 +276,26 @@ export function useShellConnection({
         };
 
         socket.onmessage = (event) => {
-          if (wsRef.current !== socket) return;
+          if (!mountedRef.current || wsRef.current !== socket) return;
           const rawPayload = typeof event.data === 'string' ? event.data : String(event.data ?? '');
           handleSocketMessage(rawPayload);
         };
 
-        socket.onclose = () => {
-          if (wsRef.current !== socket) return;
-          setIsConnected(false);
-          setIsConnecting(false);
-          setClaudeLaunchColorScheme(null);
-          connectingRef.current = false;
-          // A network interruption must leave the last visible output readable.
-          if (!persistent) clearTerminalScreen();
-        };
-
-        socket.onerror = () => {
-          if (wsRef.current !== socket) return;
-          setIsConnected(false);
-          setIsConnecting(false);
-          connectingRef.current = false;
-        };
+        socket.onclose = releaseSocket;
+        socket.onerror = releaseSocket;
       } catch {
+        clearConnectionTimers();
         setIsConnected(false);
         setIsConnecting(false);
         connectingRef.current = false;
         forceRestartOnInitRef.current = false;
+        setReconnectAttempt((attempt) => attempt + 1);
       }
     },
     [
       bypassPermissionsRef,
       clearTerminalScreen,
+      clearConnectionTimers,
       fitAddonRef,
       handleSocketMessage,
       initialCommandRef,
@@ -248,12 +307,13 @@ export function useShellConnection({
       selectedProjectRef,
       selectedSessionRef,
       terminalRef,
+      workspaceAgent,
       wsRef,
     ],
   );
 
   const connectToShell = useCallback((options?: { forceRestart?: boolean }) => {
-    if (!isInitialized || isConnected || isConnecting || connectingRef.current) {
+    if (!isInitialized || isConnected || isConnecting || connectingRef.current || wsRef.current) {
       return;
     }
 
@@ -262,13 +322,14 @@ export function useShellConnection({
     connectingRef.current = true;
     setIsConnecting(true);
     connectWebSocket(true);
-  }, [connectWebSocket, isConnected, isConnecting, isInitialized]);
+  }, [connectWebSocket, isConnected, isConnecting, isInitialized, wsRef]);
 
   const disconnectFromShell = useCallback((options?: { suppressAutoConnect?: boolean }) => {
     if (options?.suppressAutoConnect) {
       suppressAutoConnectRef.current = true;
     }
 
+    clearConnectionTimers();
     closeSocket();
     if (!persistent) clearTerminalScreen();
     setAttachCommand(null);
@@ -277,7 +338,7 @@ export function useShellConnection({
     setClaudeLaunchColorScheme(null);
     connectingRef.current = false;
     forceRestartOnInitRef.current = false;
-  }, [clearTerminalScreen, closeSocket, persistent]);
+  }, [clearConnectionTimers, clearTerminalScreen, closeSocket, persistent]);
 
   useEffect(() => {
     if (
@@ -290,9 +351,10 @@ export function useShellConnection({
       return;
     }
 
-    const reconnectTimer = window.setTimeout(() => connectToShell(), 1000);
+    const delay = Math.min(1000 * 2 ** Math.min(reconnectAttempt, 4), 15000);
+    const reconnectTimer = window.setTimeout(() => connectToShell(), delay);
     return () => window.clearTimeout(reconnectTimer);
-  }, [autoConnect, connectToShell, isConnected, isConnecting, isInitialized]);
+  }, [autoConnect, connectToShell, isConnected, isConnecting, isInitialized, reconnectAttempt]);
 
   return {
     isConnected,

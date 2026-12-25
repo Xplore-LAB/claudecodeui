@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, Code2, Copy, Download, Eye, Maximize2, Minimize2, Save, Settings as SettingsIcon, X } from 'lucide-react';
 
 import { copyTextToClipboard } from '@/shared/utils';
+import { WorkspaceFileRefreshButton } from '@/shared/ui/WorkspaceFileRefreshButton';
 import type { CodeEditorFile } from '@/shared/types';
 
 type CodeEditorHeaderProps = {
@@ -10,16 +11,18 @@ type CodeEditorHeaderProps = {
   isFullscreen: boolean;
   isMarkdownFile: boolean;
   isHtmlPreviewFile: boolean;
+  htmlPreview: boolean;
   markdownPreview: boolean;
   saving: boolean;
   saveSuccess: boolean;
   hasUnsavedChanges: boolean;
   onToggleMarkdownPreview: () => void;
-  onOpenHtmlPreview: () => void;
+  onToggleHtmlPreview: () => void;
   onOpenSettings: () => void;
   onDownload: () => void;
   onSave: () => void;
   onToggleFullscreen: () => void;
+  onRefresh: () => void;
   onClose: () => void;
   labels: {
     showingChanges: string;
@@ -28,6 +31,7 @@ type CodeEditorHeaderProps = {
     editMarkdown: string;
     previewMarkdown: string;
     previewHtml: string;
+    editHtml: string;
     settings: string;
     download: string;
     save: string;
@@ -47,16 +51,18 @@ export default function CodeEditorHeader({
   isFullscreen,
   isMarkdownFile,
   isHtmlPreviewFile,
+  htmlPreview,
   markdownPreview,
   saving,
   saveSuccess,
   hasUnsavedChanges,
   onToggleMarkdownPreview,
-  onOpenHtmlPreview,
+  onToggleHtmlPreview,
   onOpenSettings,
   onDownload,
   onSave,
   onToggleFullscreen,
+  onRefresh,
   onClose,
   labels,
 }: CodeEditorHeaderProps) {
@@ -124,6 +130,9 @@ export default function CodeEditorHeader({
 
       {/* Buttons - don't shrink, always visible */}
       <div className="flex shrink-0 items-center gap-0.5">
+        {!file.diffInfo && (
+          <WorkspaceFileRefreshButton onRefresh={onRefresh} disabled={saving || hasUnsavedChanges} />
+        )}
         {isMarkdownFile && (
           <button
             type="button"
@@ -142,11 +151,12 @@ export default function CodeEditorHeader({
         {isHtmlPreviewFile && (
           <button
             type="button"
-            onClick={onOpenHtmlPreview}
+            onClick={onToggleHtmlPreview}
             className="flex items-center justify-center rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white"
-            title={labels.previewHtml}
+            aria-pressed={htmlPreview}
+            title={htmlPreview ? labels.editHtml : labels.previewHtml}
           >
-            <Eye className="h-4 w-4" />
+            {htmlPreview ? <Code2 className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
           </button>
         )}
 

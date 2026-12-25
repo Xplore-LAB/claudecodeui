@@ -1,7 +1,30 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import type { TFunction } from 'i18next';
 
-import type { Project, ProjectSession, QuickSettingsTab, SlashCommand } from '@/shared/types';
+import type { Project, ProjectSession, QuickSettingsTab, RecentConversationListItem, SlashCommand } from '@/shared/types';
+import { CHAT_INLINE_TEXT_BYTES, MAX_CHAT_DRAFT_BYTES } from '@/shared/constants';
+
+//----------------- CHAT TEXT ATTACHMENTS ------------
+
+/** Measures the draft as UTF-8, the encoding used for attachment files and terminal limits. */
+export function chatDraftBytes(draft: string): number {
+  return new TextEncoder().encode(draft).byteLength;
+}
+
+/** Prepares a normal send or a complete UTF-8 text attachment, preserving the explicit /ui mode. */
+export function prepareChatDraft(draft: string, attachmentMessage: string) {
+  const size = chatDraftBytes(draft);
+  if (size > MAX_CHAT_DRAFT_BYTES) return null;
+  if (size <= CHAT_INLINE_TEXT_BYTES || !draft.trim()) return { message: draft };
+
+  return {
+    message: /^\s*\/ui\s+\S/.test(draft) ? `/ui ${attachmentMessage}` : attachmentMessage,
+    attachment: new File([draft], 'message.txt', { type: 'text/plain' }),
+  };
+}
+
+// ---------------------------
 
 //----------------- DEPLOYMENT MODE ------------
 
@@ -25,6 +48,23 @@ export function cn(...inputs: ClassValue[]) {
 
 // ---------------------------
 
+//----------------- IDENTIFIERS ------------
+
+/** Creates a cryptographically random v4 UUID, including on plain HTTP deployments. */
+export function createUuid(): string {
+  if (typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
+// ---------------------------
+
 //----------------- CLIPBOARD ------------
 
 /**
@@ -36,6 +76,14 @@ function fallbackCopyToClipboard(text: string): boolean {
     return false;
   }
 
+  const previousFocus = document.activeElement;
+  const previousSelection = document.getSelection();
+  const previousRange = previousSelection?.rangeCount ? previousSelection.getRangeAt(0).cloneRange() : null;
+  const previousInput = previousFocus instanceof HTMLInputElement || previousFocus instanceof HTMLTextAreaElement
+    ? previousFocus : null;
+  const inputSelection = previousInput ? {
+    start: previousInput.selectionStart, end: previousInput.selectionEnd, direction: previousInput.selectionDirection,
+  } : null;
   const textarea = document.createElement('textarea');
   textarea.value = text;
   textarea.setAttribute('readonly', '');
@@ -44,7 +92,7 @@ function fallbackCopyToClipboard(text: string): boolean {
   textarea.style.pointerEvents = 'none';
 
   document.body.appendChild(textarea);
-  textarea.focus();
+  textarea.focus({ preventScroll: true });
   textarea.select();
 
   let copied = false;
@@ -54,6 +102,17 @@ function fallbackCopyToClipboard(text: string): boolean {
     copied = false;
   } finally {
     document.body.removeChild(textarea);
+    // The temporary editor must not steal keyboard focus or the user's selection.
+    if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+      previousFocus.focus({ preventScroll: true });
+    }
+    if (previousRange?.commonAncestorContainer.isConnected) {
+      previousSelection?.removeAllRanges();
+      previousSelection?.addRange(previousRange);
+    }
+    if (previousInput?.isConnected && inputSelection?.start != null && inputSelection.end != null) {
+      previousInput.setSelectionRange(inputSelection.start, inputSelection.end, inputSelection.direction ?? undefined);
+    }
   }
 
   return copied;
@@ -61,7 +120,8 @@ function fallbackCopyToClipboard(text: string): boolean {
 
 /**
  * Copies text to the clipboard, falling back to a hidden textarea when the Clipboard API
- * is blocked. Resolves to whether the copy succeeded so callers can show copied feedback.
+ * is blocked. The fallback preserves focus and selection. Resolves to whether the
+ * copy succeeded so callers can show copied feedback.
  */
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   if (!text) {
@@ -84,6 +144,22 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 
   return copied;
+}
+
+// ---------------------------
+
+//----------------- BROWSER DOWNLOADS ------------
+
+/** Saves a locally generated file through the browser's download UI. */
+export function downloadGeneratedFile(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
 // ---------------------------
@@ -203,13 +279,10 @@ const DEFAULT_PAGE_TITLE = 'CloudCLI UI';
  * same fields in the same order as the sidebar row, so the header, document title and
  * sidebar never disagree about a session's name.
  */
-export const getSessionTitle = (session: ProjectSession): string => {
-  const title = (session.summary as string) || (session.name as string);
-  if (session.__provider === 'cursor') {
-    return title || 'Untitled Session';
-  }
-
-  return title || 'New Session';
+export const getSessionTitle = (session: ProjectSession, fallback?: string): string => {
+  const storedTitle = session.summary || session.name || '';
+  return resolveConversationTitle(storedTitle, session.id, session.__provider === 'codex' ? '' : getSessionRecentTopic(session.recentTopic))
+    || fallback || (session.__provider === 'cursor' ? 'Untitled Session' : 'New Session');
 };
 
 /**
@@ -250,3 +323,74 @@ export const getQuickSettingsTabId = (tab: QuickSettingsTab): string => `quick-s
 
 /** DOM id of the tabpanel a quick settings tab controls; pairs with `getQuickSettingsTabId`. */
 export const getQuickSettingsTabPanelId = (tab: QuickSettingsTab): string => `quick-settings-tabpanel-${tab}`;
+//----------------- APPLICATION SERVICE WORKER ------------
+
+/** Used by bootstrap and notification settings to register the worker inside the actual deployment prefix, including /cloudcli/. */
+export function registerAppServiceWorker(basePath = import.meta.env.BASE_URL): Promise<ServiceWorkerRegistration> {
+  const configured = (window as Window & { __ROUTER_BASENAME__?: string }).__ROUTER_BASENAME__ ?? basePath;
+  const scope = `${configured.replace(/\/+$/, '')}/`;
+  return navigator.serviceWorker.register(`${scope}sw.js`, { scope });
+}
+
+// ---------------------------
+
+//----------------- CONVERSATION LIST METADATA ------------
+
+const PRESENTATION_GUIDANCE_TITLE = /^(?:配置|遵循|使用|启用|应用|configure|follow|enable|use)\s*(?:the\s+)?dsh[- ]ui(?:\s*(?:可[视視]化(?:回[复覆]|[规規][范範]|[说說]明)?|visual repl(?:y|ies)(?: guidelines)?))?[。.!]?$/i;
+const BROWSER_GUIDANCE_TITLE = /^(?:切[换換]服[务務]器\s*(?:chrome|[浏瀏][览覽]器)(?:\s*[并並]?[请請](?:用[户戶]|使用者)操作)?|open (?:the )?server browser)[。.!]?$/i;
+const TOPIC_PREFIX = /^(?:[总總][结結]最近[话話][题題]|最近[话話][题題]|最近在聊|近[况況]|(?:recent )?topic|summary)\s*[:：]\s*/i;
+const TOOL_MARKUP = /<\/?(?:tool[_-](?:call|result)s?|function[_-]calls?)\b[^>]*>/i;
+const TOPIC_PROMPT_ECHO = /^(?:根据用户最后一条请求[，,].{0,60}(?:最近话题|主要任务)|用本机模型自动提炼会话近况[。.]?$)/;
+const CATEGORIES = [
+  { pattern: /众测|眾測|出题|出題|认领|認領|\bxpert\b/i, label: 'categoryTasks', fallback: 'Tasks' },
+  { pattern: /科研|论文|論文|文献|文獻|\b(?:paper|research|academic)\b/i, label: 'categoryResearch', fallback: 'Research' },
+  { pattern: /运维|維運|部署|巡检|巡檢|\b(?:systemd|ops|uptime)\b/i, label: 'categoryOperations', fallback: 'Operations' },
+  { pattern: /开发|開發|代码|程式碼|脚本|腳本|\b(?:cloudcli|codex|development|frontend|backend)\b/i, label: 'categoryDevelopment', fallback: 'Development' },
+] as const;
+
+function isClientGuidanceTitle(value: string): boolean {
+  return /^<cloudcli-/i.test(value) || PRESENTATION_GUIDANCE_TITLE.test(value) || BROWSER_GUIDANCE_TITLE.test(value);
+}
+
+/** Cleans an old model summary before showing it beside a conversation. */
+export function getSessionRecentTopic(recentTopic?: string | null): string {
+  const topic = recentTopic?.trim().replace(TOPIC_PREFIX, '') || '';
+  return TOPIC_PROMPT_ECHO.test(topic) || TOOL_MARKUP.test(topic) || isClientGuidanceTitle(topic) ? '' : topic;
+}
+
+function resolveConversationTitle(storedTitle: string, sessionId: string, topic: string): string {
+  const title = storedTitle.trim();
+  const useTopic = !title || title === sessionId || /^(?:untitled (?:codex )?session|new conversation|new session)$/i.test(title)
+    || isClientGuidanceTitle(title);
+  return useTopic ? topic : title;
+}
+
+/** Resolves the title, latest topic and category shown by the conversation lists and workbench. */
+export function describeConversation(conversation: RecentConversationListItem, t: TFunction) {
+  const topic = getSessionRecentTopic(conversation.recentTopic);
+  const title = resolveConversationTitle(conversation.sessionTitle, conversation.sessionId, conversation.provider === 'codex' ? '' : topic);
+  const category = [conversation.projectDisplayName, title, topic]
+    .map((value) => value.replace(/[_-]+/g, ' '))
+    .map((value) => CATEGORIES.find(({ pattern }) => pattern.test(value)))
+    .find(Boolean);
+  return {
+    title: title || t('recent.untitled', 'Untitled conversation'),
+    topic: topic === title ? '' : topic,
+    categoryKey: category?.label ?? ('categoryGeneral' as const),
+    category: category ? t(`recent.${category.label}`, category.fallback) : t('recent.categoryGeneral', 'General'),
+  };
+}
+
+// ---------------------------
+
+// ---------------------------
+const MINUTES_PER_HOUR = 60;
+const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR;
+
+/** Labels the same Codex quota windows in the sidebar and account dialog. */
+export function formatQuotaDuration(minutes: number | null, t: TFunction<'sidebar'>): string {
+  if (minutes === null) return t('codexQuota.window');
+  if (minutes % MINUTES_PER_DAY === 0) return t('codexQuota.days', { count: minutes / MINUTES_PER_DAY });
+  if (minutes % MINUTES_PER_HOUR === 0) return t('codexQuota.hours', { count: minutes / MINUTES_PER_HOUR });
+  return t('codexQuota.minutes', { count: minutes });
+}

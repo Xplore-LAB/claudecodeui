@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 
-import { closeConnection, initializeDatabase, projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { appConfigDb, closeConnection, initializeDatabase, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
+import { codexAppServer } from '@/modules/providers/list/codex/codex-app-server.client.js';
 import { chatRunRegistry } from '@/modules/websocket/index.js';
 import type { IProvider } from '@/shared/interfaces.js';
-import type { BackgroundTaskSummary } from '@/shared/types.js';
+import type { BackgroundTaskSummary, NormalizedMessage } from '@/shared/types.js';
 
 async function withIsolatedDatabase(runTest: () => void | Promise<void>): Promise<void> {
   const previousDatabasePath = process.env.DATABASE_PATH;
@@ -41,12 +44,38 @@ test('provider session id returns the mapped native id', { concurrency: false },
   });
 });
 
-test('app session names use at most four whole words from the initial message', { concurrency: false }, async () => {
+test('Codex sidebar renames write through to native metadata and preserve the title on failure', { concurrency: false }, async () => {
+  await withIsolatedDatabase(async () => {
+    sessionsDb.createAppSession('rename-app', 'codex', '/tmp/rename-project', 'Original native name');
+    sessionsDb.assignProviderSessionId('rename-app', 'rename-native');
+    const setter = mock.method(codexAppServer, 'setThreadName', async (id: string, name: string) => {
+      assert.equal(id, 'rename-native');
+      assert.equal(name, 'New native name');
+      assert.equal(sessionsDb.getSessionById('rename-app')?.custom_name, 'Original native name');
+    });
+    try {
+      await sessionsService.renameSessionById('rename-app', 'New native name');
+      assert.equal(setter.mock.calls.length, 1);
+      assert.equal(sessionsDb.getSessionById('rename-app')?.custom_name, 'New native name');
+      assert.equal(sessionsDb.updateSessionCustomName('rename-app', 'Stale native name'), false);
+      sessionsDb.updateSessionRecentTopic('rename-app', 'rename-native', 'Progress after rename', 'source', 'Stale generated name');
+      assert.equal(sessionsDb.getSessionById('rename-app')?.custom_name, 'New native name');
+      assert.equal(sessionsDb.getSessionById('rename-app')?.recent_topic, 'Progress after rename');
+      setter.mock.mockImplementation(async () => { throw new Error('Native rename failed'); });
+      await assert.rejects(sessionsService.renameSessionById('rename-app', 'Local only'), /Native rename failed/);
+      assert.equal(sessionsDb.getSessionById('rename-app')?.custom_name, 'New native name');
+    } finally { setter.mock.restore(); }
+  });
+});
+
+test('app session names take four words from the initial request after removing interface guidance', { concurrency: false }, async () => {
   await withIsolatedDatabase(() => {
     const result = sessionsService.createAppSession(
       'codex',
       '/tmp/session-name-project',
-      '  supercalifragilisticexpialidocious\nsecond   third fourth fifth  ',
+      '<cloudcli-dsh-go-automatic-v1>Interface guidelines</cloudcli-dsh-go-automatic-v1>\n'
+        + '  supercalifragilisticexpialidocious\nsecond   third fourth fifth  '
+        + '\n<files_input>Attachment metadata</files_input>',
     );
 
     assert.equal(result.sessionName, 'supercalifragilisticexpialidocious second third fourth');
@@ -64,6 +93,37 @@ test('app sessions without message text receive a stable fallback name', { concu
     assert.equal(result.sessionName, 'Untitled Session');
     assert.equal(sessionsDb.getSessionById(result.sessionId)?.custom_name, 'Untitled Session');
   });
+});
+
+test('the question outline omits tool data and opens only the selected prompt window', { concurrency: false }, async () => {
+  const timestamp = (index: number) => new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString();
+  const records: NormalizedMessage[] = Array.from({ length: 865 }, (_, index) => ({
+    id: String(index), kind: 'text', provider: 'codex', sessionId: 'question-fixture',
+    timestamp: timestamp(index), role: 'assistant', content: 'full conversation body',
+  }));
+  records[5] = {
+    ...records[5], role: 'user', content: '<cloudcli-server-browser-v1>helper</cloudcli-server-browser-v1>\n\nFirst question',
+  };
+  records[250] = { ...records[250], role: 'user', content: 'x'.repeat(500) };
+  records[500] = { ...records[500], role: 'user', content: '[dsh-ui reply] test action' };
+  records[700] = { ...records[700], role: 'user', isLocalCommand: true };
+  const history = mock.method(sessionsService, 'fetchHistory', async () => ({
+    messages: records, total: records.length, hasMore: false, offset: 0, limit: null,
+  }));
+  try {
+    assert.deepEqual(await sessionsService.listQuestions('question-fixture'), [
+      { timestamp: timestamp(5), summary: 'First question' },
+      { timestamp: timestamp(250), summary: 'x'.repeat(180) },
+    ]);
+    const context = await sessionsService.fetchQuestionContext('question-fixture', timestamp(250));
+    assert.ok(context.length <= 48);
+    assert.ok(context.some((message) => message.id === '250'));
+    assert.ok(context.some((message) => message.id === '251'));
+    assert.ok(context.every((message) => message.id !== '5'));
+    await assert.rejects(sessionsService.fetchQuestionContext('question-fixture', timestamp(800)), /Question not found/);
+  } finally {
+    history.mock.restore();
+  }
 });
 
 test('provider session id is unavailable until the provider assigns one', { concurrency: false }, async () => {
@@ -90,6 +150,68 @@ test('provider session id reports a missing app session', { concurrency: false }
       },
     );
   });
+});
+
+test('terminal chat rejects unknown sessions without launching a new writer', { concurrency: false }, async () => {
+  await withIsolatedDatabase(async () => {
+    await assert.rejects(sessionsService.sendTerminalMessage('missing-session', 'hello', 'request-1'), {
+      code: 'SESSION_NOT_FOUND', statusCode: 404,
+    });
+  });
+});
+
+test('terminal activity restores the durable submission marker through a provider-native alias', { concurrency: false }, async () => {
+  await withIsolatedDatabase(async () => {
+    sessionsDb.createAppSession('activity-app-id', 'codex', '/tmp/activity-project');
+    sessionsDb.assignProviderSessionId('activity-app-id', 'activity-native-id');
+    const submittedAt = Date.now();
+    appConfigDb.set('terminal-submission:activity-app-id', String(submittedAt));
+    const result = await sessionsService.getTerminalActivity('activity-native-id');
+    assert.equal(result.submittedAt, submittedAt);
+    assert.equal(result.state, 'stopped', 'a durable marker must not pretend a missing terminal is running');
+  });
+});
+
+test('the sidebar poll reports only live terminal responses, including a newly submitted turn', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sidebar-terminal-'));
+  const socket = `cloudcli-test-${randomUUID()}`;
+  const sessionId = 'sidebar-terminal-session';
+  const transcript = path.join(root, 'codex.jsonl');
+  const terminalName = 'agent-' + createHash('sha256')
+    .update(JSON.stringify([root, 'codex', sessionId, ''])).digest('hex').slice(0, 24);
+  const now = Date.now();
+  const event = (type: string, timestamp: number) => JSON.stringify({
+    type: 'event_msg', timestamp: new Date(timestamp).toISOString(), payload: { type },
+  }) + '\n';
+  const read = async () => (await sessionsService.listTerminalSessionActivity(socket)).terminalSessionIds;
+
+  try {
+    await withIsolatedDatabase(async () => {
+      sessionsDb.createSession(sessionId, 'codex', root, undefined, undefined, undefined, transcript);
+      await writeFile(transcript, event('task_started', now - 2000));
+      assert.deepEqual(await read(), [], 'a transcript alone does not establish a live terminal');
+
+      execFileSync('tmux', ['-L', socket, 'new-session', '-d', '-s', terminalName, 'sleep 60'], { stdio: 'ignore' });
+      assert.deepEqual(await read(), [sessionId]);
+
+      await appendFile(transcript, event('request_user_input', now - 1500));
+      assert.deepEqual(await sessionsService.listTerminalSessionActivity(socket), {
+        terminalSessionIds: [], terminalStates: { [sessionId]: 'action_required' },
+      });
+      await appendFile(transcript, event('task_complete', now - 1000));
+      assert.deepEqual(await sessionsService.listTerminalSessionActivity(socket), {
+        terminalSessionIds: [], terminalStates: { [sessionId]: 'completed' },
+      });
+
+      appConfigDb.set(`terminal-submission:${sessionId}`, String(now));
+      assert.deepEqual(await read(), [sessionId], 'a confirmed submission bridges the gap before task_started');
+      sessionsDb.updateSessionIsArchived(sessionId, true);
+      assert.deepEqual(await read(), []);
+    });
+  } finally {
+    try { execFileSync('tmux', ['-L', socket, 'kill-server'], { stdio: 'ignore' }); } catch { /* Already stopped. */ }
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('recent sessions map project metadata and preserve database pagination', { concurrency: false }, async () => {

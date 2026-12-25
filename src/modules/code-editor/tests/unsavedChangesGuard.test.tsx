@@ -450,3 +450,19 @@ test('the same path in another project is a different file, so it asks first', (
   act(() => result.current.handleFileOpen('/repo/sub/a.txt'));
   assert.equal(result.current.editingFile?.projectId, 'p2');
 });
+
+test('an absolute file outside the selected workspace uses its registered project', () => {
+  const selectedProject: Project = { projectId: 'active', fullPath: '/work/active', displayName: 'Active' };
+  const home: Project = { projectId: 'home', fullPath: '/work', displayName: 'Home' };
+  const site: Project = { projectId: 'site', fullPath: '/work/site', displayName: 'Site' };
+  const { result } = renderHook(() => useEditorSidebar({ selectedProject, projects: [home, site], isMobile: false }));
+
+  act(() => { result.current.handleFileOpen('/work/site/review/index.html'); });
+  assert.equal(result.current.editingFile?.projectId, 'site');
+
+  act(() => { result.current.handleFileOpen('/work/site-copy/index.html'); });
+  assert.equal(result.current.editingFile?.projectId, 'home');
+
+  act(() => { result.current.handleFileOpen('index.html'); });
+  assert.equal(result.current.editingFile?.projectId, 'active');
+});

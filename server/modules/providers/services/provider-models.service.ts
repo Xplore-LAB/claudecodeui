@@ -173,7 +173,9 @@ const isUniqueConstraintError = (error: unknown): boolean => (
  * Tests inject a small custom-model store through the same boundary.
  */
 export const createProviderModelsService = (dependencies: ProviderModelsServiceDependencies = {}) => {
-  const resolveProvider = dependencies.resolveProvider ?? providerRegistry.resolveProvider;
+  // Notifications and runtimes can import this service while the registry is
+  // still initializing. Resolve it only when a model lookup actually runs.
+  const resolveProvider = dependencies.resolveProvider ?? ((name: string) => providerRegistry.resolveProvider(name));
   const catalog = dependencies.catalog ?? providerModelsDb;
   const sessions = dependencies.sessions ?? sessionsDb;
   const settings = dependencies.settings ?? appConfigDb;

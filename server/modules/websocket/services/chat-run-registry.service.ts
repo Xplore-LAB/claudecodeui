@@ -1,4 +1,5 @@
 import { sessionsDb } from '@/modules/database/index.js';
+import { queueSessionRecentTopic } from '@/modules/providers/index.js';
 import { ChatSessionWriter } from '@/modules/websocket/services/chat-session-writer.service.js';
 import { broadcastSessionUpserted } from '@/modules/websocket/services/session-upsert-broadcast.service.js';
 import type {
@@ -124,6 +125,9 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
     run.status = 'completed';
     run.completedAt = Date.now();
     evictRunLater(run);
+    if (!message.aborted && (message.exitCode === undefined || message.exitCode === 0)) {
+      queueSessionRecentTopic(run.appSessionId, 'turn');
+    }
   }
 
   run.events.push(outbound);

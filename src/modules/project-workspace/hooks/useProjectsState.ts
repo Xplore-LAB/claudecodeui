@@ -7,12 +7,14 @@ import type { ServerEvent,
   LLMProvider,
   LoadingProgress,
   Project,
+  RecentConversationsApiPayload,
   ProjectSession,IsSessionProcessing } from '@/shared/types';
 import { mergeProjectSelectionMetadata } from '@/modules/project-workspace/utils/projectSelectionMetadata';
 import { readSelectedProvider } from '@/shared/selectedProvider';
 
 type UseProjectsStateArgs = {
   sessionId?: string;
+  lastSessionStorageKey?: string;
   navigate: NavigateFunction;
   /** Subscription to the unified websocket event stream. */
   subscribe: (listener: (event: ServerEvent) => void) => () => void;
@@ -32,6 +34,7 @@ type UseProjectsStateArgs = {
 type SessionUpsertedEvent = ServerEvent & {
   sessionId: string;
   providerSessionId?: string | null;
+  metadataOnly?: true;
   provider: LLMProvider;
   session: ProjectSession;
   project: {
@@ -49,6 +52,7 @@ type FetchProjectsOptions = {
 
 type RegisterOptimisticSessionArgs = {
   sessionId: string;
+  agentId?: string;
   provider: LLMProvider;
   project: Project;
   summary?: string | null;
@@ -62,10 +66,12 @@ type RegisterOptimisticSessionArgs = {
 type SessionDetailsApiPayload = {
   data?: {
     sessionId?: string;
+    agentId?: string;
     provider?: string;
     summary?: string;
     createdAt?: string | null;
     lastActivity?: string | null;
+    canRestoreInWorkspace?: boolean;
     project?: {
       projectId?: string;
       path?: string;
@@ -361,13 +367,13 @@ const renameSessionInProject = (project: Project, sessionIdToRename: string, sum
   return { ...project, sessions: nextSessions };
 };
 
-const VALID_TABS: Set<string> = new Set(['chat', 'terminal', 'files', 'shell', 'git', 'tasks', 'browser']);
+const VALID_TABS: Set<string> = new Set(['overview', 'chat', 'papers', 'terminal', 'files', 'shell', 'git', 'tasks', 'browser']);
 
 const isValidTab = (tab: string): tab is AppTab => {
   return VALID_TABS.has(tab) || tab.startsWith('plugin:');
 };
 
-const readPersistedTab = (): AppTab => {
+const readPersistedTab = (fallback: AppTab): AppTab => {
   try {
     const stored = localStorage.getItem('activeTab');
     if (stored && isValidTab(stored)) {
@@ -376,11 +382,30 @@ const readPersistedTab = (): AppTab => {
   } catch {
     // localStorage unavailable
   }
-  return 'chat';
+  return fallback;
 };
+
+function readLastOpenedSession(storageKey: string | undefined): string | null {
+  if (!storageKey) return null;
+  try {
+    return localStorage.getItem(storageKey);
+  } catch {
+    return null;
+  }
+}
+
+function rememberOpenedSession(storageKey: string | undefined, sessionId: string) {
+  if (!storageKey) return;
+  try {
+    localStorage.setItem(storageKey, sessionId);
+  } catch {
+    // Storage may be disabled in private browsing or by device policy.
+  }
+}
 
 export function useProjectsState({
   sessionId,
+  lastSessionStorageKey,
   navigate,
   subscribe,
   isMobile,
@@ -390,7 +415,8 @@ export function useProjectsState({
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [selectedSession, setSelectedSession] = useState<ProjectSession | null>(null);
   const [attentionSessionIds, setAttentionSessionIds] = useState<Set<string>>(new Set());
-  const [activeTab, setActiveTab] = useState<AppTab>(readPersistedTab);
+  const [activeTab, setActiveTab] = useState<AppTab>(() => sessionId ? 'chat'
+    : isMobile ? 'overview' : readPersistedTab('overview'));
 
   useEffect(() => {
     try {
@@ -439,6 +465,8 @@ export function useProjectsState({
    * on every refresh.
    */
   const mountFetchStartedRef = useRef(false);
+  // Opening the workspace at its home route gets one restore. User actions can cancel it.
+  const shouldRestoreSessionRef = useRef(!sessionId);
   /**
    * Ref mirrors for state the websocket subscription handler needs.
    *
@@ -583,6 +611,7 @@ export function useProjectsState({
 
   const registerOptimisticSession = useCallback(({
     sessionId: newSessionId,
+    agentId,
     provider,
     project,
     summary,
@@ -591,9 +620,12 @@ export function useProjectsState({
       return;
     }
 
+    shouldRestoreSessionRef.current = false;
+    rememberOpenedSession(lastSessionStorageKey, newSessionId);
     const now = new Date().toISOString();
     const optimisticSession: ProjectSession = {
       id: newSessionId,
+      ...(agentId ? { agentId } : {}),
       summary: summary ?? '',
       messageCount: 0,
       createdAt: now,
@@ -639,12 +671,13 @@ export function useProjectsState({
       );
     });
 
+    setSelectedProject((previousProject) => previousProject?.projectId === project.projectId ? previousProject : project);
     setSelectedSession((previousSession) => (
       previousSession?.id === newSessionId
         ? { ...previousSession, ...optimisticSession }
         : optimisticSession
     ));
-  }, []);
+  }, [lastSessionStorageKey]);
 
   // Hydrates TaskMaster details for the given `projectId`. The project
   // identifier comes directly from the DB-driven /api/projects response.
@@ -701,6 +734,51 @@ export function useProjectsState({
     mountFetchStartedRef.current = true;
     void fetchProjects();
   }, [fetchProjects]);
+
+  useEffect(() => {
+    if (sessionId) shouldRestoreSessionRef.current = false;
+    if (!shouldRestoreSessionRef.current || isLoadingProjects) return;
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    const canRestore = () => !signal.aborted && shouldRestoreSessionRef.current && !sessionIdRef.current;
+    // Wait for the initial project sync, then prefer the last opened session on this browser.
+    void (async () => {
+      try {
+        const lastOpenedId = readLastOpenedSession(lastSessionStorageKey);
+        let restoreId: string | undefined;
+        if (lastOpenedId) {
+          try {
+            const response = await api.sessionDetails(lastOpenedId, { signal });
+            if (response.ok) {
+              const { data } = (await response.json()) as SessionDetailsApiPayload;
+              if (data?.canRestoreInWorkspace) restoreId = data.sessionId;
+            }
+          } catch {
+            // The recent list remains available as a fallback if this lookup fails.
+          }
+        }
+        if (!canRestore()) return;
+
+        if (!restoreId) {
+          const response = await api.recentConversations({ limit: 1 }, { signal });
+          if (!response.ok) return;
+          const payload = (await response.json()) as RecentConversationsApiPayload;
+          restoreId = payload.data?.conversations?.[0]?.sessionId;
+        }
+        if (!restoreId || !canRestore()) return;
+
+        setActiveTab('chat');
+        navigate(`/session/${encodeURIComponent(restoreId)}`, { replace: true });
+      } catch {
+        // A failed or cancelled lookup leaves the workspace available at home.
+      } finally {
+        if (!signal.aborted) shouldRestoreSessionRef.current = false;
+      }
+    })();
+
+    return () => controller.abort();
+  }, [isLoadingProjects, lastSessionStorageKey, navigate, sessionId]);
 
   useEffect(() => {
     if (!selectedProject?.projectId) {
@@ -779,18 +857,14 @@ export function useProjectsState({
         return;
       }
 
-      // The transcript of the currently viewed session changed on disk while
-      // no run is active here (e.g. edited from another client or the CLI):
-      // signal the chat view to reload its messages.
+      // The persisted transcript may advance even while this client still shows a live turn.
       const currentSelectedSession = selectedSessionRef.current;
-      if (
-        currentSelectedSession
-        && upsert.sessionId === currentSelectedSession.id
-        && !isSessionProcessing(upsert.sessionId)
-      ) {
-        setExternalMessageUpdate((prev) => prev + 1);
-      } else {
-        markSessionAttention(upsert.sessionId);
+      if (!upsert.metadataOnly) {
+        if (currentSelectedSession?.id === upsert.sessionId) {
+          setExternalMessageUpdate((prev) => prev + 1);
+        } else {
+          markSessionAttention(upsert.sessionId);
+        }
       }
 
       setProjects((previousProjects) => {
@@ -898,10 +972,13 @@ export function useProjectsState({
     for (const project of projects) {
       const match = project.sessions?.find((session) => session.id === sessionId);
       if (match) {
+        // Background project refreshes must not mark an already-open tab as newly visited.
+        if (selectedSession?.id !== sessionId) rememberOpenedSession(lastSessionStorageKey, match.id);
         const normalizedSession = normalizeSessionProvider(match);
         const shouldUpdateProject = selectedProject?.projectId !== project.projectId;
         const shouldUpdateSession =
-          selectedSession?.id !== sessionId || selectedSession.__provider !== normalizedSession.__provider;
+          selectedSession?.id !== sessionId || selectedSession.__provider !== normalizedSession.__provider
+          || selectedSession.agentId !== normalizedSession.agentId;
 
         if (shouldUpdateProject) {
           setSelectedProject(project);
@@ -971,6 +1048,7 @@ export function useProjectsState({
         return;
       }
 
+      if (details.canRestoreInWorkspace) rememberOpenedSession(lastSessionStorageKey, sessionId);
       const resolvedProjectId = details.project?.projectId;
       if (resolvedProjectId) {
         setSelectedProject((previousProject) => {
@@ -1001,6 +1079,7 @@ export function useProjectsState({
 
       const resolvedSession: ProjectSession = {
         id: sessionId,
+        ...(details.agentId ? { agentId: details.agentId } : {}),
         summary: details.summary ?? '',
         createdAt: details.createdAt ?? undefined,
         lastActivity: details.lastActivity ?? undefined,
@@ -1017,69 +1096,59 @@ export function useProjectsState({
           : resolvedSession,
       );
     })();
-  }, [navigate, sessionId, projects, selectedProject, selectedSession?.id, selectedSession?.__provider]);
+  }, [lastSessionStorageKey, navigate, sessionId, projects, selectedProject, selectedSession?.id, selectedSession?.__provider, selectedSession?.agentId]);
 
   const handleProjectSelect = useCallback(
     (project: Project) => {
+      shouldRestoreSessionRef.current = false;
       setSelectedProject(project);
       setSelectedSession(null);
+      setActiveTab('overview');
       navigate('/');
-
-      if (isMobile) {
-        setSidebarOpen(false);
-      }
     },
-    [isMobile, navigate],
+    [navigate],
   );
 
   const handleSessionSelect = useCallback(
-    (session: ProjectSession) => {
+    (session: ProjectSession, workspaceProject?: Project) => {
+      shouldRestoreSessionRef.current = false;
+      if (session.isArchived !== true) rememberOpenedSession(lastSessionStorageKey, session.id);
       clearSessionAttention(session.id);
-      setSelectedSession(session);
+      if (workspaceProject) setSelectedProject(workspaceProject);
+      setSelectedSession(workspaceProject
+        ? { ...normalizeSessionProvider(session), __projectId: workspaceProject.projectId }
+        : session);
 
-      if (activeTab === 'tasks' || activeTab === 'browser') {
-        setActiveTab('chat');
-      }
-
-      if (isMobile) {
-        // Sessions are tagged with the owning project's DB `projectId` when
-        // picked from the sidebar (see useSidebarController); compare against
-        // the current selection's `projectId` so we know whether to collapse
-        // the sidebar after navigation.
-        const sessionProjectId = session.__projectId;
-        const currentProjectId = selectedProject?.projectId;
-
-        if (sessionProjectId !== currentProjectId) {
-          setSidebarOpen(false);
-        }
-      }
+      setActiveTab('chat');
+      if (isMobile) setSidebarOpen(false);
 
       navigate(`/session/${session.id}`);
     },
-    [activeTab, clearSessionAttention, isMobile, navigate, selectedProject?.projectId],
+    [clearSessionAttention, isMobile, lastSessionStorageKey, navigate],
   );
 
   const handleNewSession = useCallback(
     (project: Project) => {
+      shouldRestoreSessionRef.current = false;
       setSelectedProject(project);
       setSelectedSession(null);
       setActiveTab('chat');
       setNewSessionTrigger((previous) => previous + 1);
       navigate('/');
-
-      if (isMobile) {
-        setSidebarOpen(false);
-      }
     },
-    [isMobile, navigate],
+    [navigate],
   );
 
   const handleSessionDelete = useCallback(
     (sessionIdToDelete: string) => {
       clearSessionAttention(sessionIdToDelete);
 
-      if (selectedSession?.id === sessionIdToDelete) {
+      // An archive response can arrive after the user opens a different session.
+      const viewedSessionId = selectedSessionRef.current?.id ?? sessionIdRef.current;
+      if (viewedSessionId === sessionIdToDelete) {
         setSelectedSession(null);
+        // An active chat with no selected session starts a new Codex conversation.
+        setActiveTab((tab) => tab === 'chat' ? 'overview' : tab);
         navigate('/');
       }
 
@@ -1087,7 +1156,7 @@ export function useProjectsState({
         prevProjects.map((project) => removeSessionFromProject(project, sessionIdToDelete)),
       );
     },
-    [clearSessionAttention, navigate, selectedSession?.id],
+    [clearSessionAttention, navigate],
   );
 
   const handleSidebarRefresh = useCallback(async () => {
@@ -1289,9 +1358,13 @@ export function useProjectsState({
     ],
   );
 
+  // The overview needs live session rows, while chat keeps its stable selection copy.
+  const overviewProject = projects.find((project) => project.projectId === selectedProject?.projectId) ?? selectedProject;
+
   return {
     projects,
     selectedProject,
+    overviewProject,
     selectedSession,
     activeTab,
     sidebarOpen,

@@ -18,6 +18,7 @@ import CodeEditorHeader from '@/modules/code-editor/CodeEditorHeader';
 import CodeEditorLoadingState from '@/modules/code-editor/CodeEditorLoadingState';
 import CodeEditorSurface from '@/modules/code-editor/CodeEditorSurface';
 import CodeEditorBinaryFile from '@/modules/code-editor/CodeEditorBinaryFile';
+import CodeEditorHtmlPreview from '@/modules/code-editor/CodeEditorHtmlPreview';
 import CodeEditorMediaPreview from '@/modules/code-editor/CodeEditorMediaPreview';
 
 type CodeEditorProps = {
@@ -48,7 +49,9 @@ export default function CodeEditor({
   const paletteOps = usePaletteOps();
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showDiff, setShowDiff] = useState(Boolean(file.diffInfo));
-  const [markdownPreview, setMarkdownPreview] = useState(false);
+  // Remembers manual preview choices per file and line target.
+  const [htmlMode, setHtmlMode] = useState<{ key: string; jump: CodeEditorGotoTarget | null; preview: boolean } | null>(null);
+  const [markdownMode, setMarkdownMode] = useState<{ key: string; preview: boolean } | null>(null);
 
   // The code editor follows the app-wide theme; it has no theme of its own.
   const { isDarkMode } = useTheme();
@@ -64,6 +67,7 @@ export default function CodeEditor({
     content,
     setContent,
     loading,
+    loadFailed,
     saving,
     saveSuccess,
     saveError,
@@ -73,6 +77,8 @@ export default function CodeEditor({
     hasUnsavedChanges,
     handleSave,
     handleDownload,
+    revision,
+    refreshFile,
   } = useCodeEditorDocument({
     file,
     projectPath,
@@ -117,33 +123,33 @@ export default function CodeEditor({
     [file],
   );
 
+  const documentPath = projectPath && !/^([/\\]|[a-z]:[/\\])/i.test(file.path)
+    ? `${projectPath.replace(/[/\\]+$/, '')}/${file.path}`
+    : file.path;
+
   const isMarkdownFile = useMemo(() => {
     const extension = file.name.split('.').pop()?.toLowerCase();
     return extension === 'md' || extension === 'markdown';
   }, [file.name]);
+
+  const markdownModeKey = JSON.stringify([fileProjectId, file.path, gotoTarget?.line ?? null, Boolean(file.diffInfo)]);
+  // Markdown opens as a rendered document. A line jump or a diff opens source
+  // so the requested line and changes are directly visible.
+  const markdownPreview = isMarkdownFile && (
+    markdownMode?.key === markdownModeKey
+      ? markdownMode.preview
+      : !gotoTarget && !file.diffInfo
+  );
 
   const isHtmlPreviewFile = useMemo(() => {
     const extension = file.name.split('.').pop()?.toLowerCase();
     return extension === 'html' || extension === 'htm';
   }, [file.name]);
 
-  const openHtmlPreview = useCallback(() => {
-    const previewWindow = window.open('', '_blank');
-    if (!previewWindow) return;
-
-    previewWindow.opener = null;
-    previewWindow.document.title = file.name;
-    previewWindow.document.body.style.margin = '0';
-
-    const iframe = previewWindow.document.createElement('iframe');
-    iframe.title = file.name;
-    iframe.sandbox.add('allow-forms', 'allow-modals', 'allow-popups', 'allow-scripts');
-    iframe.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;background:white';
-
-    iframe.srcdoc = content;
-
-    previewWindow.document.body.appendChild(iframe);
-  }, [content, file.name]);
+  const htmlKey = JSON.stringify([fileProjectId, file.path]);
+  const htmlPreview = isHtmlPreviewFile && !loadFailed && (
+    htmlMode?.key === htmlKey && htmlMode.jump === gotoTarget ? htmlMode.preview : !gotoTarget && !file.diffInfo
+  );
 
   const minimapExtension = useMemo(
     () => (
@@ -242,6 +248,8 @@ export default function CodeEditor({
   if (previewKind) {
     return (
       <CodeEditorMediaPreview
+        key={revision}
+        onRefresh={refreshFile}
         file={file}
         kind={previewKind}
         projectId={fileProjectId}
@@ -266,6 +274,7 @@ export default function CodeEditor({
     return (
       <CodeEditorBinaryFile
         file={file}
+        projectId={fileProjectId}
         isSidebar={isSidebar}
         isFullscreen={isFullscreen}
         onClose={requestClose}
@@ -296,14 +305,16 @@ export default function CodeEditor({
             isSidebar={isSidebar}
             isFullscreen={isFullscreen}
             isMarkdownFile={isMarkdownFile}
-            isHtmlPreviewFile={isHtmlPreviewFile}
+            isHtmlPreviewFile={isHtmlPreviewFile && !loadFailed}
+            htmlPreview={htmlPreview}
             markdownPreview={markdownPreview}
             saving={saving}
             saveSuccess={saveSuccess}
             hasUnsavedChanges={hasUnsavedChanges}
-            onToggleMarkdownPreview={() => setMarkdownPreview((previous) => !previous)}
-            onOpenHtmlPreview={openHtmlPreview}
+            onToggleMarkdownPreview={() => setMarkdownMode({ key: markdownModeKey, preview: !markdownPreview })}
+            onToggleHtmlPreview={() => setHtmlMode({ key: htmlKey, jump: gotoTarget, preview: !htmlPreview })}
             onOpenSettings={() => paletteOps.openSettings('appearance')}
+            onRefresh={refreshFile}
             onDownload={handleDownload}
             onSave={handleSave}
             onToggleFullscreen={() => setIsFullscreen((previous) => !previous)}
@@ -314,7 +325,8 @@ export default function CodeEditor({
               pathCopied: t('actions.pathCopied', 'File path copied'),
               editMarkdown: t('actions.editMarkdown'),
               previewMarkdown: t('actions.previewMarkdown'),
-              previewHtml: t('actions.previewHtml', 'Open HTML preview in new tab'),
+              previewHtml: t('actions.previewHtml', 'Preview HTML'),
+              editHtml: t('actions.editHtml', 'View HTML source'),
               settings: t('toolbar.settings'),
               download: t('actions.download'),
               save: t('actions.save'),
@@ -333,18 +345,23 @@ export default function CodeEditor({
             </div>
           )}
 
-          <div className="flex-1 overflow-hidden">
-            <CodeEditorSurface
-              content={content}
-              onChange={setContent}
-              markdownPreview={markdownPreview}
-              isMarkdownFile={isMarkdownFile}
-              isDarkMode={isDarkMode}
-              fontSize={fontSize}
-              showLineNumbers={showLineNumbers}
-              extensions={extensions}
-              gotoTarget={gotoTarget}
-            />
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            {htmlPreview ? (
+              <CodeEditorHtmlPreview key={htmlKey} title={file.name} content={content} projectId={fileProjectId} filePath={documentPath} />
+            ) : (
+              <CodeEditorSurface
+                content={content}
+                onChange={setContent}
+                markdownPreview={markdownPreview}
+                isMarkdownFile={isMarkdownFile}
+                isDarkMode={isDarkMode}
+                fontSize={fontSize}
+                showLineNumbers={showLineNumbers}
+                extensions={extensions}
+                gotoTarget={gotoTarget}
+                documentPath={documentPath}
+              />
+            )}
           </div>
 
           <CodeEditorFooter

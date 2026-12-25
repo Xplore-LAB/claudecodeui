@@ -1,8 +1,10 @@
 import { useEffect, useId, useState } from 'react';
 // Type-only: erased at build time, so it does not pull mermaid into the main chunk.
 import type mermaid from 'mermaid';
+import { useTranslation } from 'react-i18next';
 
 import { useTheme } from '@/shared/context/ThemeContext';
+import { downloadGeneratedFile } from '@/shared/utils';
 
 // Mermaid is ~1.5MB minified, so it is loaded on demand the first time a
 // diagram is rendered and shared by every instance afterwards.
@@ -15,6 +17,7 @@ const loadMermaid = () => {
 type MermaidDiagramProps = {
   /** Raw mermaid source, i.e. the body of a ```mermaid fenced block. */
   code: string;
+  exportable?: boolean;
 };
 
 /**
@@ -27,10 +30,13 @@ type MermaidDiagramProps = {
  * that is still streaming in) — the raw source is shown instead, so the
  * content is never blank or replaced by an error box.
  */
-export default function MermaidDiagram({ code }: MermaidDiagramProps) {
+export default function MermaidDiagram({ code, exportable = false }: MermaidDiagramProps) {
+  const { t } = useTranslation('chat');
   const { isDarkMode } = useTheme();
   const reactId = useId();
-  const [svg, setSvg] = useState<string | null>(null);
+  // Associate the rendered SVG with its source so an edit cannot export stale output.
+  const [diagram, setDiagram] = useState<{ code: string; svg: string } | null>(null);
+  const svg = diagram?.code === code ? diagram.svg : null;
 
   useEffect(() => {
     let cancelled = false;
@@ -40,6 +46,7 @@ export default function MermaidDiagram({ code }: MermaidDiagramProps) {
       .then((mermaid) => {
         mermaid.initialize({
           startOnLoad: false,
+          ...(exportable ? { htmlLabels: false } : {}),
           securityLevel: 'strict',
           theme: isDarkMode ? 'dark' : 'default',
           suppressErrorRendering: true,
@@ -48,12 +55,12 @@ export default function MermaidDiagram({ code }: MermaidDiagramProps) {
       })
       .then((result) => {
         if (!cancelled) {
-          setSvg(result.svg);
+          setDiagram({ code, svg: result.svg });
         }
       })
       .catch(() => {
         if (!cancelled) {
-          setSvg(null);
+          setDiagram(null);
         }
         // suppressErrorRendering still leaves the scratch element behind on
         // parse failures in some mermaid versions; clean it up.
@@ -63,20 +70,32 @@ export default function MermaidDiagram({ code }: MermaidDiagramProps) {
     return () => {
       cancelled = true;
     };
-  }, [code, isDarkMode, reactId]);
-
-  if (!svg) {
-    return (
-      <pre className="my-3 overflow-x-auto rounded-xl border border-border bg-muted/50 p-4 font-mono text-[0.8125rem] leading-relaxed text-muted-foreground dark:bg-zinc-900">
-        {code.trim()}
-      </pre>
-    );
-  }
+  }, [code, exportable, isDarkMode, reactId]);
 
   return (
-    <div
-      className="my-3 flex justify-center overflow-x-auto rounded-xl border border-border bg-white p-4 dark:bg-zinc-900 [&_svg]:h-auto [&_svg]:max-w-full"
-      dangerouslySetInnerHTML={{ __html: svg }}
-    />
+    <>
+      {svg ? (
+        <div
+          className="my-3 flex justify-center overflow-x-auto rounded-xl border border-border bg-white p-4 dark:bg-zinc-900 [&_svg]:h-auto [&_svg]:max-w-full"
+          dangerouslySetInnerHTML={{ __html: svg }}
+        />
+      ) : (
+        <pre className="my-3 overflow-x-auto rounded-xl border border-border bg-muted/50 p-4 font-mono text-[0.8125rem] leading-relaxed text-muted-foreground dark:bg-zinc-900">
+          {code.trim()}
+        </pre>
+      )}
+      {exportable && (
+        <div className="flex flex-wrap gap-2 text-sm">
+          <button type="button" className="min-h-10 rounded-md border px-3 hover:bg-muted"
+            onClick={() => downloadGeneratedFile(new Blob([code], { type: 'text/plain;charset=utf-8' }), 'diagram.mmd')}>
+            {t('intelligentUi.exportMermaid', { defaultValue: 'Export Mermaid' })}
+          </button>
+          {svg && <button type="button" className="min-h-10 rounded-md border px-3 hover:bg-muted"
+            onClick={() => downloadGeneratedFile(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), 'diagram.svg')}>
+            {t('intelligentUi.exportSvg', { defaultValue: 'Export SVG' })}
+          </button>}
+        </div>
+      )}
+    </>
   );
 }

@@ -29,7 +29,7 @@ const MessageModelLabel = memo(({ model }: { model?: string }) => {
     <span
       title={answeredBy}
       aria-label={answeredBy}
-      className="whitespace-nowrap text-[10px] font-semibold tracking-wide"
+      className="truncate text-[11px] font-medium"
     >
       {label}
     </span>

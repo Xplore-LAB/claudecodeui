@@ -36,6 +36,7 @@ export type ReasoningProps = {
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   duration?: number;
+  collapseOnComplete?: boolean;
 } & React.HTMLAttributes<HTMLDivElement>;
 
 /** Discloses an assistant turn's reasoning text; used by MessageComponent. */
@@ -47,6 +48,7 @@ export const Reasoning = React.memo<ReasoningProps>(
     defaultOpen,
     onOpenChange,
     duration: durationProp,
+    collapseOnComplete = true,
     children,
     ...props
   }) => {
@@ -89,23 +91,20 @@ export const Reasoning = React.memo<ReasoningProps>(
       }
     }, [isStreaming]);
 
-    // Auto-open when streaming starts
+    // A stream opens the card once. A user's collapse remains in effect.
     React.useEffect(() => {
-      if (isStreaming && !isOpen && !isExplicitlyClosed) {
-        setIsOpen(true);
-      }
-    }, [isStreaming, isOpen, setIsOpen, isExplicitlyClosed]);
+      if (isStreaming && !isExplicitlyClosed) setIsOpen(true);
+    }, [isStreaming, setIsOpen, isExplicitlyClosed]);
 
-    // Auto-close after streaming ends
     React.useEffect(() => {
-      if (hasEverStreamedRef.current && !isStreaming && isOpen && !hasAutoClosed) {
+      if (collapseOnComplete && hasEverStreamedRef.current && !isStreaming && isOpen && !hasAutoClosed) {
         const timer = setTimeout(() => {
           setIsOpen(false);
           setHasAutoClosed(true);
         }, AUTO_CLOSE_DELAY);
         return () => clearTimeout(timer);
       }
-    }, [isStreaming, isOpen, setIsOpen, hasAutoClosed]);
+    }, [collapseOnComplete, isStreaming, isOpen, setIsOpen, hasAutoClosed]);
 
     const contextValue = React.useMemo(
       () => ({ duration, isOpen, isStreaming, setIsOpen }),

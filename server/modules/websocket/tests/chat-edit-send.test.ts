@@ -6,7 +6,6 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
-import { sessionsService } from '@/modules/providers/index.js';
 import { handleChatConnection } from '@/modules/websocket/services/chat-websocket.service.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { connectedClients } from '@/modules/websocket/services/websocket-state.service.js';
@@ -230,80 +229,48 @@ test('a provider that cannot re-run from a point is refused rather than sending 
 });
 
 test('a refused send never rewinds the conversation', async () => {
-  await withGateway('codex', async ({ socket, runs }) => {
-    // The rewind moves the session onto a different provider transcript and
-    // cannot be undone, so a send the gateway is about to refuse must not
-    // reach it. A run already in flight is the realistic way that happens: a
-    // scheduled message, or another device.
-    const realRewind = sessionsService.rewindSessionForEdit;
-    let rewound = false;
-    sessionsService.rewindSessionForEdit = async () => { rewound = true; };
+  await withGateway('claude', async ({ socket, runs }) => {
+    // An earlier run prevents a second browser from editing the active history.
     holdTheNextRun();
 
-    try {
-      socket.emit('message', JSON.stringify({
-        type: 'chat.send',
-        sessionId: SESSION_ID,
-        content: 'a turn that is already running',
-      }));
-      await settle();
-      assert.equal(runs.length, 1);
+    socket.emit('message', JSON.stringify({
+      type: 'chat.send',
+      sessionId: SESSION_ID,
+      content: 'a turn that is already running',
+    }));
+    await settle();
+    assert.equal(runs.length, 1);
 
-      socket.emit('message', JSON.stringify({
-        type: 'chat.edit-send',
-        sessionId: SESSION_ID,
-        anchorId: 'turn-b',
-        content: 'an edit that arrives too late',
-      }));
-      await settle();
-    } finally {
-      sessionsService.rewindSessionForEdit = realRewind;
-    }
+    socket.emit('message', JSON.stringify({
+      type: 'chat.edit-send',
+      sessionId: SESSION_ID,
+      anchorId: 'e-u2',
+      content: 'an edit that arrives too late',
+    }));
+    await settle();
 
-    assert.equal(rewound, false);
+    assert.ok(!socket.frames.some((frame) => frame.kind === 'history_truncated'));
     assert.equal(runs.length, 1);
     assert.equal(socket.frames.at(-1)?.code, 'RUN_IN_PROGRESS');
-  }, CODEX_TRANSCRIPT_ROWS);
+  });
 });
 
-test('a provider that has to branch to rewind is rewound before the run, not during it', async () => {
+test('old Codex browser send and edit frames cannot start a second writer or cut history', async () => {
   await withGateway('codex', async ({ socket, runs }) => {
-    // The rewind itself belongs to the provider and is covered there; what
-    // this asserts is the gateway's half — that a provider which reports it
-    // rewound gets an ordinary run instead of one carrying a resume anchor its
-    // runtime would not know what to do with.
-    const realRewind = sessionsService.rewindSessionForEdit;
-    const rewindCalls: unknown[] = [];
-    let truncatedBeforeRewind = false;
-    sessionsService.rewindSessionForEdit = async (sessionId: string, keepThroughId: string | null) => {
-      truncatedBeforeRewind = socket.frames.some((frame) => frame.kind === 'history_truncated');
-      rewindCalls.push({ sessionId, keepThroughId });
-    };
-
-    try {
+    for (const type of ['chat.send', 'chat.edit-send']) {
       socket.emit('message', JSON.stringify({
-        type: 'chat.edit-send',
+        type,
         sessionId: SESSION_ID,
         anchorId: 'turn-b',
         content: 'a better second prompt',
       }));
       await settle();
-    } finally {
-      sessionsService.rewindSessionForEdit = realRewind;
+      assert.equal(socket.frames.at(-1)?.code, 'CODEX_TERMINAL_REQUIRED');
+      assert.equal(socket.frames.at(-1)?.sessionId, SESSION_ID);
     }
 
-    // Resolved from the real Codex rollout: the turn before the edited one.
-    assert.deepEqual(rewindCalls, [{ sessionId: SESSION_ID, keepThroughId: 'turn-a' }]);
-    assert.equal(runs.length, 1);
-    assert.equal(runs[0].command, 'a better second prompt');
-    assert.equal(runs[0].options.resumeAnchorId, undefined);
-    assert.equal(runs[0].options.resumeFromScratch, undefined);
-
-    // Clients still hear about the cut; how it was made is the server's
-    // business. And they hear about it first: a rewind that branches waits on
-    // a spawned process, and holding the frame until it returned left the
-    // replaced message on screen for about a second.
-    assert.ok(socket.frames.some((frame) => frame.kind === 'history_truncated'));
-    assert.equal(truncatedBeforeRewind, true);
+    assert.equal(runs.length, 0);
+    assert.ok(!socket.frames.some((frame) => frame.kind === 'history_truncated'));
+    assert.equal(chatRunRegistry.getRun(SESSION_ID), undefined);
   }, CODEX_TRANSCRIPT_ROWS);
 });

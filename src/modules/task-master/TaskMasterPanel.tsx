@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
-import { PRDEditor } from '@/modules/prd-editor';
 import { useTaskMaster } from '@/modules/task-master/context/TaskMasterContext';
 import { useProjectPrdFiles } from '@/modules/task-master/hooks/useProjectPrdFiles';
 import type { PrdFile, TaskMasterTask, TaskSelection } from '@/shared/types';
@@ -12,6 +11,7 @@ type TaskMasterPanelProps = {
 };
 
 const PRD_SAVE_MESSAGE = 'PRD saved successfully!';
+const PRDEditor = lazy(() => import('@/modules/prd-editor').then((module) => ({ default: module.PRDEditor })));
 
 /** Exported through the task-master barrel; the project-workspace module renders it as the workspace's Tasks tab. */
 export default function TaskMasterPanel({ isVisible }: TaskMasterPanelProps) {
@@ -115,7 +115,7 @@ export default function TaskMasterPanel({ isVisible }: TaskMasterPanelProps) {
       />
 
       {isPrdEditorOpen && (
-        <PRDEditor
+        <Suspense fallback={null}><PRDEditor
           project={currentProject}
           projectPath={currentProject?.fullPath || currentProject?.path}
           onClose={() => {
@@ -134,7 +134,7 @@ export default function TaskMasterPanel({ isVisible }: TaskMasterPanelProps) {
             await refreshPrdData(true);
             await refreshTasks();
           }}
-        />
+        /></Suspense>
       )}
 
       {prdNotification && (

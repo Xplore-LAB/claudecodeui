@@ -192,7 +192,12 @@ Three details worth pinning:
 
 - **The name.** `buildCloudCliSessionName(initialMessage)` derives a four-word title from
   the first message, so the sidebar row is never blank. The composer keeps its own summary
-  and uses it if the server returns an empty string.
+  and uses it if the server returns an empty string. For Codex, this is provisional:
+  once native metadata exists, `CodexSessionNames` mirrors its explicit `name` or native
+  `title` verbatim. Legacy `session_index.jsonl` renames use the last complete entry.
+  Native metadata updates (including SQLite WAL writes) refresh mapped app rows and
+  broadcast sidebar deltas even when the rollout itself has not changed. Existing local
+  labels never override a native Codex name; assistant replies are not used as titles.
 - **The optimistic row.** `registerOptimisticSession` builds a local `SessionUpsertedEvent`
   and runs it through `upsertSessionIntoProject`, the same reducer the wire event uses. It
   deliberately carries no `providerSessionId` — there is nothing truthful to put there yet.
@@ -412,8 +417,8 @@ with the same REST refresh as the fallback.
 **RULE: the watcher discovers conversations independently of the app, and its rows are keyed
 by the provider id until the app claims them.**
 
-`sessions-watcher.service.ts` watches four provider directories with chokidar in polling mode
-(`usePolling`, a 6 s interval, `depth: 6`, `ignoreInitial`), keeps only `*.jsonl` files —
+`sessions-watcher.service.ts` watches four provider directories with native chokidar notifications
+(`usePolling: false`, `depth: 6`, `ignoreInitial`), keeps only `*.jsonl` files —
 `opencode.db` for OpenCode — and calls `sessionSynchronizerService.synchronizeProviderFile`.
 Indexed ids are queued and flushed with a 500 ms debounce and a 2 s maximum wait
 (`PROJECTS_UPDATE_DEBOUNCE_MS`, `PROJECTS_UPDATE_MAX_WAIT_MS`), then handed to

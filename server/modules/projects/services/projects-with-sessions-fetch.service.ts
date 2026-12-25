@@ -5,20 +5,24 @@ import { projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { sessionSynchronizerService } from '@/modules/providers/index.js';
 import { WS_OPEN_STATE, connectedClients } from '@/modules/websocket/index.js';
 import type { RealtimeClientConnection } from '@/shared/types.js';
-import { AppError } from '@/shared/utils.js';
+import { AppError, isWorkspaceProjectVisible, isWorkspaceSessionVisible } from '@/shared/utils.js';
 
 type SessionSummary = {
   id: string;
+  agentId?: string;
   provider: string;
   summary: string;
+  recentTopic?: string;
   messageCount: number;
   lastActivity: string;
 };
 
 type SessionRepositoryRow = {
   provider: string;
+  agent_id?: string | null;
   session_id: string;
   custom_name?: string | null;
+  recent_topic?: string | null;
   updated_at?: string | null;
   created_at?: string | null;
 };
@@ -120,15 +124,18 @@ function normalizeSessionPagination(options: SessionPaginationOptions = {}): { l
 function mapSessionRowToSummary(row: SessionRepositoryRow): SessionSummary {
   return {
     id: row.session_id,
+    ...(row.agent_id ? { agentId: row.agent_id } : {}),
     provider: row.provider,
     summary: row.custom_name || '',
+    ...(row.recent_topic ? { recentTopic: row.recent_topic } : {}),
     messageCount: 0,
     lastActivity: row.updated_at ?? row.created_at ?? new Date().toISOString(),
   };
 }
 
 function readProjectSessionsIncludingArchived(projectPath: string): ProjectSessionsPageResult {
-  const rows = sessionsDb.getSessionsByProjectPathIncludingArchived(projectPath) as SessionRepositoryRow[];
+  const rows = (sessionsDb.getSessionsByProjectPathIncludingArchived(projectPath) as SessionRepositoryRow[])
+    .filter((row) => isWorkspaceSessionVisible(row.provider, projectPath, row.agent_id));
 
   return {
     sessions: rows.map(mapSessionRowToSummary),
@@ -195,6 +202,7 @@ export async function getProjectsWithSessions(
   let processedProjects = 0;
 
   for (const row of projectRows) {
+    if (!isWorkspaceProjectVisible(row.project_path)) continue;
     processedProjects += 1;
 
     const projectId = row.project_id;
@@ -262,6 +270,7 @@ export async function getArchivedProjectsWithSessions(
   const archivedProjects: ArchivedProjectListItem[] = [];
 
   for (const row of projectRows) {
+    if (!isWorkspaceProjectVisible(row.project_path)) continue;
     const displayName =
       row.custom_project_name && row.custom_project_name.trim().length > 0
         ? row.custom_project_name
@@ -295,7 +304,7 @@ export async function getProjectSessionsPage(
   options: SessionPaginationOptions = {},
 ): Promise<ProjectSessionsPageApiView> {
   const projectRow = projectsDb.getProjectById(projectId);
-  if (!projectRow) {
+  if (!projectRow || !isWorkspaceProjectVisible(projectRow.project_path)) {
     throw new AppError(`Project "${projectId}" was not found.`, {
       code: 'PROJECT_NOT_FOUND',
       statusCode: 404,

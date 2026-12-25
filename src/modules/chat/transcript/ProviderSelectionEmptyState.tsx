@@ -321,6 +321,7 @@ export default function ProviderSelectionEmptyState({
           <p className="mt-4 text-center text-sm text-muted-foreground/70">
             {
               {
+                acp: '',
                 claude: t("providerSelection.readyPrompt.claude", {
                   model: providerModels.claude,
                 }),

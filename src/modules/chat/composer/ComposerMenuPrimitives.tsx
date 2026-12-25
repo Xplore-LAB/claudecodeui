@@ -1,8 +1,27 @@
-import type { ReactNode, Ref } from 'react';
+import { forwardRef } from 'react';
+import type { ComponentPropsWithoutRef, ReactNode, Ref } from 'react';
 import { Check } from 'lucide-react';
 
 import { cn } from '@/shared/utils';
 import type { ComposerMenuAnchor } from '@/shared/types';
+
+/** Used by ComposerModelMenu and useTerminalChatComposer for the model entry in the footer. */
+export const ComposerModelTrigger = forwardRef<HTMLButtonElement, ComponentPropsWithoutRef<'button'>>(
+  ({ className, ...props }, ref) => (
+    <button
+      {...props}
+      data-slot="composer-model"
+      ref={ref}
+      type="button"
+      className={cn(
+        'flex h-9 max-w-full min-w-0 items-center gap-1 rounded-lg border border-border/60 bg-muted/40 px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted sm:max-w-56',
+        'disabled:cursor-default disabled:text-muted-foreground',
+        className,
+      )}
+    />
+  ),
+);
+ComposerModelTrigger.displayName = 'ComposerModelTrigger';
 
 /**
  * Shared shell for the composer popovers (model/effort and permissions) so both
@@ -26,11 +45,12 @@ export function ComposerMenuSurface({
       ref={menuRef}
       role="menu"
       aria-label={ariaLabel}
-      className="fixed z-[100] min-w-48 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-xl"
+      className="fixed z-[100] min-w-0 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-xl"
       style={{
         right: anchor.right,
         bottom: anchor.bottom,
         maxHeight: anchor.maxHeight,
+        minWidth: Math.min(192, anchor.maxWidth),
         maxWidth: anchor.maxWidth,
       }}
     >

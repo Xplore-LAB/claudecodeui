@@ -1,0 +1,187 @@
+/* Semantic colors mirror CloudCLI's general theme and desktop chat workspace. */
+:root[data-cloudcli-theme] {
+  --town-background: 44 22% 96%;
+  --town-card: 0 0% 100%;
+  --town-foreground: 36 25% 4%;
+  --town-popover: var(--town-card);
+  --town-primary: 221.2 83.2% 53.3%;
+  --town-primary-foreground: 210 40% 98%;
+  --town-secondary: 44 15% 91%;
+  --town-secondary-foreground: 36 15% 18%;
+  --town-accent: var(--town-secondary);
+  --town-accent-foreground: var(--town-secondary-foreground);
+  --town-muted: var(--town-secondary);
+  --town-muted-foreground: 40 5% 44%;
+  --town-border: 44 14% 87%;
+  --town-border-hover: 44 10% 78%;
+  --town-input: var(--town-border);
+  --town-input-hover: var(--town-border-hover);
+  --town-sidebar: 44 22% 96%;
+  --town-sidebar-muted: var(--town-muted);
+  --town-sidebar-border: var(--town-border);
+  --town-sidebar-foreground: var(--town-foreground);
+  --town-info: 221.2 83.2% 53.3%;
+  --cloudcli-own-bg: hsl(var(--town-muted) / 0.6);
+  --cloudcli-transcript-font: Georgia, Cambria, "Times New Roman", serif;
+  --room-readable-width: 54.25rem;
+}
+
+:root[data-cloudcli-theme="dark"] {
+  color-scheme: dark;
+  --town-background: 0 0% 8%;
+  --town-card: 0 0% 12%;
+  --town-foreground: 40 8% 93%;
+  --town-secondary: 0 0% 17%;
+  --town-secondary-foreground: 40 8% 93%;
+  --town-primary: 217.2 91.2% 59.8%;
+  --town-primary-foreground: 0 0% 8%;
+  --town-muted-foreground: 0 0% 65%;
+  --town-border: 0 0% 23%;
+  --town-border-hover: 0 0% 35%;
+  --town-sidebar: 0 0% 10%;
+  --town-info: 213 94% 68%;
+  --town-destructive: 0 80% 68%;
+  --town-success: 105 50% 60%;
+  --town-warning: 37 91% 62%;
+  --cloudcli-own-bg: hsl(215 28% 17% / 0.6);
+}
+
+@media (min-width: 1024px) {
+  :root[data-cloudcli-theme="light"] {
+    --town-background: 0 0% 100%;
+    --town-foreground: 0 0% 16%;
+    --town-primary: 0 0% 14%;
+    --town-secondary: 0 0% 95%;
+    --town-muted-foreground: 0 0% 48%;
+    --town-border: 0 0% 90%;
+    --town-sidebar: 0 0% 98%;
+  }
+
+  :root[data-cloudcli-theme="dark"] {
+    --town-background: 0 0% 12%;
+    --town-card: 0 0% 15%;
+    --town-foreground: 0 0% 91%;
+    --town-primary: 0 0% 90%;
+    --town-secondary: 0 0% 18%;
+    --town-sidebar: 0 0% 9%;
+  }
+}
+
+.room-chat-layout,
+.room-header--chat {
+  background-color: var(--app-canvas);
+}
+
+.room-header--chat {
+  border-bottom-color: var(--app-border);
+}
+
+.room-chat-layout {
+  --chat-agent-bubble-bg: transparent;
+  --chat-own-bubble-bg: var(--cloudcli-own-bg);
+  --chat-own-bubble-text: var(--app-ink);
+  --chat-bubble-radius: 16px;
+  --chat-avatar-gap: 8px;
+  --chat-own-avatar-gap: 12px;
+  --composer-action-surface: transparent;
+  --composer-action-hover: var(--app-hover);
+}
+
+.room-chat-layout .room-message-bubble .message-markdown {
+  font-family: var(--cloudcli-transcript-font);
+  letter-spacing: normal;
+}
+
+.room-chat-layout .room-message-avatar .agent-avatar-tile {
+  border-radius: 50%;
+}
+
+.room-chat-layout .room-message-card .room-message-author {
+  font-weight: 550;
+}
+
+.room-chat-layout .room-message-card .message-row-actions {
+  background: transparent;
+}
+
+.room-chat-layout .room-message-card[data-current-actor="true"] .room-message-bubble {
+  border: 1px solid hsl(var(--town-border) / 0.6);
+  border-bottom-right-radius: 4px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+}
+
+.room-chat-layout .room-message-card[data-current-actor="true"] .message-markdown :is(:not(pre) > code, pre) {
+  background-color: var(--app-hover);
+}
+
+.room-chat-layout .message-composer-box:not([data-voice-mode]) {
+  border-color: hsl(var(--town-primary) / 0.15);
+  box-shadow: 0 6px 16px rgb(0 0 0 / 3.5%);
+}
+
+.room-chat-layout .message-composer-box:not([data-voice-mode]):focus-within {
+  border-color: hsl(var(--town-primary) / 0.35);
+  box-shadow: 0 0 0 2px hsl(var(--town-primary) / 0.10), 0 8px 20px hsl(var(--town-primary) / 0.05);
+}
+
+/* The textarea and displayed text must inherit the same line metrics. */
+.room-chat-layout .message-composer-editor {
+  line-height: 24px;
+}
+
+.room-chat-layout .composer-attach-button,
+.room-chat-layout .agent-model-switch-trigger {
+  min-height: 36px;
+  border-radius: 12px;
+}
+
+.room-chat-layout .agent-model-switch-trigger {
+  max-width: min(52vw, 19rem);
+}
+
+.room-chat-layout .message-composer-send,
+.room-chat-layout .message-composer-send:hover {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--app-action);
+  color: var(--app-action-foreground);
+  box-shadow: 0 1px 3px hsl(var(--town-primary) / 0.20);
+}
+
+.room-chat-layout .message-composer-send::before {
+  border-radius: inherit;
+}
+
+@media (max-width: 639px) {
+  .room-chat-layout .room-message-card[data-current-actor="true"] > .room-message-avatar {
+    display: none;
+  }
+
+  .room-chat-layout .room-message-card[data-current-actor="true"] > .room-message-content {
+    max-width: 88%;
+  }
+
+  .room-chat-layout .room-message-card[data-current-actor="false"] > .room-message-content {
+    max-width: calc(100% - var(--chat-avatar-size) - var(--chat-avatar-gap));
+  }
+
+  .room-chat-layout .room-message-body-line {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .room-chat-layout .room-message-card[data-current-actor="true"] .room-message-body-line {
+    align-items: flex-end;
+  }
+
+  .room-chat-layout .room-message-card :is(.room-message-body-line, .room-message-bubble) > .message-row-actions {
+    position: static;
+    transform: none;
+    margin: 0;
+  }
+
+  .room-chat-layout .room-message-card[data-current-actor="true"] .message-row-actions {
+    justify-content: flex-end;
+  }
+}

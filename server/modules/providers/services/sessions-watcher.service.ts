@@ -5,8 +5,12 @@ import { promises as fsPromises } from 'node:fs';
 import chokidar, { type FSWatcher } from 'chokidar';
 
 import { sessionSynchronizerService } from '@/modules/providers/services/session-synchronizer.service.js';
-import { broadcastSessionUpsertedBatch } from '@/modules/websocket/index.js';
+import { queueSessionRecentTopic } from '@/modules/providers/services/session-recent-topic.service.js';
+import { broadcastSessionUpserted, broadcastSessionUpsertedBatch } from '@/modules/websocket/index.js';
 import type { LLMProvider } from '@/shared/types.js';
+import { observeTerminalNotification } from '@/modules/providers/services/terminal-notifications.service.js';
+import { initializeTerminalNotificationHooks } from '@/modules/notifications/index.js';
+import { CodexSessionNames } from '@/modules/providers/list/codex/codex-session-names.service.js';
 
 type WatcherEventType = 'add' | 'change';
 
@@ -21,7 +25,7 @@ const PROVIDER_WATCH_PATHS: Array<{ provider: LLMProvider; rootPath: string }> =
   },
   {
     provider: 'codex',
-    rootPath: path.join(os.homedir(), '.codex', 'sessions'),
+    rootPath: path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions'),
   },
   {
     provider: 'opencode',
@@ -45,6 +49,8 @@ const PROJECTS_UPDATE_DEBOUNCE_MS = 500;
 const PROJECTS_UPDATE_MAX_WAIT_MS = 2_000;
 
 const watchers: FSWatcher[] = [];
+const codexNames = new CodexSessionNames();
+let codexTitleRefresh: ReturnType<typeof setTimeout> | undefined;
 
 type PendingWatcherUpdate = {
   providers: Set<LLMProvider>;
@@ -145,6 +151,7 @@ async function flushPendingWatcherUpdate(): Promise<void> {
     // session can never clobber unrelated client state, so the frontend needs
     // no "suppress updates while a run is active" protection logic.
     await broadcastSessionUpsertedBatch(queuedUpdate.updatedSessionIds);
+    await Promise.allSettled([...queuedUpdate.updatedSessionIds].map(observeTerminalNotification));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error('Session watcher refresh failed while broadcasting session_upserted', { error: message });
@@ -181,6 +188,9 @@ async function onUpdate(
       sessionId: result.sessionId,
     });
     queuePendingWatcherUpdate(eventType, provider, result.sessionId);
+    if (result.sessionId && (provider === 'claude' || provider === 'codex')) {
+      queueSessionRecentTopic(result.sessionId, 'transcript');
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`Session watcher sync failed for provider "${provider}"`, {
@@ -196,6 +206,7 @@ async function onUpdate(
  */
 export async function initializeSessionsWatcher(): Promise<void> {
   console.log('Setting up session watchers');
+  watchers.push(await initializeTerminalNotificationHooks());
 
   const initialSync = await sessionSynchronizerService.synchronizeSessions();
   console.log('Initial session synchronization complete', {
@@ -203,6 +214,26 @@ export async function initializeSessionsWatcher(): Promise<void> {
     prunedOrphans: initialSync.prunedOrphans,
     failures: initialSync.failures,
   });
+
+  // Renaming a native thread updates metadata, not its rollout. Watch the WAL
+  // too: an active Codex process may not checkpoint the main SQLite file yet.
+  const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+  const metadataWatcher = chokidar.watch(codexHome, {
+    depth: 0, ignoreInitial: true, followSymlinks: false,
+  });
+  const refreshTitles = (filePath: string): void => {
+    if (!/^(session_index\.jsonl|state_\d+\.sqlite(?:-wal)?)$/.test(path.basename(filePath))) return;
+    if (codexTitleRefresh) return;
+    codexTitleRefresh = setTimeout(() => {
+      codexTitleRefresh = undefined;
+      void codexNames.synchronize().then((ids) => Promise.all(
+        ids.map((id) => broadcastSessionUpserted(id, { metadataOnly: true })),
+      )).catch((error: unknown) => console.error('Codex title synchronization failed', error));
+    }, PROJECTS_UPDATE_DEBOUNCE_MS);
+  };
+  metadataWatcher.on('add', refreshTitles).on('change', refreshTitles)
+    .on('error', (error: unknown) => console.error('Codex metadata watcher failed', error));
+  watchers.push(metadataWatcher);
 
   for (const { provider, rootPath } of PROVIDER_WATCH_PATHS) {
     try {
@@ -214,9 +245,9 @@ export async function initializeSessionsWatcher(): Promise<void> {
         ignoreInitial: true,
         followSymlinks: false,
         depth: 6,
-        usePolling: true,
-        interval: 6_000,
-        binaryInterval: 6_000,
+        // Local transcripts should notify chat as they are written. Polling
+        // delayed terminal progress by up to six seconds on every update.
+        usePolling: false,
       });
 
       watcher
@@ -247,6 +278,8 @@ export async function initializeSessionsWatcher(): Promise<void> {
  */
 export async function closeSessionsWatcher(): Promise<void> {
   clearPendingWatcherFlushTimer();
+  if (codexTitleRefresh) clearTimeout(codexTitleRefresh);
+  codexTitleRefresh = undefined;
 
   await Promise.all(
     watchers.map(async (watcher) => {

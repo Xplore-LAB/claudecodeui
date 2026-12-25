@@ -23,6 +23,10 @@ const EXTENSION_MIME: Record<string, string> = {
   bmp: 'image/bmp',
   avif: 'image/avif',
   apng: 'image/apng',
+  // Office documents
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   // PDF
   pdf: 'application/pdf',
   // Video
@@ -43,9 +47,12 @@ const EXTENSION_MIME: Record<string, string> = {
   weba: 'audio/webm',
 };
 
-const extensionOf = (filename: string): string => filename.split('.').pop()?.toLowerCase() ?? '';
+const extensionOf = (filename: string): string => filename.includes('.') ? filename.split('.').pop()!.toLowerCase() : '';
 
 const kindForMime = (mime: string): PreviewKind | null => {
+  if (mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') return 'spreadsheet';
+  if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'word';
+  if (mime === EXTENSION_MIME.pptx) return 'presentation';
   if (mime === 'application/pdf') return 'pdf';
   if (mime.startsWith('image/')) return 'image';
   if (mime.startsWith('video/')) return 'video';

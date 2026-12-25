@@ -30,6 +30,8 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
   // discard edits; nothing else in the app knows that baseline.
   const [savedContent, setSavedContent] = useState('');
   const [loading, setLoading] = useState(true);
+  // Tracks failed reads so a display placeholder cannot be rendered as HTML.
+  const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -49,6 +51,8 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
   // when another file is opened belongs to the previous file and must not land
   // on the new one's buffer, baseline or save state.
   const loadGenerationRef = useRef(0);
+  // A manual refresh must reread the same path, including media loaded by a child preview.
+  const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     const loadGeneration = ++loadGenerationRef.current;
@@ -64,6 +68,7 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
     const loadFileContent = async () => {
       try {
         setLoading(true);
+        setLoadFailed(false);
         setIsBinary(false);
         // Any save still in flight or failed belongs to the previous file.
         setSaving(false);
@@ -112,6 +117,7 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
           return;
         }
         const message = getErrorMessage(error);
+        setLoadFailed(true);
         console.error('Error loading file:', error);
         applyLoadedContent(`// Error loading file: ${message}\n// File: ${fileName}\n// Path: ${filePath}`);
       } finally {
@@ -122,7 +128,7 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
     };
 
     loadFileContent();
-  }, [file.diffInfo, file.name, fileDiffNewString, fileDiffOldString, fileName, filePath, fileProjectId]);
+  }, [file.diffInfo, file.name, fileDiffNewString, fileDiffOldString, fileName, filePath, fileProjectId, revision]);
 
   const handleSave = useCallback(async () => {
     // Preview-only and binary files have no editable text buffer; never write
@@ -219,6 +225,7 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
     content,
     setContent,
     loading,
+    loadFailed,
     saving,
     saveSuccess,
     saveError,
@@ -228,5 +235,9 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
     hasUnsavedChanges,
     handleSave,
     handleDownload,
+    revision,
+    refreshFile: () => {
+      if (!hasUnsavedChanges && !saving && !file.diffInfo) setRevision((value) => value + 1);
+    },
   };
 };

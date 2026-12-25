@@ -154,3 +154,12 @@ server/**/tests/file-tree-outside-*/
 
 # Android local build artifacts
 /android/build/
+
+# Locally built DSH Go Flutter Web renderer
+/public/dsh-go-ui/
+
+# Local one-off deployment directories (including old builds and bundles)
+/.*-release.*/
+
+# Installation-specific workspace and Android update hosts
+/config/sites.local.json

@@ -8,6 +8,28 @@ import { appendFilesInputTag, appendImagesInputTag } from '@/shared/image-attach
 
 const SESSION_ID = 'session-1';
 
+test('retained Claude and Codex terminal prompts restore mixed and image-only attachment cards', () => {
+  const image = { path: '/home/test/.cloudcli/assets/plot.png', name: 'plot.png' };
+  const pdf = { path: '/home/test/.cloudcli/assets/paper.pdf', name: 'paper.pdf' };
+  for (const content of [
+    appendFilesInputTag(appendImagesInputTag('请分析', [image]), [pdf]),
+    appendImagesInputTag('', [image]),
+  ]) {
+    for (const provider of [new ClaudeSessionsProvider(), new CodexSessionsProvider()]) {
+      for (const body of [content, [{ type: 'text', text: content }]]) {
+        const rows = provider.normalizeMessage({
+          uuid: 'terminal-turn', timestamp: '2026-10-22T10:00:00.000Z',
+          type: 'user', message: { role: 'user', content: body },
+        }, SESSION_ID);
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].content, content.includes('<files_input>') ? '请分析' : '');
+        assert.deepEqual(rows[0].images, [image]);
+        assert.deepEqual(rows[0].files, content.includes('<files_input>') ? [pdf] : undefined);
+      }
+    }
+  }
+});
+
 // ---------------------------------------------------------------- Claude
 
 test('claude history: base64 image blocks surface as user message images', () => {

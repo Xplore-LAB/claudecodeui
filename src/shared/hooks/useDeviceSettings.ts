@@ -50,7 +50,6 @@ export function useDeviceSettings(options: UseDeviceSettingsOptions = {}) {
     const checkMobile = () => {
       setIsMobile(getIsMobile(mobileBreakpoint));
     };
-
     checkMobile();
     window.addEventListener('resize', checkMobile);
 

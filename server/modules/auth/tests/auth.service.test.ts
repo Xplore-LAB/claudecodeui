@@ -13,6 +13,7 @@ function createDependencies(overrides: Partial<AuthDependencies> = {}): AuthDepe
       hasUsers: () => false,
       createUser: (username, passwordHash) => ({ id: 1, username, password_hash: passwordHash }),
       getUserByUsername: () => undefined,
+      getFirstUser: () => ({ id: 1, username: 'alice' }),
       updateLastLogin: () => undefined,
     },
     transaction: {
@@ -46,6 +47,7 @@ test('register hashes credentials and commits through injected dependencies', as
         return { id: 1, username, password_hash: passwordHash };
       },
       getUserByUsername: () => undefined,
+      getFirstUser: () => undefined,
       updateLastLogin: (userId) => operations.push(`login:${userId}`),
     },
   }));
@@ -63,6 +65,7 @@ test('login rejects an invalid password without issuing a token', async () => {
       hasUsers: () => true,
       createUser: () => { throw new Error('unused'); },
       getUserByUsername: () => ({ id: 1, username: 'alice', password_hash: 'hash' }),
+      getFirstUser: () => ({ id: 1, username: 'alice' }),
       updateLastLogin: () => undefined,
     },
     comparePassword: async () => false,
@@ -92,4 +95,87 @@ test('refreshSession issues a replacement token for the authenticated user', () 
 
   assert.deepEqual(result, { token: 'replacement-token' });
   assert.deepEqual(tokenUser, { id: 7, username: 'alice' });
+});
+
+test('status advertises key login without exposing the configured hash', () => {
+  const service = createAuthService(createDependencies({ accessKeyHash: 'private-hash' }));
+  assert.deepEqual(service.getStatus(), {
+    needsSetup: true, isAuthenticated: false, accessKeyEnabled: true,
+  });
+  assert.equal(createAuthService(createDependencies()).getStatus().accessKeyEnabled, false);
+});
+
+test('access key login verifies the configured hash and signs in to the existing user', async () => {
+  const comparisons: string[][] = [];
+  const dependencies = createDependencies({
+    accessKeyHash: 'private-hash',
+    comparePassword: async (key, hash) => {
+      comparisons.push([key, hash]);
+      return key === 'example-key';
+    },
+  });
+  let lastLogin: number | undefined;
+  dependencies.users.updateLastLogin = (id) => { lastLogin = id; };
+  const service = createAuthService(dependencies);
+
+  assert.deepEqual(await service.loginWithAccessKey('example-key', 'browser'), {
+    success: true, user: { id: 1, username: 'alice' }, token: 'signed-token',
+  });
+  assert.deepEqual(comparisons, [['example-key', 'private-hash']]);
+  assert.equal(lastLogin, 1);
+});
+
+test('disabled, missing, malformed and incorrect access keys never issue a session', async () => {
+  let issued = 0;
+  const dependencies = createDependencies({ generateToken: () => { issued++; return 'token'; } });
+  await assert.rejects(createAuthService(dependencies).loginWithAccessKey('example-key'),
+    (error: unknown) => error instanceof AppError && error.statusCode === 403);
+  const service = createAuthService({ ...dependencies, accessKeyHash: 'private-hash' });
+  for (const input of [undefined, null, 123, {}, '', 'x'.repeat(129)]) {
+    await assert.rejects(service.loginWithAccessKey(input),
+      (error: unknown) => error instanceof AppError && error.statusCode === 400);
+  }
+  await assert.rejects(service.loginWithAccessKey('wrong-key'),
+    (error: unknown) => error instanceof AppError && error.code === 'AUTH_ACCESS_KEY_INVALID');
+  assert.equal(issued, 0);
+});
+
+test('key attempts are throttled, isolated by client, and expire after fifteen minutes', async () => {
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  let comparisons = 0;
+  try {
+    const service = createAuthService(createDependencies({
+      accessKeyHash: 'private-hash',
+      comparePassword: async (key) => { comparisons++; return key === 'example-key'; },
+    }));
+    for (let count = 0; count < 10; count++) {
+      await assert.rejects(service.loginWithAccessKey('wrong-key', 'client-a'));
+    }
+    await assert.rejects(service.loginWithAccessKey('example-key', 'client-a'),
+      (error: unknown) => error instanceof AppError && error.statusCode === 429);
+    assert.equal(comparisons, 10);
+    assert.equal((await service.loginWithAccessKey('example-key', 'client-b')).success, true);
+    now += 15 * 60 * 1000;
+    assert.equal((await service.loginWithAccessKey('example-key', 'client-a')).success, true);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('successful key login clears failed attempts and requires an active existing user', async () => {
+  const dependencies = createDependencies({
+    accessKeyHash: 'private-hash', comparePassword: async (key) => key === 'example-key',
+  });
+  const service = createAuthService(dependencies);
+  for (let cycle = 0; cycle < 2; cycle++) {
+    for (let count = 0; count < 9; count++) {
+      await assert.rejects(service.loginWithAccessKey('wrong-key'));
+    }
+    assert.equal((await service.loginWithAccessKey('example-key')).success, true);
+  }
+  dependencies.users.getFirstUser = () => undefined;
+  await assert.rejects(service.loginWithAccessKey('example-key'),
+    (error: unknown) => error instanceof AppError && error.code === 'AUTH_USER_REQUIRED');
 });

@@ -1,4 +1,5 @@
 import React, { memo, useMemo, useCallback } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import type { DiffLine, Project,ToolStatus } from '@/shared/types';
 import { formatToolDisplayName, getToolConfig } from '@/modules/chat/tools/configs/toolConfigs';
@@ -89,11 +90,14 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
   rawToolInput,
   toolStatus: reportedStatus,
 }) => {
+  const { t } = useTranslation('chat');
   const config = getToolConfig(toolName);
   const displayConfig: any = mode === 'input' ? config.input : config.result;
   // Namespaced MCP ids are unreadable as-is; every renderer gets the friendly
   // form while lookups keep using the provider's real tool name.
-  const displayName = formatToolDisplayName(toolName);
+  const displayName = toolName === 'exec'
+    ? t('toolActivity.script', { defaultValue: toolName })
+    : formatToolDisplayName(toolName);
 
   const parsedData = useMemo(
     () => parseToolPayload(mode === 'input' ? toolInput : toolResult),
@@ -209,9 +213,11 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
   }
 
   if (displayConfig.type === 'collapsible') {
-    const title = typeof displayConfig.title === 'function'
-      ? displayConfig.title(parsedData)
-      : displayConfig.title || 'Details';
+    const title = toolName === 'exec'
+      ? t(mode === 'input' ? 'toolActivity.runScript' : 'toolActivity.output', { defaultValue: displayConfig.title })
+      : typeof displayConfig.title === 'function'
+        ? displayConfig.title(parsedData)
+        : displayConfig.title || 'Details';
 
     const defaultOpen = displayConfig.defaultOpen !== undefined
       ? displayConfig.defaultOpen

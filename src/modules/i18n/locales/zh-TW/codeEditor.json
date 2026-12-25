@@ -1,4 +1,14 @@
 {
+  "presentation": {
+    "thumbnails": "投影片縮圖",
+    "slideNumber": "第 {{number}} 張投影片",
+    "loading": "正在產生投影片預覽…",
+    "failed": "無法預覽投影片。可以重新整理，或下載原始 PPTX。",
+    "previous": "上一張投影片",
+    "next": "下一張投影片",
+    "play": "放映",
+    "exit": "結束放映"
+  },
   "toolbar": {
     "changes": "個變更",
     "previousChange": "上一個變更",
@@ -22,7 +32,9 @@
     "saved": "已儲存！",
     "exitFullscreen": "離開全螢幕",
     "fullscreen": "全螢幕",
-    "close": "關閉"
+    "close": "關閉",
+    "previewHtml": "預覽 HTML",
+    "editHtml": "檢視 HTML 原始碼"
   },
   "footer": {
     "lines": "行數：",
@@ -32,6 +44,24 @@
   "binaryFile": {
     "title": "二進位檔案",
     "message": "檔案「{{fileName}}」無法在文字編輯器中顯示，因為它是二進位檔案。"
+  },
+  "word": {
+    "tooLarge": "此文件超過 10 MB 預覽上限。"
+  },
+  "filePreview": {
+    "htmlAssetsUnavailable": "部分頁面資源無法載入。",
+    "loading": "正在載入預覽…",
+    "error": "無法顯示此檔案。",
+    "openInNewTab": "在新分頁開啟"
+  },
+  "spreadsheet": {
+    "sheet": "工作表",
+    "empty": "此工作表為空。",
+    "tooLarge": "此活頁簿超過 10 MB 的預覽上限。",
+    "rows": "第 {{first}}–{{last}} 列，共 {{total}} 列",
+    "columnLimit": "僅顯示前 {{count}} 欄。",
+    "previous": "上一頁",
+    "next": "下一頁"
   },
   "unsavedChanges": {
     "confirmClose": "您有未儲存的變更。關閉此檔案並放棄這些變更？",

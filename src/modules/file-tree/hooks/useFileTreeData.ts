@@ -1,16 +1,26 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { api } from '@/shared/api';
-import type { Project,FileTreeNode } from '@/shared/types';
+import type { FileTreeNode } from '@/shared/types';
 
 type UseFileTreeDataResult = {
   files: FileTreeNode[];
   loading: boolean;
   error: string | null;
+  revealReady: boolean;
+  partial: boolean;
   refreshFiles: () => void;
 };
 
 const DEFAULT_LOAD_ERROR = 'Unable to load the file tree for this project.';
+const EMPTY_TREE: FileTreeNode[] = [];
+
+type LoadedFileTree = {
+  projectId: string;
+  linkedFolder?: string;
+  files: FileTreeNode[];
+  error: string | null;
+};
 
 // The API reports refusals such as FILE_TREE_TOO_LARGE as { error: message }.
 // Surfacing that message tells the user why the tree is missing and what to do
@@ -27,89 +37,74 @@ function readResponseErrorMessage(responseBody: string): string | null {
   }
 }
 
-export function useFileTreeData(selectedProject: Project | null): UseFileTreeDataResult {
-  const [files, setFiles] = useState<FileTreeNode[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+export function useFileTreeData(
+  projectId?: string,
+  linkedFolder?: string,
+  expandedDirectories?: ReadonlySet<string>,
+): UseFileTreeDataResult {
+  // Match a response to its request before rendering it as the active tree.
+  const [loadedTree, setLoadedTree] = useState<LoadedFileTree | null>(null);
+  // Lets mutations and user refreshes revalidate the current tree in place.
   const [refreshKey, setRefreshKey] = useState(0);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  // Large projects retry with only the open branches instead of scanning unrelated subtrees.
+  const [largeProject, setLargeProject] = useState<string>();
+  const partial = Boolean(projectId && largeProject === projectId);
+  const branches = partial ? JSON.stringify(Array.from(expandedDirectories ?? []).slice(-128)) : undefined;
 
   const refreshFiles = useCallback(() => {
     setRefreshKey((prev) => prev + 1);
   }, []);
 
   useEffect(() => {
-    // File-tree requests use the DB projectId; the backend resolves it to the
-    // project's absolute path through the projects table.
-    const projectId = selectedProject?.projectId;
-
-    if (!projectId) {
-      setFiles([]);
-      setLoading(false);
-      setError(null);
-      return;
-    }
-
-    // Abort previous request
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-    abortControllerRef.current = new AbortController();
-
-    // Track mount state so aborted or late responses do not enqueue stale state updates.
-    let isActive = true;
+    if (!projectId) return;
+    const controller = new AbortController();
+    const publishTree = (files: FileTreeNode[], error: string | null = null) => {
+      if (!controller.signal.aborted) setLoadedTree(previous => ({
+        projectId, linkedFolder,
+        files: partial && error && previous?.projectId === projectId && previous.linkedFolder === linkedFolder ? previous.files : files,
+        error,
+      }));
+    };
 
     const fetchFiles = async () => {
-      if (isActive) {
-        setLoading(true);
-        setError(null);
-      }
       try {
-        const response = await api.getFiles(projectId, { signal: abortControllerRef.current!.signal });
+        const response = branches === undefined
+          ? await api.getFiles(projectId, { signal: controller.signal }, linkedFolder)
+          : await api.getFiles(projectId, { signal: controller.signal }, linkedFolder, branches);
+
+        if (response.status === 413 && !partial) {
+          if (!controller.signal.aborted) setLargeProject(projectId);
+          return;
+        }
 
         if (!response.ok) {
           const errorText = await response.text();
-          console.error('File fetch failed:', response.status, errorText);
-          if (isActive) {
-            setFiles([]);
-            setError(readResponseErrorMessage(errorText) ?? DEFAULT_LOAD_ERROR);
-          }
+          publishTree(EMPTY_TREE, readResponseErrorMessage(errorText) ?? DEFAULT_LOAD_ERROR);
           return;
         }
 
         const data = (await response.json()) as FileTreeNode[];
-        if (isActive) {
-          setFiles(data);
-        }
-      } catch (error) {
-        if ((error as { name?: string }).name === 'AbortError') {
-          return;
-        }
-
-        console.error('Error fetching files:', error);
-        if (isActive) {
-          setFiles([]);
-          setError(DEFAULT_LOAD_ERROR);
-        }
-      } finally {
-        if (isActive) {
-          setLoading(false);
-        }
+        publishTree(data);
+      } catch {
+        publishTree(EMPTY_TREE, DEFAULT_LOAD_ERROR);
       }
     };
 
     void fetchFiles();
 
-    return () => {
-      isActive = false;
-      abortControllerRef.current?.abort();
-    };
-  }, [selectedProject?.projectId, refreshKey]);
+    return () => controller.abort();
+  }, [projectId, refreshKey, linkedFolder, partial, branches]);
+
+  const currentTree = loadedTree?.projectId === projectId && loadedTree?.linkedFolder === linkedFolder
+    ? loadedTree
+    : null;
 
   return {
-    files,
-    loading,
-    error,
+    files: currentTree?.files ?? EMPTY_TREE,
+    loading: Boolean(projectId && !currentTree),
+    error: currentTree?.error ?? null,
+    revealReady: Boolean(currentTree && !currentTree.error),
+    partial,
     refreshFiles,
   };
 }

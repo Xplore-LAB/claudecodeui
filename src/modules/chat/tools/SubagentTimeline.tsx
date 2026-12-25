@@ -5,6 +5,8 @@ import { Brain, MessageSquareText } from 'lucide-react';
 import type { DiffLine, Project, SubagentActivity } from '@/shared/types';
 import { cn } from '@/shared/utils';
 import { ToolRenderer } from '@/modules/chat/tools/ToolRenderer';
+import { ToolErrorDisplay } from '@/modules/chat/tools/ToolErrorDisplay';
+import { shouldHideToolResult } from '@/modules/chat/tools/configs/toolConfigs';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 
 type SubagentTimelineProps = {
@@ -24,7 +26,7 @@ type SubagentTimelineProps = {
 const INITIALLY_RENDERED_ACTIVITIES = 25;
 
 /** One prose or reasoning entry from the agent's own narration. */
-const SubagentNote = memo(({ activity }: { activity: SubagentActivity }) => {
+const SubagentNote = memo(({ activity, placeholder }: { activity: SubagentActivity; placeholder?: string }) => {
   const isThinking = activity.kind === 'thinking';
   const Icon = isThinking ? Brain : MessageSquareText;
 
@@ -37,7 +39,7 @@ const SubagentNote = memo(({ activity }: { activity: SubagentActivity }) => {
           isThinking ? 'italic text-muted-foreground/70' : 'text-muted-foreground',
         )}
       >
-        {activity.content}
+        {activity.content || placeholder}
       </div>
     </div>
   );
@@ -55,6 +57,7 @@ SubagentNote.displayName = 'SubagentNote';
  */
 export const SubagentTimeline = memo(({ activity, activityCount, onFileOpen, createDiff, selectedProject }: SubagentTimelineProps) => {
   const { t: tUi } = useUiTranslation('common');
+  const { t } = useUiTranslation('chat');
 
   const isExporting = useIsExportingTranscript();
   // Raised by the "show more" step so a long run can be inspected in full
@@ -71,28 +74,52 @@ export const SubagentTimeline = memo(({ activity, activityCount, onFileOpen, cre
   return (
     <>
       {visibleEntries.length > 0 && (
-        <div className="border-l border-border/60 pl-2">
-          {visibleEntries.map((entry, index) => (
-            entry.kind === 'tool' ? (
-              // Rendered through the same router the main thread uses, so a
-              // subagent's shell command or diff looks exactly like one the
-              // top-level agent ran.
-              <ToolRenderer
-                key={entry.toolId ?? `activity-${index}`}
-                toolName={entry.toolName || 'UnknownTool'}
-                toolInput={entry.toolInput}
-                toolResult={entry.toolResult}
-                toolId={entry.toolId}
-                mode="input"
-                onFileOpen={onFileOpen}
-                createDiff={createDiff}
-                selectedProject={selectedProject}
-              />
-            ) : (
-              <SubagentNote key={`activity-${index}`} activity={entry} />
-            )
-          ))}
-        </div>
+        <ol role="list" className="space-y-1 border-l border-border/70 pl-2">
+          {visibleEntries.map((entry, index) => {
+            const toolName = entry.toolName || 'UnknownTool';
+            const result = entry.toolResult;
+            const showResult = result?.content && toolName !== 'Bash' && !shouldHideToolResult(toolName, result);
+            const time = entry.timestamp ? new Date(entry.timestamp) : undefined;
+
+            return (
+              <li key={`${entry.toolId ?? entry.timestamp ?? entry.kind}-${index}`} className="flex items-start gap-2">
+                <div className="min-w-0 flex-1">
+                  {entry.kind === 'tool' ? (
+                    <>
+                      <ToolRenderer
+                        toolName={toolName}
+                        toolInput={entry.toolInput}
+                        toolResult={result}
+                        toolId={entry.toolId}
+                        mode="input"
+                        onFileOpen={onFileOpen}
+                        createDiff={createDiff}
+                        selectedProject={selectedProject}
+                      />
+                      {showResult && (
+                        result.isError ? (
+                          <ToolErrorDisplay content={String(result.content)} label={t('messageTypes.error', 'Error')} />
+                        ) : (
+                          <ToolRenderer toolName={toolName} toolInput={entry.toolInput} toolResult={result} mode="result" />
+                        )
+                      )}
+                    </>
+                  ) : (
+                    <SubagentNote
+                      activity={entry}
+                      placeholder={entry.kind === 'update' ? t('subagent.progressReceived', 'Progress update received') : undefined}
+                    />
+                  )}
+                </div>
+                {time && Number.isFinite(time.getTime()) && (
+                  <time dateTime={entry.timestamp} className="shrink-0 pt-1 text-[10px] tabular-nums text-muted-foreground">
+                    {time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}
+                  </time>
+                )}
+              </li>
+            );
+          })}
+        </ol>
       )}
 
       {hiddenCount > 0 && (

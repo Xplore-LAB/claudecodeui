@@ -1,6 +1,7 @@
 import {
   Brain,
   Eye,
+  ListTree,
   Languages,
   Mic,
   Moon,
@@ -33,6 +34,11 @@ const TOOL_DISPLAY_TOGGLES: PreferenceToggleItem[] = [
     key: 'showThinking',
     labelKey: 'quickSettings.showThinking',
     icon: Brain,
+  },
+  {
+    key: 'showToolActivity',
+    labelKey: 'quickSettings.showToolActivity',
+    icon: ListTree,
   },
 ];
 

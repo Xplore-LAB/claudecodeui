@@ -1,16 +1,22 @@
-import { memo, useMemo, useRef } from 'react';
+import { memo, useContext, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { GitBranchIcon, PencilIcon } from 'lucide-react';
+import { GitBranchIcon, ListChecks, Loader2, PencilIcon, Quote } from 'lucide-react';
 
+import { NativeDshReply } from '@/modules/chat/transcript/NativeDshReply';
 import type { ChatMessage, ClaudePermissionSuggestion, PermissionGrantResult, LLMProvider,DiffLine,Project } from '@/shared/types';
-import { formatUsageLimitText, stripProposedPlanEnvelope } from '@/modules/chat/utils/chatFormatting';
+import { formatTranscriptQuote, formatUsageLimitText, stripProposedPlanEnvelope } from '@/modules/chat/utils/chatFormatting';
 import { ToolRenderer, ToolErrorDisplay, SubagentPanel, WorkflowPanel, shouldHideToolResult } from '@/modules/chat/tools';
+import { TodoListContent } from '@/modules/chat/tools/ContentRenderers/TodoListContent';
+import { parseToolPayload } from '@/modules/chat/utils/messageTransforms';
 import { LLMProviderLogo } from '@/shared/ui';
 import { Reasoning, ReasoningContent, ReasoningTrigger } from '@/modules/chat/transcript/Reasoning';
 import ChatMessageImages from '@/modules/chat/transcript/ChatMessageImages';
 import ChatMessageFiles from '@/modules/chat/transcript/ChatMessageFiles';
 import { Markdown } from '@/modules/chat/transcript/Markdown';
 import StreamingMarkdown from '@/modules/chat/transcript/StreamingMarkdown';
+import { IntelligentReplyDraftContext } from '@/modules/chat/context/IntelligentReplyDraftContext';
+import { useTranscriptSessionId } from '@/modules/chat/context/TranscriptSessionContext';
+import { DshGoMessageActions } from '@/modules/plugins';
 import MessageCopyControl from '@/modules/chat/transcript/MessageCopyControl';
 import MessageModelLabel from '@/modules/chat/transcript/MessageModelLabel';
 import MessageSpeakControl from '@/modules/chat/transcript/MessageSpeakControl';
@@ -28,6 +34,8 @@ type MessageComponentProps = {
   showThinking?: boolean;
   selectedProject?: Project | null;
   provider: LLMProvider | string;
+  agentLabel?: string;
+  agentId?: string;
   /**
    * Loads this message back into the composer to be replaced. Absent when the
    * provider cannot re-run a conversation from a chosen point, which is what
@@ -47,8 +55,15 @@ const COPY_HIDDEN_TOOL_NAMES = new Set(['Bash', 'Edit', 'Write', 'ApplyPatch']);
  * Rendered by chat's ChatMessagesPane and ToolGroupContainer to draw one
  * transcript entry — user turn, assistant turn, or a tool call and its result.
  */
-const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, showRawParameters, showThinking, selectedProject, provider, onEditMessage, onForkFromMessage }: MessageComponentProps) => {
+const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, showRawParameters, showThinking, selectedProject, provider, agentLabel, agentId, onEditMessage, onForkFromMessage }: MessageComponentProps) => {
+  const toolMeta = message.toolResult?.toolResultMeta;
+  const toolCard = useMemo(() => {
+    if (message.toolResult?.isError || !toolMeta || typeof toolMeta !== 'object') return undefined;
+    return Object.prototype.hasOwnProperty.call(toolMeta, 'dsh-go/view') ? { view: (toolMeta as Record<string, unknown>)['dsh-go/view'] } : undefined;
+  }, [message.toolResult?.isError, toolMeta]);
   const { t } = useTranslation('chat');
+  const appendDraft = useContext(IntelligentReplyDraftContext);
+  const transcriptSessionId = useTranscriptSessionId();
   const isGrouped = prevMessage && prevMessage.type === message.type &&
     ((prevMessage.type === 'assistant') ||
       (prevMessage.type === 'user') ||
@@ -81,10 +96,19 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
     message.type === 'assistant' &&
     assistantCopyContent.trim().length > 0 &&
     !isCommandOrFileEditToolResponse &&
-    !message.isThinking;
+    !message.isThinking &&
+    !(provider === 'acp' && message.isStreaming);
 
 
   const formattedTime = useMemo(() => new Date(message.timestamp).toLocaleTimeString(), [message.timestamp]);
+  const isAntigravity = agentId === 'agy';
+  // ACP may send an empty successful result solely to mark an operation complete.
+  const isEmptyAcpResult = provider === 'acp' && !message.toolResult?.isError
+    && (message.toolResult?.content == null
+      || (typeof message.toolResult.content === 'string' && !message.toolResult.content.trim()));
+  const isAgentPlan = provider === 'acp' && message.isToolUse && message.toolName === 'TodoWrite';
+  const plan = isAgentPlan ? parseToolPayload(message.toolInput) : null;
+  const planSteps = plan && typeof plan === 'object' && 'todos' in plan ? plan.todos : undefined;
   const shouldHideThinkingMessage = Boolean(message.isThinking && !showThinking);
 
   if (shouldHideThinkingMessage) {
@@ -94,6 +118,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
   return (
     <div
       ref={messageRef}
+      data-streaming={message.type === 'assistant' && message.isStreaming ? true : undefined}
       data-message-timestamp={message.timestamp || undefined}
       className={`chat-message ${message.type} ${isGrouped ? 'grouped' : ''} ${message.type === 'user' ? 'flex justify-end px-3 sm:px-0' : 'px-3 sm:px-0'}`}
     >
@@ -111,16 +136,20 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
               <ChatMessageFiles files={message.files} />
             )}
             {userCopyContent.trim().length > 0 || (!message.images?.length && !message.files?.length) ? (
-              <div className="group max-w-full rounded-2xl rounded-br-md border border-border/60 bg-muted/60 px-3 py-2 text-foreground shadow-sm dark:bg-gray-800/60 sm:px-4">
-                <div dir="auto" className="break-words font-serif text-sm">
+              <div className="chat-user-bubble group max-w-full rounded-2xl rounded-br-md border border-border/60 bg-muted/60 px-3 py-2 text-foreground shadow-sm dark:bg-gray-800/60 sm:px-4">
+                <div dir="auto" data-quotable-message className="break-words font-serif text-sm">
                   <Markdown
                     breaks
-                    className="prose prose-sm max-w-none font-serif dark:prose-invert"
+                    className="chat-message-prose prose prose-sm max-w-none font-serif dark:prose-invert"
                   >
                     {message.content}
                   </Markdown>
                 </div>
                 <div className="mt-1 flex items-center justify-end gap-1 text-xs text-muted-foreground">
+                  {message.deliveryState && <span className="inline-flex items-center gap-1" role="status">
+                    {message.deliveryState === 'sending' && <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden />}
+                    {t(`terminalChat.delivery.${message.deliveryState}`)}
+                  </span>}
                   {onEditMessage && message.transcriptAnchorId && (
                     <button
                       type="button"
@@ -214,8 +243,8 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                   🔧
                 </div>
               ) : (
-                <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full p-1 text-sm text-foreground">
-                  <LLMProviderLogo provider={provider} className="h-full w-full" />
+                <div className="chat-provider-avatar flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full p-1 text-sm text-foreground">
+                  <LLMProviderLogo provider={provider} agentId={agentId} className="h-full w-full" />
                 </div>
               )}
               <div className="text-sm font-medium text-gray-900 dark:text-white">
@@ -223,7 +252,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                   ? t('messageTypes.error')
                   : message.type === 'tool'
                     ? t('messageTypes.tool')
-                    : (provider === 'cursor'
+                    : (provider === 'acp' ? agentLabel ?? (isAntigravity ? 'Antigravity' : 'Agent') : provider === 'cursor'
                         ? t('messageTypes.cursor')
                         : provider === 'codex'
                           ? t('messageTypes.codex')
@@ -265,6 +294,14 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                   selectedProject={selectedProject}
                 />
               </div>
+            ) : isAgentPlan ? (
+              <section aria-label={t('plan.title')} className="max-w-xl rounded-lg border border-border/60 bg-muted/20 px-3 py-2.5">
+                <div className="mb-2 flex items-center gap-2 text-xs font-medium text-foreground">
+                  <ListChecks className="size-4 text-muted-foreground" aria-hidden />
+                  {t('plan.title')}
+                </div>
+                <TodoListContent todos={planSteps} />
+              </section>
             ) : message.isToolUse ? (
               <>
                 <div className="flex flex-col">
@@ -297,7 +334,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                 )}
 
                 {/* Tool Result Section — Bash renders its output inside the command row above. */}
-                {message.toolResult && message.toolName !== 'Bash' && !shouldHideToolResult(message.toolName || 'UnknownTool', message.toolResult) && (
+                {message.toolResult && message.toolName !== 'Bash' && !isEmptyAcpResult && !shouldHideToolResult(message.toolName || 'UnknownTool', message.toolResult) && (
                   message.toolResult.isError ? (
                     // Error results — collapsed red row that expands to the content
                     <div id={`tool-result-${message.toolId}`} className="scroll-mt-4">
@@ -309,29 +346,35 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                   ) : (
                     // Non-error results - route through ToolRenderer (single source of truth)
                     <div id={`tool-result-${message.toolId}`} className="scroll-mt-4">
-                      <ToolRenderer
-                        toolName={message.toolName || 'UnknownTool'}
-                        toolInput={message.toolInput}
-                        toolResult={message.toolResult}
-                        toolId={message.toolId}
-                        mode="result"
-                        onFileOpen={onFileOpen}
-                        createDiff={createDiff}
-                        selectedProject={selectedProject}
-                      />
+                      <NativeDshReply toolCard={toolCard}>
+                        <ToolRenderer
+                          toolName={message.toolName || 'UnknownTool'}
+                          toolInput={message.toolInput}
+                          toolResult={message.toolResult}
+                          toolId={message.toolId}
+                          mode="result"
+                          onFileOpen={onFileOpen}
+                          createDiff={createDiff}
+                          selectedProject={selectedProject}
+                        />
+                      </NativeDshReply>
                     </div>
                   )
                 )}
               </>
             ) : message.isThinking ? (
               /* Thinking messages — Reasoning component (ai-elements pattern) */
-              <Reasoning defaultOpen={isExporting}>
+              <Reasoning
+                defaultOpen={isExporting ? true : undefined}
+                isStreaming={message.isStreaming}
+                collapseOnComplete={provider !== 'acp' || isAntigravity}
+              >
                 <ReasoningTrigger />
                 <ReasoningContent>
                   <Markdown className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert">
                     {message.content}
                   </Markdown>
-                  {!isExporting && (
+                  {!isExporting && !message.isStreaming && (
                     <div className="mt-3 flex items-center text-[11px]">
                       <MessageCopyControl content={String(message.content || '')} messageType="assistant" />
                     </div>
@@ -339,7 +382,8 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                 </ReasoningContent>
               </Reasoning>
             ) : (
-              <div dir="auto" className="text-sm text-gray-700 dark:text-gray-300">
+              <div dir="auto" data-quotable-message={message.type === 'assistant' ? true : undefined}
+                className="text-sm text-gray-700 dark:text-gray-300">
                 {/* Reasoning accordion */}
                 {showThinking && message.reasoning && (
                   <Reasoning className="mb-3" defaultOpen={false}>
@@ -392,7 +436,8 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                     <StreamingMarkdown
                       content={content}
                       isStreaming={Boolean(message.isStreaming)}
-                      className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert"
+                      allowSingleDollarMath={provider === 'acp'}
+                      className="chat-message-prose prose prose-sm prose-gray max-w-none font-serif dark:prose-invert"
                     />
                   ) : (
                     <div className="whitespace-pre-wrap">
@@ -410,19 +455,33 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
             )}
 
             {(shouldShowAssistantCopyControl || !isGrouped) && (
-              <div className="mt-1 flex w-full items-center gap-2 text-[11px] text-gray-400 dark:text-gray-500">
+              <div className="mt-1 flex w-full min-w-0 flex-wrap items-center gap-x-1 gap-y-1 text-[11px] text-muted-foreground">
                 {shouldShowAssistantCopyControl && (
                   <MessageCopyControl content={assistantCopyContent} messageType="assistant" />
                 )}
+                {shouldShowAssistantCopyControl && appendDraft && !message.isToolUse && !message.isStreaming && (
+                  <button type="button" title={t('message.quoteReply', { defaultValue: 'Quote reply' })}
+                    aria-label={t('message.quoteReply', { defaultValue: 'Quote reply' })}
+                    onClick={() => appendDraft(formatTranscriptQuote(assistantCopyContent.trim()) + '\n\n')}
+                    className="grid size-9 place-items-center rounded-lg hover:bg-accent hover:text-foreground sm:size-8">
+                    <Quote className="size-4" aria-hidden />
+                  </button>
+                )}
                 {shouldShowAssistantCopyControl && (
                   <MessageSpeakControl content={assistantCopyContent} />
+                )}
+                {shouldShowAssistantCopyControl && transcriptSessionId && !message.isToolUse && (
+                  <DshGoMessageActions key={`${transcriptSessionId}/${message.id}`} sessionId={transcriptSessionId}
+                    messageId={message.id == null ? undefined : String(message.id)} message={String(message.content || '')} />
                 )}
                 {/* Which model actually answered, as the provider recorded it
                     on this row. Provenance rather than an affordance, so unlike
                     copy and speak it is not gated on the copy control, and an
                     exported transcript keeps it wherever the footer renders. */}
-                <MessageModelLabel model={message.model} />
-                {!isGrouped && <span>{formattedTime}</span>}
+                <div className="ml-auto flex min-w-0 max-w-full items-center gap-2">
+                  <MessageModelLabel model={message.model} />
+                  {!isGrouped && <span className="shrink-0 tabular-nums">{formattedTime}</span>}
+                </div>
               </div>
             )}
           </div>

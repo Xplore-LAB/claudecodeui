@@ -6,6 +6,7 @@ import { ProviderLoginModal } from '@/modules/provider-auth';
 import { Button } from '@/shared/ui';
 import SettingsSidebar from '@/modules/settings/SettingsSidebar';
 import AgentsSettingsTab from '@/modules/settings/tabs/agents-settings/AgentsSettingsTab';
+import AgentModelsSettingsTab from '@/modules/settings/tabs/AgentModelsSettingsTab';
 import AppearanceSettingsTab from '@/modules/settings/tabs/AppearanceSettingsTab';
 import CredentialsSettingsTab from '@/modules/settings/tabs/api-settings/CredentialsSettingsTab';
 import VoiceSettingsTab from '@/modules/settings/tabs/VoiceSettingsTab';
@@ -17,7 +18,8 @@ import { PluginSettingsTab } from '@/modules/plugins';
 import AboutTab from '@/modules/settings/tabs/AboutTab';
 import { useSettingsController } from '@/modules/settings/hooks/useSettingsController';
 import { useWebPush } from '@/modules/settings/hooks/useWebPush';
-import type { AgentSettingsProject } from '@/shared/types';
+import type { AgentSettingsProject, NotificationPreferencesState } from '@/shared/types';
+import { androidNotificationRequest, api, readApiJson } from '@/shared/api';
 
 type SettingsProps = {
   isOpen: boolean;
@@ -74,26 +76,30 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
     permission: pushPermission,
     isSubscribed: isPushSubscribed,
     isLoading: isPushLoading,
+    error: pushError,
+    isAndroid,
     subscribe: pushSubscribe,
     unsubscribe: pushUnsubscribe,
   } = useWebPush();
 
+  const syncDeviceChannel = async () => {
+    try {
+      const result = await readApiJson<{ preferences: NotificationPreferencesState }>(await api.settings.notificationPreferences());
+      const channel = isAndroid ? 'android' : 'webPush';
+      setNotificationPreferences({ ...notificationPreferences,
+        channels: { ...notificationPreferences.channels, [channel]: result.preferences.channels[channel] === true },
+      });
+    } catch { /* Endpoint setup succeeded; keep the previous account-wide value rather than disable other devices on a refresh failure. */ }
+  };
+
   const handleEnablePush = async () => {
-    await pushSubscribe();
-    // Server sets webPush: true in preferences on subscribe; sync local state
-    setNotificationPreferences({
-      ...notificationPreferences,
-      channels: { ...notificationPreferences.channels, webPush: true },
-    });
+    if (!await pushSubscribe()) return;
+    await syncDeviceChannel();
   };
 
   const handleDisablePush = async () => {
-    await pushUnsubscribe();
-    // Server sets webPush: false in preferences on unsubscribe; sync local state
-    setNotificationPreferences({
-      ...notificationPreferences,
-      channels: { ...notificationPreferences.channels, webPush: false },
-    });
+    if (!await pushUnsubscribe()) return;
+    await syncDeviceChannel();
   };
 
   useEffect(() => {
@@ -248,6 +254,8 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
                 />
               )}
 
+              {activeTab === 'agent-models' && <AgentModelsSettingsTab />}
+
               {activeTab === 'tasks' && <TasksSettingsTab />}
 
               {activeTab === 'browser' && <BrowserUseSettingsTab />}
@@ -259,6 +267,10 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
                   pushPermission={pushPermission}
                   isPushSubscribed={isPushSubscribed}
                   isPushLoading={isPushLoading}
+                  pushError={pushError}
+                  isAndroid={isAndroid}
+                  onOpenNotificationPermissions={() => { androidNotificationRequest('settings'); }}
+                  onTestNotification={async () => { await readApiJson(await api.notifications.test()); }}
                   onEnablePush={handleEnablePush}
                   onDisablePush={handleDisablePush}
                   isDesktop={Boolean(desktopNotificationsBridge)}
@@ -272,7 +284,7 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
 
               {activeTab === 'voice' && <VoiceSettingsTab />}
 
-              {activeTab === 'plugins' && <PluginSettingsTab />}
+              {activeTab === 'plugins' && <PluginSettingsTab onRunCommand={onClose} />}
 
               {activeTab === 'about' && <AboutTab />}
             </div>

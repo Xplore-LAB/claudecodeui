@@ -4,7 +4,7 @@ import type { ComponentProps } from 'react';
 import { oneDark as prismOneDark, oneLight as prismOneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
 
 import { copyTextToClipboard } from '@/shared/utils';
-import { SyntaxHighlighter } from '@/shared/syntaxHighlighter';
+import { LazySyntaxHighlighter } from '@/shared/LazySyntaxHighlighter';
 import { useTheme } from '@/shared/context/ThemeContext';
 import MermaidDiagram from '@/modules/code-editor/markdown/MermaidDiagram';
 
@@ -67,7 +67,7 @@ export default function MarkdownCodeBlock({
         {copied ? tUi('interfaceText.copied_b7c3c', { defaultValue: "Copied!" }) : tUi('interfaceText.copy_af74f', { defaultValue: "Copy" })}
       </button>
 
-      <SyntaxHighlighter
+      <LazySyntaxHighlighter
         language={language}
         style={isDarkMode ? prismOneDark : prismOneLight}
         customStyle={{
@@ -80,7 +80,7 @@ export default function MarkdownCodeBlock({
         codeTagProps={{ style: isDarkMode ? {} : { background: 'transparent' } }}
       >
         {rawContent}
-      </SyntaxHighlighter>
+      </LazySyntaxHighlighter>
     </div>
   );
 }

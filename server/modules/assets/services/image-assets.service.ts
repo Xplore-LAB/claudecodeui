@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import mime from 'mime-types';
 
+import { normalizeUploadedFilename } from '@/shared/utils.js';
 import { getGlobalImageAssetsDir, toPosixPath } from '@/shared/image-attachments.js';
 
 /**
@@ -57,7 +58,7 @@ export async function ensureImageAssetsDir(): Promise<string> {
 export function buildStoredImageRecords(files: UploadedImageFile[]): StoredImageAsset[] {
   const assetsDir = getGlobalImageAssetsDir();
   return files.map((file) => ({
-    name: file.originalname,
+    name: normalizeUploadedFilename(file.originalname),
     path: toPosixPath(path.join(assetsDir, file.filename)),
     size: file.size,
     mimeType: file.mimetype,

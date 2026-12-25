@@ -1,8 +1,10 @@
 import { useEffect } from 'react';
 
 import { usePaletteOpsRegister } from '@/modules/command-palette';
+import { reportAndroidRecentSession } from '@/shared/api';
 import { writeSelectedProvider } from '@/shared/selectedProvider';
-import { useProjectEffectsState } from '@/modules/project-workspace/context/ProjectsStateContext';
+import { getSessionTitle } from '@/shared/utils';
+import { useProjectEffectsState, useProjectMainState } from '@/modules/project-workspace/context/ProjectsStateContext';
 import type { LLMProvider, ProjectWorkspaceShellProps } from '@/shared/types';
 
 /** Headless controller rendered by ProjectWorkspaceShell to register palette operations and handle service-worker navigation messages. */
@@ -15,6 +17,13 @@ export default function ProjectEffects({
     setActiveTab,
     setSidebarOpen,
   } = useProjectEffectsState();
+  const { selectedSession } = useProjectMainState();
+  const recentSessionId = selectedSession?.isArchived ? null : selectedSession?.id;
+  const recentSessionTitle = selectedSession ? getSessionTitle(selectedSession) : '';
+
+  useEffect(() => {
+    if (recentSessionId && recentSessionTitle) reportAndroidRecentSession(recentSessionTitle);
+  }, [recentSessionId, recentSessionTitle]);
 
   usePaletteOpsRegister({
     openSettings,

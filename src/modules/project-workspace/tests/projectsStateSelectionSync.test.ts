@@ -54,7 +54,7 @@ const emit = (event: { kind: string }) => {
   }
 };
 
-const renderProjectsState = async () => {
+const renderProjectsState = async (isMobile = false) => {
   const { useProjectsState } = await import(
     '@/modules/project-workspace/hooks/useProjectsState'
   );
@@ -67,7 +67,7 @@ const renderProjectsState = async () => {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
-      isMobile: false,
+      isMobile,
       isSessionProcessing: () => false,
     }),
   );
@@ -81,6 +81,58 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.resetModules();
+});
+
+test('mobile project home opens overview, and selecting a session returns to chat', async () => {
+  localStorage.setItem('activeTab', 'terminal');
+  respondWith([buildProject()]);
+  const { result } = await renderProjectsState(true);
+  assert.equal(result.current.activeTab, 'overview');
+  await waitFor(() => assert.equal(result.current.projects.length, 1));
+  act(() => { result.current.setActiveTab('terminal'); });
+  assert.equal(result.current.activeTab, 'terminal');
+  act(() => { result.current.handleSessionSelect({ id: 'another-session', __projectId: 'project-1' }); });
+  assert.equal(result.current.activeTab, 'chat');
+});
+
+test('desktop retains the persisted view', async () => {
+  localStorage.setItem('activeTab', 'terminal');
+  respondWith([buildProject()]);
+  const { result } = await renderProjectsState();
+  assert.equal(result.current.activeTab, 'terminal');
+  act(() => { result.current.handleSessionSelect({ id: 'another-session', __projectId: 'project-1' }); });
+  assert.equal(result.current.activeTab, 'chat');
+});
+
+test('opening an older workspace conversation switches its project and records the selection', async () => {
+  const first = buildProject();
+  const target = buildProject({ projectId: 'dsh-project', path: '/other', fullPath: '/other' });
+  respondWith([first, target]);
+  const { result } = await renderProjectsState(true);
+  await waitFor(() => assert.equal(result.current.projects.length, 2));
+  act(() => result.current.handleProjectSelect(first));
+  act(() => result.current.handleSessionSelect({ id: 'dsh-session', provider: 'acp', agentId: 'dsh' }, target));
+
+  assert.equal(result.current.selectedProject?.fullPath, '/other');
+  assert.equal(result.current.selectedSession?.__projectId, target.projectId);
+  assert.equal(result.current.selectedSession?.__provider, 'acp');
+  assert.equal(result.current.selectedSession?.agentId, 'dsh');
+  assert.equal(result.current.activeTab, 'chat');
+});
+
+test('a new Agent conversation uses its target project before the server refresh', async () => {
+  const first = buildProject();
+  const target = buildProject({ projectId: 'new-project', path: '/new', fullPath: '/new' });
+  respondWith([first]);
+  const { result } = await renderProjectsState();
+  await waitFor(() => assert.equal(result.current.selectedProject?.projectId, first.projectId));
+
+  act(() => result.current.registerOptimisticSession({
+    sessionId: 'new-agent-session', provider: 'acp', agentId: 'dsh', project: target,
+  }));
+  assert.equal(result.current.selectedProject?.fullPath, '/new');
+  assert.equal(result.current.selectedSession?.__projectId, target.projectId);
+  assert.equal(result.current.projects.find((project) => project.projectId === target.projectId)?.sessions?.[0].id, 'new-agent-session');
 });
 
 test('a refresh that renames the selected project updates the selected copy', async () => {
@@ -282,4 +334,34 @@ test('a superseded first load never renders the sidebar as empty', async () => {
     !renderedStates.some((state) => !state.isLoading && state.projectCount === 0),
     `the sidebar must never see a settled empty list while the load is still in flight: ${JSON.stringify(renderedStates)}`,
   );
+});
+
+
+test('selecting a project opens its overview, while new work explicitly opens chat in that project', async () => {
+  respondWith([buildProject()]);
+  const { result } = await renderProjectsState();
+  await waitFor(() => assert.equal(result.current.projects.length, 1));
+  const project = result.current.projects[0];
+  act(() => { result.current.handleProjectSelect(project); });
+  assert.equal(result.current.activeTab, 'overview');
+  assert.equal(result.current.selectedSession, null);
+  const previousTrigger = result.current.newSessionTrigger;
+  act(() => { result.current.handleNewSession(project); });
+  assert.equal(result.current.activeTab, 'chat');
+  assert.equal(result.current.selectedProject?.projectId, project.projectId);
+  assert.equal(result.current.newSessionTrigger, previousTrigger + 1);
+});
+
+
+test('overview receives live optimistic sessions without replacing the stable chat selection', async () => {
+  respondWith([buildProject()]);
+  const { result } = await renderProjectsState();
+  await waitFor(() => assert.ok(result.current.selectedProject));
+  const selectedBefore = result.current.selectedProject!;
+  act(() => result.current.registerOptimisticSession({
+    sessionId: 'new-native-draft', provider: 'codex', project: selectedBefore, summary: 'Native title',
+  }));
+  assert.equal(result.current.overviewProject?.sessions?.[0].id, 'new-native-draft');
+  assert.equal(result.current.overviewProject?.sessionMeta?.total, 1);
+  assert.equal(result.current.selectedProject, selectedBefore);
 });

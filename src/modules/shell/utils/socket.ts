@@ -7,12 +7,15 @@ type ShellInitMessage = {
   sessionId: string | null;
   hasSession: boolean;
   provider: string;
+  workspaceAgent?: string;
   cols: number;
   rows: number;
   initialCommand: string | null | undefined;
   isPlainShell: boolean;
   forceRestart?: boolean;
   persistent?: boolean;
+  streamId?: string;
+  lastSeq?: number;
   bypassPermissions?: boolean;
   // The app theme at launch, so the server can start a CLI in the colour scheme
   // the terminal is painted in.
@@ -33,7 +36,7 @@ type ShellInputMessage = {
 type ShellOutgoingMessage = ShellInitMessage | ShellResizeMessage | ShellInputMessage;
 
 type ShellIncomingMessage =
-  | { type: 'output'; data: string }
+  | { type: 'output'; data: string; streamId?: string; seq?: number }
   // Sent instead of starting a PTY when the project path or session id is
   // rejected, so this is the only signal that the terminal will never start.
   | { type: 'error'; message?: string }

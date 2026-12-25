@@ -7,8 +7,7 @@ import type { NormalizedMessage, Project, ProjectSession } from '@/shared/types'
 
 /**
  * The transcript's scroll position is written from five places coordinated by
- * refs and timers rather than by one owner. These are the two cases where that
- * coordination was observably wrong; both are timing bugs, so they are driven
+ * refs and timers rather than by one owner. These regressions are driven
  * on fake timers rather than by clicking.
  */
 
@@ -99,15 +98,14 @@ async function renderChatSessionState(options: {
 }) {
   const { useChatSessionState } = await import('@/modules/chat/hooks/useChatSessionState');
 
-  return renderHook(
-    ({ session }: { session: ProjectSession }) =>
+  return renderHook<ReturnType<typeof useChatSessionState>, { session: ProjectSession; isActive?: boolean }>(
+    ({ session, isActive = true }) =>
       useChatSessionState({
-        isActive: true,
+        isActive,
         selectedProject: project,
         selectedSession: session,
         ws: null,
         sendMessage: vi.fn(),
-        resetStreamingState: vi.fn(),
         statusCheckSentAtRef: { current: new Map() },
         lastSeqRef: { current: new Map() },
         sessionStore: options.store as never,
@@ -201,6 +199,66 @@ describe('deferred scroll-to-bottom', () => {
 
     expect(container.writes).toContain(container.scrollHeight);
   });
+});
+
+it('follows growth within one streamed row and pauses when the reader scrolls up', async () => {
+  const messages = new Map([[SESSION_A, [buildMessage(1, '2026-01-01T00:00:01.000Z')]]]);
+  const session = { id: SESSION_A } as ProjectSession;
+  const { result, rerender } = await renderChatSessionState({ session, store: createStore(messages) });
+  const callbacks: ResizeObserverCallback[] = [];
+  const observe = vi.fn();
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) { callbacks.push(callback); }
+    observe = observe;
+    disconnect = vi.fn();
+  });
+
+  const container = document.createElement('div');
+  const content = document.createElement('div');
+  container.appendChild(content);
+  let height = 1000;
+  let top = 500;
+  Object.defineProperties(container, {
+    scrollHeight: { get: () => height },
+    clientHeight: { get: () => 500 },
+    scrollTop: {
+      get: () => top,
+      set: (next: number) => { top = Math.min(next, height - 500); },
+    },
+  });
+  (result.current.scrollContainerRef as { current: HTMLDivElement | null }).current = container;
+  rerender({ session, isActive: false });
+  rerender({ session, isActive: true });
+  expect(observe).toHaveBeenCalledWith(content);
+
+  const resizeContent = () => {
+    height += 160;
+    callbacks.at(-1)!([], {} as ResizeObserver);
+  };
+
+  act(() => {
+    // A scroll event at the old offset can arrive after the content has grown.
+    height += 160;
+    container.dispatchEvent(new Event('scroll'));
+    resizeContent();
+  });
+  expect(top).toBe(height - 500);
+  expect(result.current.isUserScrolledUp).toBe(false);
+
+  act(() => {
+    top -= 150;
+    container.dispatchEvent(new Event('scroll'));
+    resizeContent();
+  });
+  expect(result.current.isUserScrolledUp).toBe(true);
+  expect(top).toBe(height - 500 - 310);
+
+  act(() => {
+    result.current.scrollToBottomAndReset();
+    resizeContent();
+  });
+  expect(top).toBe(height - 500);
+  expect(result.current.isUserScrolledUp).toBe(false);
 });
 
 describe('search jump ownership', () => {

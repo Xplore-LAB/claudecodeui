@@ -1,4 +1,4 @@
-import { MessageSquare, Terminal, Folder, GitBranch, ClipboardCheck, MonitorPlay, type LucideIcon } from 'lucide-react';
+import { BookOpen, LayoutDashboard, MessageSquare, Terminal, Folder, GitBranch, ClipboardCheck, MonitorPlay, type LucideIcon } from 'lucide-react';
 import { Fragment } from 'react';
 import type { Dispatch, KeyboardEvent, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -9,9 +9,12 @@ import { usePlugins,PluginIcon } from '@/modules/plugins';
 
 type WorkspaceTabsProps = {
   activeTab: AppTab;
+  placement: 'workspace' | 'general';
   setActiveTab: Dispatch<SetStateAction<AppTab>>;
-  shouldShowTasksTab: boolean;
-  shouldShowBrowserTab: boolean;
+  shouldShowTasksTab?: boolean;
+  shouldShowBrowserTab?: boolean;
+  showLabels?: boolean;
+  hideLiveTerminal?: boolean;
 };
 
 type BuiltInTab = {
@@ -31,10 +34,14 @@ type PluginTab = {
 
 type TabDefinition = BuiltInTab | PluginTab;
 
+const GENERAL_TAB_IDS = new Set<AppTab>(['shell', 'papers', 'browser', 'plugin:agent-monitor', 'plugin:web-terminal']);
+
 const BASE_TABS: BuiltInTab[] = [
+  { kind: 'builtin', id: 'overview', labelKey: 'tabs.overview', icon: LayoutDashboard },
   { kind: 'builtin', id: 'chat',  labelKey: 'tabs.chat',  icon: MessageSquare },
   { kind: 'builtin', id: 'terminal', labelKey: 'tabs.terminal', icon: Terminal },
   { kind: 'builtin', id: 'shell', labelKey: 'tabs.shell', icon: Terminal },
+  { kind: 'builtin', id: 'papers', labelKey: 'tabs.papers', icon: BookOpen },
   { kind: 'builtin', id: 'files', labelKey: 'tabs.files', icon: Folder },
   { kind: 'builtin', id: 'git',   labelKey: 'tabs.git',   icon: GitBranch },
 ];
@@ -53,18 +60,21 @@ const TASKS_TAB: BuiltInTab = {
   icon: ClipboardCheck,
 };
 
-/** Rendered by WorkspaceHeader to show the built-in workspace tabs plus any enabled plugin tabs. */
+/** Used by WorkspaceHeader and ProjectSidebarRegion to render their respective workspace and general tool tabs. */
 export default function WorkspaceTabs({
   activeTab,
+  placement,
   setActiveTab,
   shouldShowTasksTab,
   shouldShowBrowserTab,
+  showLabels = false,
+  hideLiveTerminal = false,
 }: WorkspaceTabsProps) {
   const { t } = useTranslation();
   const { plugins } = usePlugins();
 
   const builtInTabs: BuiltInTab[] = [
-    ...BASE_TABS,
+    ...BASE_TABS.filter((tab) => !hideLiveTerminal || tab.id !== 'terminal'),
     ...(shouldShowBrowserTab ? [BROWSER_TAB] : []),
     ...(shouldShowTasksTab ? [TASKS_TAB] : []),
   ];
@@ -79,7 +89,13 @@ export default function WorkspaceTabs({
       iconFile: p.icon,
     }));
 
-  const tabs: TabDefinition[] = [...builtInTabs, ...pluginTabs];
+  const tabs: TabDefinition[] = [...builtInTabs, ...pluginTabs].filter(
+    (tab) => GENERAL_TAB_IDS.has(tab.id) === (placement === 'general'),
+  );
+  const selectedIndex = tabs.findIndex(({ id }) => id === activeTab);
+  const label = placement === 'general'
+    ? t('tabs.generalTools')
+    : t('tabs.views', { defaultValue: 'Workspace views' });
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     const tabList = event.currentTarget.closest('[role="tablist"]');
@@ -103,8 +119,8 @@ export default function WorkspaceTabs({
   return (
     <PillBar
       role="tablist"
-      aria-label={t('tabs.views', { defaultValue: 'Workspace views' })}
-      className="min-w-max border border-border/40 bg-muted/50 shadow-inner shadow-black/[0.025] dark:shadow-black/10"
+      aria-label={label}
+      className="desktop-workspace-tabs min-w-max border-0 bg-transparent shadow-none"
     >
       {tabs.map((tab, index) => {
         const isActive = tab.id === activeTab;
@@ -112,7 +128,7 @@ export default function WorkspaceTabs({
 
         return (
           <Fragment key={`${tab.id}-${index}`}>
-            {index === builtInTabs.length && pluginTabs.length > 0 && (
+            {tab.kind === 'plugin' && tabs[index - 1]?.kind === 'builtin' && (
               <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-border" />
             )}
             <Tooltip content={displayLabel} position="bottom">
@@ -120,7 +136,7 @@ export default function WorkspaceTabs({
                 role="tab"
                 aria-label={displayLabel}
                 aria-selected={isActive}
-                tabIndex={isActive ? 0 : -1}
+                tabIndex={index === Math.max(0, selectedIndex) ? 0 : -1}
                 isActive={isActive}
                 onClick={() => setActiveTab(tab.id)}
                 onKeyDown={handleTabKeyDown}
@@ -135,7 +151,7 @@ export default function WorkspaceTabs({
                     className="flex h-3.5 w-3.5 shrink-0 items-center justify-center [&>svg]:h-full [&>svg]:w-full"
                   />
                 )}
-                <span className={`${isActive ? 'inline max-w-28' : 'hidden'} truncate sm:max-w-36 lg:inline`}>
+                <span className={`${isActive || showLabels ? 'inline max-w-28' : 'hidden'} truncate sm:max-w-36`}>
                   {displayLabel}
                 </span>
               </Pill>

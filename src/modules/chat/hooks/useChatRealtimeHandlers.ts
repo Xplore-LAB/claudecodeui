@@ -25,8 +25,6 @@ type UseChatRealtimeHandlersArgs = {
   setTokenBudget: (budget: Record<string, unknown> | null) => void;
   pendingPermissionRequests: PendingPermissionRequest[];
   setPendingPermissionRequests: Dispatch<SetStateAction<PendingPermissionRequest[]>>;
-  streamTimerRef: MutableRefObject<number | null>;
-  accumulatedStreamRef: MutableRefObject<string>;
   /**
    * Highest live `seq` observed per session. Essential for reconnect catch-up:
    * `chat.subscribe` sends this value as `lastSeq` so the server replays only
@@ -68,8 +66,6 @@ export function useChatRealtimeHandlers({
   setTokenBudget,
   pendingPermissionRequests,
   setPendingPermissionRequests,
-  streamTimerRef,
-  accumulatedStreamRef,
   lastSeqRef,
   statusCheckSentAtRef,
   onSessionProcessing,
@@ -89,6 +85,19 @@ export function useChatRealtimeHandlers({
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
 
+  // Each subscribed session has its own response and render deadline.
+  const streamsRef = useRef(new Map<string, { text: string; timer: number | null; provider: LLMProvider }>());
+
+  useEffect(() => {
+    const streams = streamsRef.current;
+    return () => {
+      for (const stream of streams.values()) {
+        if (stream.timer !== null) window.clearTimeout(stream.timer);
+      }
+      streams.clear();
+    };
+  }, []);
+
   // Keep the latest pending-permission snapshot available to the websocket
   // listener so back-to-back permission events can dedupe and re-arm the
   // notification sound before React finishes a rerender.
@@ -105,6 +114,15 @@ export function useChatRealtimeHandlers({
     // from, so this reads the same answer they draw.
     const reportRemainingBackgroundWork = (sid: string) => {
       onSessionBackground?.(sid, collectRunningBackgroundTasks(normalizedToChatMessages(sessionStore.getMessages(sid))));
+    };
+
+    const finalizeStream = (sessionId: string) => {
+      const stream = streamsRef.current.get(sessionId);
+      if (!stream) return;
+      streamsRef.current.delete(sessionId);
+      if (stream.timer !== null) window.clearTimeout(stream.timer);
+      sessionStore.updateStreaming(sessionId, stream.text, stream.provider);
+      sessionStore.finalizeStreaming(sessionId);
     };
 
     const handleEvent = (msg: ServerEvent) => {
@@ -205,45 +223,36 @@ export function useChatRealtimeHandlers({
       /*  Provider NormalizedMessage handling                            */
       /* -------------------------------------------------------------- */
 
-      // --- Streaming: buffer for performance ---
       if (msg.kind === 'stream_delta') {
-        const text = (msg.content as string) || '';
-        if (!text) return;
-        accumulatedStreamRef.current += text;
-        if (!streamTimerRef.current) {
-          streamTimerRef.current = window.setTimeout(() => {
-            streamTimerRef.current = null;
-            if (sid) {
-              sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider);
-            }
-          }, 100);
+        if (!sid || typeof msg.content !== 'string' || !msg.content) return;
+        let stream = streamsRef.current.get(sid);
+        if (!stream) {
+          const eventProvider = msg.provider;
+          const streamProvider = eventProvider === 'acp' || eventProvider === 'codex' || eventProvider === 'claude'
+            || eventProvider === 'cursor' || eventProvider === 'opencode' ? eventProvider : provider;
+          stream = { text: '', timer: null, provider: streamProvider };
+          streamsRef.current.set(sid, stream);
         }
-        // Also route to store for non-active sessions
-        if (sid && sid !== activeViewSessionId) {
-          sessionStore.appendRealtime(sid, msg as unknown as NormalizedMessage);
+        stream.text += msg.content;
+        if (stream.timer === null) {
+          const buffered = stream;
+          buffered.timer = window.setTimeout(() => {
+            buffered.timer = null;
+            sessionStore.updateStreaming(sid, buffered.text, buffered.provider);
+          }, 100);
         }
         return;
       }
 
       if (msg.kind === 'stream_end') {
-        if (streamTimerRef.current) {
-          clearTimeout(streamTimerRef.current);
-          streamTimerRef.current = null;
-        }
-        if (sid) {
-          if (accumulatedStreamRef.current) {
-            sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider);
-          }
-          sessionStore.finalizeStreaming(sid);
-        }
-        accumulatedStreamRef.current = '';
+        if (sid) finalizeStream(sid);
         return;
       }
 
       // --- All other messages: route to store ---
       const shouldPersist =
         msg.kind !== 'complete'
-        && msg.kind !== 'status'
+        && (msg.kind !== 'status' || (msg.provider === 'acp' && typeof msg.status === 'string' && msg.status.startsWith('acp_turn_')))
         && msg.kind !== 'permission_request'
         && msg.kind !== 'permission_resolved'
         && msg.kind !== 'permission_cancelled';
@@ -255,16 +264,7 @@ export function useChatRealtimeHandlers({
       // --- UI side effects for specific kinds ---
       switch (msg.kind) {
         case 'complete': {
-          // Flush any remaining streaming state
-          if (streamTimerRef.current) {
-            clearTimeout(streamTimerRef.current);
-            streamTimerRef.current = null;
-          }
-          if (sid && accumulatedStreamRef.current) {
-            sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider);
-            sessionStore.finalizeStreaming(sid);
-          }
-          accumulatedStreamRef.current = '';
+          if (sid) finalizeStream(sid);
 
           // `complete` is the unified terminal event — every provider run ends
           // with exactly one, regardless of success, failure, or abort. The
@@ -407,8 +407,6 @@ export function useChatRealtimeHandlers({
     setTokenBudget,
     pendingPermissionRequests,
     setPendingPermissionRequests,
-    streamTimerRef,
-    accumulatedStreamRef,
     lastSeqRef,
     statusCheckSentAtRef,
     onSessionProcessing,

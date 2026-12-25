@@ -19,6 +19,7 @@ type CodeEditorSurfaceProps = {
   extensions: Extension[];
   // Line to reveal once the document is loaded (`path:line` references).
   gotoTarget?: CodeEditorGotoTarget | null;
+  documentPath?: string;
 };
 
 /** Rendered by CodeEditor inside the code-editor module to show either the CodeMirror editing surface or the markdown preview. */
@@ -32,6 +33,7 @@ export default function CodeEditorSurface({
   showLineNumbers,
   extensions,
   gotoTarget = null,
+  documentPath,
 }: CodeEditorSurfaceProps) {
   // Tracked as state, not a ref: the editor view is created after the first
   // render, and a ref would not re-run the effect once it lands.
@@ -61,7 +63,7 @@ export default function CodeEditorSurface({
     return (
       <div className="h-full overflow-y-auto bg-white dark:bg-gray-900">
         <div className="prose prose-sm mx-auto max-w-4xl px-8 py-6 dark:prose-invert prose-headings:font-semibold prose-a:text-blue-600 prose-code:text-sm prose-pre:bg-gray-900 prose-img:rounded-lg dark:prose-a:text-blue-400">
-          <MarkdownPreview content={content} />
+          <MarkdownPreview content={content} documentPath={documentPath} />
         </div>
       </div>
     );

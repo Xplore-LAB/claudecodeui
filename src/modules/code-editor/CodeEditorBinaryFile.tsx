@@ -1,8 +1,11 @@
 import { useTranslation as useUiTranslation } from 'react-i18next';
+
 import type { CodeEditorFile } from '@/shared/types';
+import { WorkspaceFileDownloadButton } from '@/shared/ui/WorkspaceFileDownloadButton';
 
 type CodeEditorBinaryFileProps = {
   file: CodeEditorFile;
+  projectId?: string;
   isSidebar: boolean;
   isFullscreen: boolean;
   onClose: () => void;
@@ -14,6 +17,7 @@ type CodeEditorBinaryFileProps = {
 /** Rendered by CodeEditor inside the code-editor module when the opened file is binary and cannot be edited as text. */
 export default function CodeEditorBinaryFile({
   file,
+  projectId,
   isSidebar,
   isFullscreen,
   onClose,
@@ -35,10 +39,14 @@ export default function CodeEditorBinaryFile({
           <h3 className="mb-2 text-lg font-medium text-foreground">{title}</h3>
           <p className="text-sm text-muted-foreground">{message}</p>
         </div>
-        <button
-          onClick={onClose}
-          className="mt-4 rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground transition-colors hover:bg-primary/90"
-        >{tUi('interfaceText.close_bbfa7', { defaultValue: "Close" })}</button>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {projectId && <WorkspaceFileDownloadButton key={file.path} projectId={projectId} filePath={file.path} />}
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md px-3 py-1.5 text-sm transition-colors hover:bg-accent hover:text-foreground"
+          >{tUi('interfaceText.close_bbfa7', { defaultValue: "Close" })}</button>
+        </div>
       </div>
     </div>
   );

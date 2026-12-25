@@ -12,9 +12,11 @@ import type {
 import { useDropzone } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
 
-import { api } from '@/shared/api';
-import { PROVIDER_PERMISSION_PREFERENCE_KEYS } from '@/shared/constants';
+import { shouldRequestVisualReply } from '@/shared/uiPreferences';
+import { api, uploadChatAttachments } from '@/shared/api';
+import { MAX_ATTACHMENT_COUNT, PROVIDER_PERMISSION_PREFERENCE_KEYS } from '@/shared/constants';
 import { readUserPreference } from '@/shared/userSettings';
+import { prepareChatDraft } from '@/shared/utils';
 import type { CommandModalPayload, CostCommandData, HelpCommandData, MarkSessionProcessing, ModelCommandData, QueuedDraft, SessionActivityMap, StatusCommandData,QueuedSendOptions,ChatAttachment,ChatMessage,PendingPermissionRequest,PermissionMode,SessionEstablishedContext,Project,ProjectSession,LLMProvider,SlashCommand } from '@/shared/types';
 import { grantClaudeToolPermission } from '@/modules/chat/utils/chatPermissions';
 import {
@@ -28,11 +30,15 @@ import {
 } from '@/shared/chatDrafts';
 import { escapeRegExp } from '@/modules/chat/utils/chatFormatting';
 import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils/backgroundTasks';
+import { useTerminalAttachments } from '@/modules/chat/hooks/useTerminalAttachments';
 import { useFileMentions } from '@/modules/chat/hooks/useFileMentions';
 import { useInputHistory } from '@/modules/chat/hooks/useInputHistory';
 import { useSlashCommands } from '@/modules/chat/hooks/useSlashCommands';
 
 type UseChatComposerStateArgs = {
+  /** A retained terminal accepts the shared editor text without starting an SDK run. */
+  onTerminalCommand?: (command: string) => boolean;
+  submitToTerminal?: (text: string, directCardReply?: boolean) => Promise<boolean | void>;
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
   currentSessionId: string | null;
@@ -92,36 +98,9 @@ const createFakeSubmitEvent = () => {
   return { preventDefault: () => undefined } as unknown as FormEvent<HTMLFormElement>;
 };
 
-const MAX_ATTACHMENT_COUNT = 10;
-const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
-
 const isImageAttachment = (attachment: ChatAttachment) => {
   if (attachment.mimeType?.startsWith('image/')) return true;
   return /\.(gif|jpe?g|png|svg|webp)$/i.test(attachment.path || attachment.name || '');
-};
-
-const uploadAttachmentFiles = async (files: File[]): Promise<unknown[]> => {
-  if (files.length === 0) {
-    return [];
-  }
-
-  const formData = new FormData();
-  files.forEach((file) => {
-    formData.append('files', file);
-  });
-
-  const response = await api.assets.uploadFiles(formData);
-
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(body?.error || 'Failed to upload files');
-  }
-
-  const result = await response.json();
-  if (!Array.isArray(result.attachments) || result.attachments.length !== files.length) {
-    throw new Error('File upload returned an incomplete result');
-  }
-  return result.attachments;
 };
 
 
@@ -130,6 +109,7 @@ const restoreQueuedDraft = (sessionKey: string): QueuedDraft | null => {
   return saved
     ? {
         content: saved.content,
+        originalDraft: typeof saved.originalDraft === 'string' ? saved.originalDraft : undefined,
         attachments: [],
         uploadedAttachments: saved.attachments ?? saved.images,
         options: saved.options,
@@ -168,6 +148,8 @@ const getNotificationSessionSummary = (
 const SAFARI_IME_RACE_WINDOW_MS = 30;
 
 export function useChatComposerState({
+  submitToTerminal,
+  onTerminalCommand,
   selectedProject,
   selectedSession,
   currentSessionId,
@@ -192,7 +174,8 @@ export function useChatComposerState({
   setIsUserScrolledUp,
   setPendingPermissionRequests,
 }: UseChatComposerStateArgs) {
-  const { t } = useTranslation('chat');
+  const { t, i18n } = useTranslation('chat');
+  const visualLocale = i18n?.resolvedLanguage ?? i18n?.language;
   // The composer text together with the chat scope it belongs to. They are one
   // state rather than a value plus a ref because they have to move in lockstep:
   // on a session switch there is one commit where the scope has already changed
@@ -224,14 +207,11 @@ export function useChatComposerState({
     };
   });
   const input = inputState.value;
-  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
   const [fileErrors, setFileErrors] = useState<Map<string, string>>(new Map());
-  const [isTextareaExpanded, setIsTextareaExpanded] = useState(false);
   const [commandModalPayload, setCommandModalPayload] = useState<CommandModalPayload | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inputHighlightRef = useRef<HTMLDivElement>(null);
-  const textareaLineHeightRef = useRef<number | null>(null);
   const lastAutosizedInputRef = useRef<string | null>(null);
   const handleSubmitRef = useRef<
     ((
@@ -249,6 +229,8 @@ export function useChatComposerState({
   // chat that has not been sent yet and so has no session id. Drafts used to be
   // keyed by project alone, so every session in a project shared one draft.
   const draftScope = sessionKey ?? (selectedProjectId ? `project:${selectedProjectId}` : null);
+  // Both SDK and native terminal views read the same selection, so ownership polling cannot hide chosen files.
+  const { files: attachedFiles, setFiles: setAttachedFiles } = useTerminalAttachments(draftScope ?? '');
   const draftScopeRef = useRef(draftScope);
   draftScopeRef.current = draftScope;
   // Composition is tracked on `window` in the capture phase rather than on the textarea, so a
@@ -280,10 +262,12 @@ export function useChatComposerState({
   }, []);
 
   const setInput = useCallback<Dispatch<SetStateAction<string>>>((next) => {
-    setInputState((previous) => ({
-      scope: draftScopeRef.current,
-      value: typeof next === 'function' ? next(previous.value) : next,
-    }));
+    setInputState((previous) => {
+      const value = typeof next === 'function' ? next(previous.value) : next;
+      // Ignore missing values from composer integrations without losing a draft.
+      if (typeof value !== 'string') return previous;
+      return { scope: draftScopeRef.current, value };
+    });
   }, []);
   const sessionKeyRef = useRef(sessionKey);
   sessionKeyRef.current = sessionKey;
@@ -295,6 +279,11 @@ export function useChatComposerState({
     setInput(value);
     inputValueRef.current = value;
   }, [setInput]);
+  const replaceDraftInScope = useCallback((scope: string, expected: string, value: string): boolean => {
+    if (draftScopeRef.current !== scope || inputValueRef.current !== expected) return false;
+    setInputFromHistory(value);
+    return true;
+  }, [setInputFromHistory]);
   const { recordSentMessage, handleHistoryKeyDown } = useInputHistory({
     setInput: setInputFromHistory,
     textareaRef,
@@ -413,7 +402,7 @@ export function useChatComposerState({
   const executeCommand = useCallback(
     async (command: SlashCommand, rawInput?: string, options?: { preserveInput?: boolean }) => {
       if (!command || !selectedProject) {
-        return;
+        return false;
       }
 
       try {
@@ -458,9 +447,12 @@ export function useChatComposerState({
             setInput('');
             inputValueRef.current = '';
           }
+          return true;
         } else if (result.type === 'custom') {
           await handleCustomCommand(result);
+          return true;
         }
+        return false;
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         console.error('Error executing command:', error);
@@ -469,6 +461,7 @@ export function useChatComposerState({
           content: `Error executing command: ${message}`,
           timestamp: Date.now(),
         });
+        return false;
       }
     },
     [
@@ -484,6 +477,14 @@ export function useChatComposerState({
       tokenBudget,
     ],
   );
+
+  const runReadOnlyChatCommand = useCallback((name: string) => {
+    if (!['help', 'models', 'cost', 'status'].includes(name)) return Promise.resolve(false);
+    const command = '/' + name;
+    return executeCommand({
+      name: command, description: '', namespace: 'builtin', metadata: { type: 'builtin' },
+    } as SlashCommand, command, { preserveInput: true });
+  }, [executeCommand]);
 
   const showCostModal = useCallback(() => {
     executeCommand(
@@ -518,6 +519,7 @@ export function useChatComposerState({
     setInput,
     textareaRef,
     onExecuteCommand: executeCommand,
+    useNativeCodexCommands: Boolean(submitToTerminal && provider === 'codex'),
   });
 
   const {
@@ -548,14 +550,6 @@ export function useChatComposerState({
     const nextHeight = Math.max(22, target.scrollHeight);
     target.style.height = `${nextHeight}px`;
 
-    let lineHeight = textareaLineHeightRef.current;
-    if (!lineHeight) {
-      lineHeight = parseInt(window.getComputedStyle(target).lineHeight);
-      textareaLineHeightRef.current = Number.isFinite(lineHeight) ? lineHeight : 24;
-    }
-
-    const expanded = nextHeight > (textareaLineHeightRef.current || 24) * 2;
-    setIsTextareaExpanded((previous) => previous === expanded ? previous : expanded);
     lastAutosizedInputRef.current = target.value;
   }, []);
 
@@ -567,16 +561,6 @@ export function useChatComposerState({
           return false;
         }
 
-        if (file.size > MAX_ATTACHMENT_SIZE) {
-          const fileName = file.name || 'Unknown file';
-          setFileErrors((previous) => {
-            const next = new Map(previous);
-            next.set(fileName, 'File too large (max 10MB)');
-            return next;
-          });
-          return false;
-        }
-
         return true;
       } catch (error) {
         console.error('Error validating file:', error, file);
@@ -585,9 +569,14 @@ export function useChatComposerState({
     });
 
     if (validFiles.length > 0) {
+      setFileErrors((previous) => {
+        const next = new Map(previous);
+        validFiles.forEach((file) => next.delete(file.name));
+        return next;
+      });
       setAttachedFiles((previous) => [...previous, ...validFiles].slice(0, MAX_ATTACHMENT_COUNT));
     }
-  }, []);
+  }, [setAttachedFiles]);
 
   const handlePaste = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -615,9 +604,17 @@ export function useChatComposerState({
   );
 
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
-    maxSize: MAX_ATTACHMENT_SIZE,
     maxFiles: MAX_ATTACHMENT_COUNT,
     onDrop: handleAttachmentFiles,
+    onDropRejected: (rejected) => {
+      setFileErrors((previous) => {
+        const next = new Map(previous);
+        for (const { file } of rejected) {
+          next.set(file.name, `最多可同时添加 ${MAX_ATTACHMENT_COUNT} 个附件，请减少选择数量`);
+        }
+        return next;
+      });
+    },
     noClick: true,
     noKeyboard: true,
   });
@@ -627,7 +624,7 @@ export function useChatComposerState({
   // queued message keeps the provider settings it was composed under even if
   // it is later dispatched outside this composer (app-level auto-send).
   const buildSendOptions = useCallback((currentInput: string): QueuedSendOptions => {
-    const getToolsSettings = () => readUserPreference(
+    const getToolsSettings = () => provider === 'acp' ? { skipPermissions: false } : readUserPreference(
       PROVIDER_PERMISSION_PREFERENCE_KEYS[provider],
       {
         allowedTools: [],
@@ -666,8 +663,10 @@ export function useChatComposerState({
     async (
       event: FormEvent<HTMLFormElement> | MouseEvent | TouchEvent | KeyboardEvent<HTMLTextAreaElement>,
       queuedSubmission?: QueuedDraft,
+      directCardReply = false,
     ) => {
       event.preventDefault();
+      const submissionScope = draftScopeRef.current;
       const currentInput = queuedSubmission?.content ?? inputValueRef.current;
       const currentAttachments = queuedSubmission?.attachments ?? attachedFiles;
       const previouslyUploadedAttachments = queuedSubmission?.uploadedAttachments ?? [];
@@ -682,10 +681,23 @@ export function useChatComposerState({
         return;
       }
 
+      const draft = prepareChatDraft(currentInput, t('input.textAttachmentMessage'));
+      if (!draft || (draft.attachment && currentAttachments.length >= MAX_ATTACHMENT_COUNT)) {
+        addMessage({
+          type: 'error',
+          content: t(draft ? 'input.textAttachmentNeedsSlot' : 'input.textAttachmentTooLarge'),
+          timestamp: new Date(),
+        });
+        return;
+      }
+      const { message: messageContent, attachment: textAttachment } = draft;
+      const attachmentsToUpload = textAttachment ? [...currentAttachments, textAttachment] : currentAttachments;
+
       // A turn is already in flight: stash this message instead of sending it.
       // Upload attached files now so the queued record contains durable image
       // descriptors that can be sent even if another session is open later.
       if (isLoading) {
+        if (directCardReply) return false;
         // A run can restart in the tiny gap between scheduling and flushing a
         // queued submission. Put the same durable draft back without uploading
         // its files again.
@@ -695,24 +707,22 @@ export function useChatComposerState({
           return;
         }
 
-        const queuedOptions = buildSendOptions(currentInput);
+        const queuedOptions = { ...buildSendOptions(currentInput),
+          intelligentUi: shouldRequestVisualReply(messageContent), visualLocale };
         const queuedSessionKey = sessionKey;
         let uploadedAttachments: unknown[] = [];
         try {
-          uploadedAttachments = await uploadAttachmentFiles(currentAttachments);
+          uploadedAttachments = await uploadChatAttachments(attachmentsToUpload);
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Unknown error';
           console.error('Queued file upload failed:', error);
-          addMessage({
-            type: 'error',
-            content: `Failed to upload files: ${message}`,
-            timestamp: new Date(),
-          });
+          setFileErrors(new Map(attachmentsToUpload.map(file => [file.name, message])));
           return;
         }
 
         const durableDraft: QueuedDraft = {
-          content: currentInput,
+          content: messageContent,
+          originalDraft: textAttachment ? currentInput : undefined,
           attachments: currentAttachments,
           uploadedAttachments,
           options: queuedOptions,
@@ -722,6 +732,7 @@ export function useChatComposerState({
           // gap before React's persistence effect runs.
           writeQueuedMessage(queuedSessionKey, {
             content: durableDraft.content,
+            originalDraft: durableDraft.originalDraft,
             options: durableDraft.options,
             attachments: durableDraft.uploadedAttachments,
           });
@@ -746,7 +757,6 @@ export function useChatComposerState({
         setAttachedFiles([]);
         setFileErrors(new Map());
         resetCommandMenuState();
-        setIsTextareaExpanded(false);
         if (textareaRef.current) {
           textareaRef.current.style.height = 'auto';
         }
@@ -760,7 +770,8 @@ export function useChatComposerState({
       // Also accept exact "help" as a convenience alias for users who expect CLI-style help.
       const commandInput = currentInput.trimEnd();
       const isHelpAlias = commandInput.trim().toLowerCase() === 'help';
-      if (commandInput.startsWith('/') || isHelpAlias) {
+      const isIntelligentUiRequest = /^\s*\/ui\s+\S/.test(commandInput);
+      if ((commandInput.startsWith('/') && !isIntelligentUiRequest) || isHelpAlias) {
         const firstSpace = commandInput.indexOf(' ');
         const commandName = isHelpAlias
           ? '/help'
@@ -783,7 +794,6 @@ export function useChatComposerState({
           setAttachedFiles([]);
           setFileErrors(new Map());
           resetCommandMenuState();
-          setIsTextareaExpanded(false);
           if (textareaRef.current) {
             textareaRef.current.style.height = 'auto';
           }
@@ -791,20 +801,14 @@ export function useChatComposerState({
         }
       }
 
-      const messageContent = currentInput;
-
       let uploadedAttachments = previouslyUploadedAttachments;
-      if (uploadedAttachments.length === 0 && currentAttachments.length > 0) {
+      if (uploadedAttachments.length === 0 && attachmentsToUpload.length > 0) {
         try {
-          uploadedAttachments = await uploadAttachmentFiles(currentAttachments);
+          uploadedAttachments = await uploadChatAttachments(attachmentsToUpload);
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Unknown error';
           console.error('File upload failed:', error);
-          addMessage({
-            type: 'error',
-            content: `Failed to upload files: ${message}`,
-            timestamp: new Date(),
-          });
+          setFileErrors(new Map(attachmentsToUpload.map(file => [file.name, message])));
           return;
         }
       }
@@ -886,7 +890,7 @@ export function useChatComposerState({
       const attachmentRecords = uploadedAttachments as ChatAttachment[];
       const userMessage: ChatMessage = {
         type: 'user',
-        content: currentInput,
+        content: messageContent,
         images: attachmentRecords.filter(isImageAttachment),
         files: attachmentRecords.filter((attachment) => !isImageAttachment(attachment)),
         timestamp: new Date(),
@@ -922,6 +926,8 @@ export function useChatComposerState({
         options: {
           ...(queuedSubmission?.options ?? buildSendOptions(messageContent)),
           attachments: uploadedAttachments,
+          intelligentUi: shouldRequestVisualReply(messageContent),
+          visualLocale,
         },
       });
       setEditingAnchorId(null);
@@ -931,13 +937,18 @@ export function useChatComposerState({
       // navigated to. Queued drafts were recorded when they were queued; the
       // consecutive-duplicate check keeps this second call a no-op.
       recordSentMessage(currentInput, targetSessionId);
+      if (directCardReply) return true;
+      // The upload can finish after the user has edited or switched away.
+      setAttachedFiles((files) => files.filter((file) => !currentAttachments.includes(file)));
+      if (draftScopeRef.current !== submissionScope) {
+        if (submissionScope && readDraftText(submissionScope) === currentInput) writeDraftText(submissionScope, '');
+        return;
+      }
+      if (inputValueRef.current !== currentInput) return;
       setInput('');
       inputValueRef.current = '';
       resetCommandMenuState();
-      setAttachedFiles([]);
       setFileErrors(new Map());
-      setIsTextareaExpanded(false);
-
       if (textareaRef.current) {
         textareaRef.current.style.height = 'auto';
       }
@@ -967,6 +978,7 @@ export function useChatComposerState({
       setIsUserScrolledUp,
       slashCommands,
       t,
+      visualLocale,
     ],
   );
 
@@ -982,6 +994,17 @@ export function useChatComposerState({
       event: FormEvent<HTMLFormElement> | MouseEvent | TouchEvent | KeyboardEvent<HTMLTextAreaElement>,
       queuedSubmission?: QueuedDraft,
     ) => {
+      if (submitToTerminal) {
+        event.preventDefault();
+        if (onTerminalCommand?.(inputValueRef.current.trim())) {
+          inputValueRef.current = '';
+          setInput('');
+          resetCommandMenuState();
+          return;
+        }
+        await submitToTerminal(inputValueRef.current);
+        return;
+      }
       const scope = draftScopeRef.current ?? '';
       if (submittingScopesRef.current.has(scope)) {
         // Still cancel the event: an ignored form submit must not reload the page.
@@ -995,8 +1018,22 @@ export function useChatComposerState({
         submittingScopesRef.current.delete(scope);
       }
     },
-    [submitMessage],
+    [submitMessage, submitToTerminal, onTerminalCommand, resetCommandMenuState, setInput],
   );
+
+  const sendNativeDshReply = useCallback(async (response: string): Promise<boolean> => {
+    if (isLoading || editingAnchorId || !selectedSession?.id ||
+      !response.trim() || response.length > 4096) return false;
+    if (submitToTerminal) return (await submitToTerminal(response, true)) === true;
+    const scope = draftScopeRef.current ?? '';
+    if (submittingScopesRef.current.has(scope)) return false;
+    submittingScopesRef.current.add(scope);
+    try {
+      return (await submitMessage(createFakeSubmitEvent(), { content: response, attachments: [] }, true)) === true;
+    } finally {
+      submittingScopesRef.current.delete(scope);
+    }
+  }, [submitToTerminal, isLoading, editingAnchorId, selectedSession?.id, submitMessage]);
 
   useEffect(() => {
     handleSubmitRef.current = handleSubmit;
@@ -1005,7 +1042,7 @@ export function useChatComposerState({
   // The VPS dispatcher owns sending. While the card is visible, periodically
   // reconcile only its removal so the UI notices when the server claims it.
   useEffect(() => {
-    if (!sessionKey || !queuedDraft) {
+    if (submitToTerminal || !sessionKey || !queuedDraft) {
       return;
     }
     let cancelled = false;
@@ -1021,15 +1058,16 @@ export function useChatComposerState({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [queuedDraft, sessionKey]);
+  }, [queuedDraft, sessionKey, submitToTerminal]);
 
   const editQueuedDraft = useCallback(() => {
     if (!queuedDraft) {
       return;
     }
     setQueuedDraft(null);
-    setInput(queuedDraft.content);
-    inputValueRef.current = queuedDraft.content;
+    const editableContent = queuedDraft.originalDraft ?? queuedDraft.content;
+    setInput(editableContent);
+    inputValueRef.current = editableContent;
     setAttachedFiles(queuedDraft.attachments);
     textareaRef.current?.focus();
   }, [queuedDraft]);
@@ -1101,6 +1139,7 @@ export function useChatComposerState({
     ) {
       writeQueuedMessage(sessionKey, {
         content: queuedDraft.content,
+        originalDraft: queuedDraft.originalDraft,
         options: queuedDraft.options,
         attachments: queuedDraft.uploadedAttachments,
       });
@@ -1138,7 +1177,6 @@ export function useChatComposerState({
       return;
     }
     textareaRef.current.style.height = 'auto';
-    setIsTextareaExpanded(false);
   }, [input]);
 
   const handleInputChange = useCallback(
@@ -1152,7 +1190,6 @@ export function useChatComposerState({
 
       if (!newValue.trim()) {
         event.target.style.height = 'auto';
-        setIsTextareaExpanded(false);
         resetCommandMenuState();
         return;
       }
@@ -1164,7 +1201,7 @@ export function useChatComposerState({
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (handleCommandMenuKeyDown(event)) {
+      if ((!submitToTerminal || provider === 'codex') && handleCommandMenuKeyDown(event)) {
         return;
       }
 
@@ -1178,7 +1215,7 @@ export function useChatComposerState({
 
       if (event.key === 'Tab' && !showFileDropdown && !showCommandMenu) {
         event.preventDefault();
-        cyclePermissionMode();
+        if (!submitToTerminal) cyclePermissionMode();
         return;
       }
 
@@ -1207,6 +1244,8 @@ export function useChatComposerState({
       sendByCtrlEnter,
       showCommandMenu,
       showFileDropdown,
+      submitToTerminal,
+      provider,
     ],
   );
 
@@ -1235,7 +1274,6 @@ export function useChatComposerState({
       textareaRef.current.style.height = 'auto';
       textareaRef.current.focus();
     }
-    setIsTextareaExpanded(false);
   }, [resetCommandMenuState]);
 
   const handleAbortSession = useCallback(() => {
@@ -1296,15 +1334,6 @@ export function useChatComposerState({
     [sendMessage, setPendingPermissionRequests],
   );
 
-  const [isInputFocused, setIsInputFocused] = useState(false);
-
-  const handleInputFocusChange = useCallback(
-    (focused: boolean) => {
-      setIsInputFocused(focused);
-    },
-    [],
-  );
-
   /** Loads an already-sent message back into the composer to be replaced. */
   const beginEditMessage = useCallback((message: ChatMessage) => {
     if (!message.transcriptAnchorId) return;
@@ -1323,12 +1352,13 @@ export function useChatComposerState({
   return {
     input,
     setInput,
+    draftScope,
+    replaceDraftInScope,
     editingAnchorId,
     beginEditMessage,
     cancelEditMessage,
     textareaRef,
     inputHighlightRef,
-    isTextareaExpanded,
     slashCommandsCount,
     filteredCommands,
     frequentCommands,
@@ -1351,6 +1381,8 @@ export function useChatComposerState({
     isDragActive,
     openAttachmentPicker: open,
     handleSubmit,
+    sendNativeDshReply,
+    runReadOnlyChatCommand,
     queuedDraft,
     editQueuedDraft,
     deleteQueuedDraft,
@@ -1365,8 +1397,6 @@ export function useChatComposerState({
     handleAbortSession,
     handlePermissionDecision,
     handleGrantToolPermission,
-    handleInputFocusChange,
-    isInputFocused,
     commandModalPayload,
     closeCommandModal,
     showCostModal,

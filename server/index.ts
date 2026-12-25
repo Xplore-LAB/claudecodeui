@@ -9,7 +9,7 @@ import http from 'http';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 
-import { AppError, findApplicationRoot, getModuleDirectory, IS_PLATFORM, terminalTextStyles } from '@/shared/utils.js';
+import { AppError, findApplicationRoot, getModuleDirectory, getRemoteBrowserDirectory, IS_PLATFORM, terminalTextStyles } from '@/shared/utils.js';
 import {
     closeSessionsWatcher,
     initializeSessionsWatcher,
@@ -48,13 +48,18 @@ import {
     scheduledMessagesRoutes,
 } from './modules/scheduled-messages/index.js';
 import browserUseRoutes from './modules/browser-use/browser-use.routes.js';
+import { paperLibraryRoutes } from './modules/paper-library/index.js';
 import { assetsRoutes } from './modules/assets/index.js';
+import { wechatArticlesRoutes } from './modules/wechat-articles/index.js';
 import { fileTreeRoutes } from './modules/file-tree/index.js';
 import { worktreesRoutes } from './modules/worktrees/index.js';
 import browserUseMcpRoutes from './modules/browser-use/browser-use-mcp.routes.js';
 import { browserUseService } from './modules/browser-use/browser-use.service.js';
-import { initializeDatabase, sessionsDb } from './modules/database/index.js';
+import { appConfigDb, initializeDatabase, sessionsDb, userDb } from './modules/database/index.js';
 import { configureWebPush } from './modules/notifications/index.js';
+import { createLingerRoutes, createLingerWebGateway } from './modules/linger/index.js';
+import { installHostPanel } from './modules/host-panel/index.js';
+import { createRemoteBrowserGateway } from './modules/remote-browser/index.js';
 
 const __dirname = getModuleDirectory(import.meta.url);
 // The server source runs from /server, while the compiled output runs from /dist-server/server.
@@ -83,6 +88,23 @@ console.log('SERVER_PORT from env:', process.env.SERVER_PORT);
 
 const app = express();
 const server = http.createServer(app);
+const lingerSecret = process.env.JWT_SECRET || appConfigDb.getOrCreateJwtSecret();
+let lingerWeb: ReturnType<typeof createLingerWebGateway>;
+try {
+    lingerWeb = createLingerWebGateway(lingerSecret, process.env.CLOUDCLI_LINGER_ORIGIN);
+    if (lingerWeb) app.use(lingerWeb.mount, lingerWeb.router);
+} catch {
+    console.warn('Linger Web is unavailable: check the Linger origin and asset directory.');
+}
+const hostPanel = !IS_PLATFORM && process.env.CLOUDCLI_HOST_PANEL === '1'
+    ? installHostPanel(app, authenticateToken, () => userDb.getFirstUser()?.id) : undefined;
+const noVncDirectory = getRemoteBrowserDirectory();
+const remoteBrowser = noVncDirectory
+    ? createRemoteBrowserGateway(noVncDirectory, authenticateToken, user =>
+        Boolean(user && (user as { id?: number }).id === userDb.getFirstUser()?.id))
+    : undefined;
+if (remoteBrowser) app.use(remoteBrowser.mount, remoteBrowser.router);
+
 const queryClaude = providerRuntimeService.getRunner('claude');
 const queryCursor = providerRuntimeService.getRunner('cursor');
 const queryCodex = providerRuntimeService.getRunner('codex');
@@ -104,6 +126,8 @@ const agentRoutes = createAgentModule({
 chatRunRegistry.setRetentionGuard((sessionId) => providerRuntimeService.hasBackgroundWork(sessionId));
 
 createWebSocketServer(server, {
+    handleUpgrade: (request, socket, head) =>
+        hostPanel?.upgrade(request, socket, head) || remoteBrowser?.upgrade(request, socket, head) || lingerWeb?.upgrade(request, socket, head) || false,
     verifyClient: {
         isPlatform: IS_PLATFORM,
         authenticateWebSocket,
@@ -112,8 +136,11 @@ createWebSocketServer(server, {
         runtime: providerRuntimeService,
     },
     shell: {
-        resolveAppSessionId: (sessionId) => (sessionsDb.getSessionById(sessionId)
-            ?? sessionsDb.getSessionByProviderSessionId(sessionId))?.session_id ?? sessionId,
+        resolveAppSession: (sessionId) => {
+            const session = sessionsDb.getSessionById(sessionId) ?? sessionsDb.getSessionByProviderSessionId(sessionId);
+            return session && !session.isArchived
+                ? { sessionId: session.session_id, provider: session.provider, projectPath: session.project_path } : null;
+        },
         resolveProviderSessionId: (sessionId, provider) => {
             const dbSession = sessionsDb.getSessionById(sessionId);
             if (dbSession) {
@@ -164,6 +191,8 @@ app.use('/api/projects', authenticateToken, projectModuleRoutes);
 
 // Chat attachment upload/serving (global ~/.cloudcli/assets store, protected)
 app.use('/api/assets', authenticateToken, assetsRoutes);
+app.use('/api/paper-library', authenticateToken, paperLibraryRoutes);
+app.use('/api/wechat-articles', authenticateToken, wechatArticlesRoutes);
 
 // Git API Routes (protected)
 app.use('/api/git', authenticateToken, gitRoutes);
@@ -204,6 +233,14 @@ app.use('/api/scheduled-messages', authenticateToken, scheduledMessagesRoutes);
 app.use('/api/agent', agentRoutes);
 
 app.use('/api/voice', authenticateToken, voiceRoutes);
+
+try {
+    app.use('/api/linger', authenticateToken, createLingerRoutes(
+        lingerSecret, process.env.CLOUDCLI_LINGER_ORIGIN,
+    ));
+} catch {
+    console.warn('Linger integration is unavailable: check CLOUDCLI_LINGER_ORIGIN.');
+}
 
 // Serve public files (like api-docs.html)
 app.use(express.static(path.join(APP_ROOT, 'public')));

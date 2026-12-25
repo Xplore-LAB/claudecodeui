@@ -1,8 +1,9 @@
 import { memo, useCallback } from 'react';
 
-import { useProjectMainState } from '@/modules/project-workspace/context/ProjectsStateContext';
+import { useProjectCommandState, useProjectMainState } from '@/modules/project-workspace/context/ProjectsStateContext';
 import type { SessionEstablishedContext, SessionNavigationOptions,ProjectWorkspaceShellProps } from '@/shared/types';
 import WorkspaceMain from '@/modules/project-workspace/WorkspaceMain';
+import ProjectQuickSettingsRegion from '@/modules/project-workspace/ProjectQuickSettingsRegion';
 
 /** Rendered by ProjectWorkspaceShell to bind this module's project state to WorkspaceMain. */
 function ProjectMainRegion({
@@ -11,8 +12,11 @@ function ProjectMainRegion({
   sendMessage,
   navigate,
 }: ProjectWorkspaceShellProps) {
+  const { handleNewSession } = useProjectCommandState();
   const {
+    projects,
     selectedProject,
+    overviewProject,
     selectedSession,
     activeTab,
     setActiveTab,
@@ -23,6 +27,7 @@ function ProjectMainRegion({
     newSessionTrigger,
     registerOptimisticSession,
     handleProjectSelect,
+    handleSessionSelect,
     refreshProjectsSilently,
     renameSession,
   } = useProjectMainState();
@@ -51,13 +56,16 @@ function ProjectMainRegion({
 
   return (
     <WorkspaceMain
+      projects={projects}
       selectedProject={selectedProject}
+      overviewProject={overviewProject}
       selectedSession={selectedSession}
       activeTab={activeTab}
       setActiveTab={setActiveTab}
       ws={ws}
       sendMessage={sendMessage}
       isMobile={isMobile}
+      mobileHeaderAction={isMobile ? <ProjectQuickSettingsRegion isMobile /> : undefined}
       onMenuClick={handleOpenSidebar}
       isLoading={isLoadingProjects}
       onNavigateToSession={handleNavigateToSession}
@@ -66,8 +74,10 @@ function ProjectMainRegion({
       externalMessageUpdate={externalMessageUpdate}
       newSessionTrigger={newSessionTrigger}
       onProjectSelect={handleProjectSelect}
+      onWorkspaceSessionSelect={handleSessionSelect}
       onProjectsRefresh={handleProjectsRefresh}
       onRenameSession={renameSession}
+      onNewSession={handleNewSession}
     />
   );
 }

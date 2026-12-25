@@ -18,7 +18,7 @@ import type {
   WorkflowAgentProgress,
   WorkflowInfo,
 } from '@/shared/types.js';
-import { parseFilesInputTag } from '@/shared/image-attachments.js';
+import { parseFilesInputTag, parseImagesInputTag } from '@/shared/image-attachments.js';
 import { prepareTranscriptMessages, truncateNestedOutput } from '@/shared/message-unification.js';
 import {
   createNormalizedMessage,
@@ -1232,10 +1232,15 @@ export class ClaudeSessionsProvider implements IProviderSessions {
       return [];
     }
 
-    if (raw.type === 'content_block_delta' && raw.delta?.text) {
-      return [createNormalizedMessage({ kind: 'stream_delta', content: raw.delta.text, sessionId, provider: PROVIDER })];
+    // The SDK wraps live text events; child-agent fragments belong to their
+    // own tool timeline and must not enter the main assistant stream.
+    const partial = raw.type === 'stream_event' && !raw.parent_tool_use_id && !raw.parentToolUseId
+      ? readObjectRecord(raw.event)
+      : raw;
+    if (partial?.type === 'content_block_delta' && typeof partial.delta?.text === 'string') {
+      return [createNormalizedMessage({ kind: 'stream_delta', content: partial.delta.text, sessionId, provider: PROVIDER })];
     }
-    if (raw.type === 'content_block_stop') {
+    if (partial?.type === 'content_block_stop') {
       return [createNormalizedMessage({ kind: 'stream_end', sessionId, provider: PROVIDER })];
     }
 
@@ -1328,11 +1333,13 @@ export class ClaudeSessionsProvider implements IProviderSessions {
         // Image attachments sent through the SDK are persisted as base64
         // `image` blocks next to the prompt text. Collect them so the UI can
         // render them on the user bubble.
-        const imageAttachments: Array<{ data: string }> = [];
+        const imageAttachments: Array<{ data?: string; path?: string; name?: string }> = [];
         for (const part of raw.message.content) {
           if (part?.type === 'image' && part.source?.type === 'base64' && typeof part.source.data === 'string') {
             const mediaType = typeof part.source.media_type === 'string' ? part.source.media_type : 'image/png';
             imageAttachments.push({ data: `data:${mediaType};base64,${part.source.data}` });
+          } else if (part.type === 'text') {
+            imageAttachments.push(...parseImagesInputTag(part.text || '').attachments);
           }
         }
         let imagesAttached = false;
@@ -1361,9 +1368,9 @@ export class ClaudeSessionsProvider implements IProviderSessions {
             }));
           } else if (part.type === 'text') {
             const text = part.text || '';
-            const parsedFiles = parseFilesInputTag(text);
+            const parsedFiles = parseFilesInputTag(parseImagesInputTag(text).text);
             if (
-              (parsedFiles.text || parsedFiles.attachments.length > 0)
+              (parsedFiles.text || parsedFiles.attachments.length > 0 || (!imagesAttached && imageAttachments.length > 0))
               && !isInternalContent(parsedFiles.text)
             ) {
               messages.push(createNormalizedMessage({
@@ -1495,9 +1502,10 @@ export class ClaudeSessionsProvider implements IProviderSessions {
           return messages;
         }
 
-        const parsedFiles = parseFilesInputTag(text);
+        const parsedImages = parseImagesInputTag(text);
+        const parsedFiles = parseFilesInputTag(parsedImages.text);
         if (
-          (parsedFiles.text || parsedFiles.attachments.length > 0)
+          (parsedFiles.text || parsedFiles.attachments.length > 0 || parsedImages.attachments.length > 0)
           && !isInternalContent(parsedFiles.text)
         ) {
           messages.push(createNormalizedMessage({
@@ -1508,6 +1516,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
             kind: 'text',
             role: 'user',
             content: parsedFiles.text,
+            images: parsedImages.attachments.length > 0 ? parsedImages.attachments : undefined,
             files: parsedFiles.attachments.length > 0 ? parsedFiles.attachments : undefined,
           }));
         }

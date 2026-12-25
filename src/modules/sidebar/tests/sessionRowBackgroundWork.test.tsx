@@ -34,10 +34,10 @@ const PROJECT = { projectId: 'project-1', name: 'project-1', displayName: 'proje
 // Touched a minute ago, so the green "recently active" dot would apply.
 const SESSION = { id: 's1', summary: 'session one', lastActivity: '2026-08-21T09:59:00.000Z', __provider: 'claude' } as unknown as SessionWithProvider;
 
-const renderRow = (state: { isProcessing: boolean; hasBackgroundWork: boolean }) => render(
+const renderRow = (state: { isProcessing: boolean; hasBackgroundWork: boolean }, session = SESSION) => render(
   React.createElement(SidebarSessionItem, {
     project: PROJECT,
-    session: SESSION,
+    session,
     selectedSession: null,
     needsAttention: false,
     currentTime: NOW,
@@ -74,14 +74,25 @@ test('background work shows as the purple dot in place of the green one, with no
   assert.ok(dot.className.includes('bg-purple-500'));
   assert.ok(!dot.className.includes('bg-green-500'));
   assert.equal(dot.getAttribute('aria-label'), 'tooltips.backgroundWorkIndicator');
-  assert.equal(container.querySelectorAll('.animate-spin').length, 0);
+  assert.equal(container.querySelector('[aria-label="tooltips.processingSessionIndicator"]'), null);
   assert.equal(recordedOptionsProps.at(-1)?.isProcessing, false, 'the row is not locked the way a responding one is');
 });
 
 test('a response in flight still spins and shows no dot', () => {
   const { container } = renderRow({ isProcessing: true, hasBackgroundWork: false });
 
-  assert.equal(container.querySelector('[role="status"]'), null);
-  assert.equal(container.querySelectorAll('.animate-spin').length, 1);
+  assert.equal(container.querySelectorAll('[role="status"]').length, 1);
+  assert.ok(container.querySelector('[aria-label="tooltips.processingSessionIndicator"]'));
   assert.equal(recordedOptionsProps[0].isProcessing, true);
+});
+
+test('a local topic appears below the title without replacing it', () => {
+  const { getByText } = renderRow({ isProcessing: false, hasBackgroundWork: false }, {
+    ...SESSION, recentTopic: '排查安卓端切回前台白屏',
+  });
+
+  const title = getByText('session one');
+  const topic = getByText('排查安卓端切回前台白屏');
+  assert.equal(title.parentElement?.nextElementSibling, topic);
+  assert.equal(recordedOptionsProps.at(-1)?.sessionName, 'session one');
 });

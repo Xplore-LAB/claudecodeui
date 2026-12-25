@@ -403,7 +403,7 @@ const addProviderSessionIdMapping = (db: Database): void => {
   db.exec(`
     UPDATE sessions
     SET provider_session_id = session_id
-    WHERE provider_session_id IS NULL
+    WHERE provider_session_id IS NULL AND provider <> 'acp'
   `);
 };
 
@@ -530,9 +530,14 @@ export const runMigrations = (db: Database) => {
     rebuildSessionsTableWithProjectSchema(db);
     migrateLegacySessionNames(db);
     addProviderSessionIdMapping(db);
+    addColumnToTableIfNotExists(db, 'sessions', getTableInfo(db, 'sessions').map((column) => column.name), 'agent_id', 'TEXT');
     addSessionModelColumn(db);
     addSessionEffortColumn(db);
     addForkedFromSessionIdColumn(db);
+    const sessionColumns = getTableInfo(db, 'sessions').map((column) => column.name);
+    addColumnToTableIfNotExists(db, 'sessions', sessionColumns, 'title_origin', 'TEXT');
+    addColumnToTableIfNotExists(db, 'sessions', sessionColumns, 'recent_topic', 'TEXT');
+    addColumnToTableIfNotExists(db, 'sessions', sessionColumns, 'recent_topic_source', 'TEXT');
     ensureProjectsForSessionPaths(db);
     db.exec(SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL);
 

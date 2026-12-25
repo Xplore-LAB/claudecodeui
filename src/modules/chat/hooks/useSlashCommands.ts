@@ -7,15 +7,23 @@ import type { LLMProvider, Project, SlashCommand } from '@/shared/types';
 import { isSkillCommand } from '@/shared/utils';
 
 const COMMAND_QUERY_DEBOUNCE_MS = 150;
+const NATIVE_CODEX_COMMANDS: SlashCommand[] = [
+  { name: '/compact', type: 'native-codex' },
+  { name: '/status', type: 'native-codex' },
+  { name: '/model', type: 'native-codex' },
+  { name: '/fast', type: 'native-codex' },
+  { name: '/diff', type: 'native-codex' },
+];
 
 
 type UseSlashCommandsOptions = {
   selectedProject: Project | null;
   provider: LLMProvider;
+  useNativeCodexCommands?: boolean;
   input: string;
   setInput: Dispatch<SetStateAction<string>>;
   textareaRef: RefObject<HTMLTextAreaElement>;
-  onExecuteCommand: (command: SlashCommand, rawInput?: string) => void | Promise<void>;
+  onExecuteCommand: (command: SlashCommand, rawInput?: string) => void | Promise<unknown>;
 };
 
 const getCommandHistoryKey = (projectName: string) => `command_history_${projectName}`;
@@ -78,6 +86,7 @@ const filterSlashCommands = (
 export function useSlashCommands({
   selectedProject,
   provider,
+  useNativeCodexCommands = false,
   input,
   setInput,
   textareaRef,
@@ -114,13 +123,14 @@ export function useSlashCommands({
       return [];
     }
 
+    if (useNativeCodexCommands) return NATIVE_CODEX_COMMANDS;
     const parsedHistory = readCommandHistory(selectedProject.projectId);
     return [...projectCommands].sort((commandA, commandB) => {
       const commandAUsage = parsedHistory[commandA.name] || 0;
       const commandBUsage = parsedHistory[commandB.name] || 0;
       return commandBUsage - commandAUsage;
     });
-  }, [projectCommands, selectedProject]);
+  }, [projectCommands, selectedProject, useNativeCodexCommands]);
 
   useEffect(() => {
     if (!showCommandMenu) {
@@ -211,7 +221,7 @@ export function useSlashCommands({
 
   const selectCommandFromKeyboard = useCallback(
     (command: SlashCommand) => {
-      if (isSkillCommand(command)) {
+      if (command.type === 'native-codex' || isSkillCommand(command)) {
         insertCommandIntoInput(command);
         return;
       }
@@ -233,7 +243,7 @@ export function useSlashCommands({
       }
 
       trackCommandUsage(command);
-      if (isSkillCommand(command)) {
+      if (command.type === 'native-codex' || isSkillCommand(command)) {
         insertCommandIntoInput(command);
         return;
       }
@@ -273,7 +283,7 @@ export function useSlashCommands({
       }
 
       // Match / at start of input OR after whitespace, capturing the /word up to cursor.
-      const slashPattern = /(?:^|\s)(\/\S*)$/;
+      const slashPattern = useNativeCodexCommands ? /^(\/[\w-]*)$/ : /(?:^|\s)(\/\S*)$/;
       const match = textBeforeCursor.match(slashPattern);
 
       if (!match) {
@@ -290,16 +300,21 @@ export function useSlashCommands({
       setSelectedCommandIndex(-1);
 
       clearCommandQueryTimer();
+      if (useNativeCodexCommands) {
+        setCommandQuery(query);
+        setFilteredCommands(filterSlashCommands(NATIVE_CODEX_COMMANDS, query));
+        return;
+      }
       commandQueryTimerRef.current = window.setTimeout(() => {
         setCommandQuery(query);
       }, COMMAND_QUERY_DEBOUNCE_MS);
     },
-    [resetCommandMenuState, clearCommandQueryTimer],
+    [resetCommandMenuState, clearCommandQueryTimer, useNativeCodexCommands],
   );
 
   const handleCommandMenuKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
-      if (!showCommandMenu) {
+      if (!showCommandMenu || (useNativeCodexCommands && (event.nativeEvent.isComposing || event.shiftKey || event.ctrlKey || event.metaKey))) {
         return false;
       }
 
@@ -326,6 +341,12 @@ export function useSlashCommands({
           previousIndex > 0 ? previousIndex - 1 : filteredCommands.length - 1,
         );
         return true;
+      }
+
+      if (useNativeCodexCommands && event.key === 'Enter' && selectedCommandIndex < 0
+        && NATIVE_CODEX_COMMANDS.some(({ name }) => name === event.currentTarget.value.trim())) {
+        resetCommandMenuState();
+        return false;
       }
 
       if (event.key === 'Tab' || event.key === 'Enter') {
@@ -358,6 +379,7 @@ export function useSlashCommands({
     },
     [
       showCommandMenu,
+      useNativeCodexCommands,
       filteredCommands,
       insertCommandIntoInput,
       resetCommandMenuState,

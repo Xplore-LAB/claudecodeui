@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { act, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import '@/modules/i18n';
@@ -26,6 +27,8 @@ vi.mock('@/modules/plugins', () => ({
   usePlugins: () => ({ plugins: [] }),
   PluginIcon: () => null,
 }));
+
+vi.mock('@/modules/project-workspace/PinnedReferencesMenu', () => ({ default: () => null }));
 
 class FakeWebSocket {
   static readonly CONNECTING = 0;
@@ -75,19 +78,21 @@ const PROJECT: Project = {
 };
 
 const header = (activeTab: AppTab) => (
-  <WebSocketProvider>
+  <MemoryRouter>
+    <WebSocketProvider>
     <WorkspaceHeader
       activeTab={activeTab}
       setActiveTab={() => undefined}
       selectedProject={PROJECT}
       selectedSession={null}
       shouldShowTasksTab={false}
-      shouldShowBrowserTab={false}
       isMobile={false}
       onMenuClick={() => undefined}
       onRenameSession={async () => true}
+      onOpenFile={() => undefined}
     />
-  </WebSocketProvider>
+    </WebSocketProvider>
+  </MemoryRouter>
 );
 
 const latestSocket = () => FakeWebSocket.instances[FakeWebSocket.instances.length - 1] as FakeWebSocket;

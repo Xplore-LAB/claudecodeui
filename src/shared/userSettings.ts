@@ -196,6 +196,15 @@ export function subscribeToUserPreferences(listener: () => void): () => void {
   };
 }
 
+/** Applies a preference already saved by another tab without disturbing other pending edits. */
+export function syncSavedUserPreference(key: UserPreferenceKey): void {
+  const value = readMirror()[key];
+  if (value === undefined || JSON.stringify(preferences[key]) === JSON.stringify(value)) return;
+  delete pendingServerWrites[key];
+  preferences = { ...preferences, [key]: value };
+  notifyListeners();
+}
+
 /**
  * Reads what a preference was stored under before this module existed.
  *

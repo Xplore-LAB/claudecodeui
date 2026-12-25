@@ -12,7 +12,8 @@ export type PaletteOps = {
   refreshProjects: () => Promise<void> | void;
   // Appends text to the chat composer and focuses it (used by the quick
   // settings Commands tab to hand a picked slash command to the composer).
-  insertComposerText: (text: string) => void;
+  insertComposerText: (text: string, separator?: string) => boolean;
+  runReadOnlyChatCommand: (name: string) => Promise<boolean>;
 };
 
 type Registry = MutableRefObject<Partial<PaletteOps>>;
@@ -25,7 +26,8 @@ const defaultOps: PaletteOps = {
   openDirectory: () => undefined,
   openSettings: () => undefined,
   refreshProjects: () => undefined,
-  insertComposerText: () => undefined,
+  insertComposerText: () => false,
+  runReadOnlyChatCommand: async () => false,
 };
 
 /** Mounted by the project-workspace module so CommandPalette and the chat, code-editor and sidebar modules share one set of palette operations. */
@@ -44,8 +46,10 @@ export function usePaletteOps(): PaletteOps {
       openDirectory: (path) => (ref?.current.openDirectory ?? defaultOps.openDirectory)(path),
       openSettings: (tab) => (ref?.current.openSettings ?? defaultOps.openSettings)(tab),
       refreshProjects: () => (ref?.current.refreshProjects ?? defaultOps.refreshProjects)(),
-      insertComposerText: (text) =>
-        (ref?.current.insertComposerText ?? defaultOps.insertComposerText)(text),
+      runReadOnlyChatCommand: (name) =>
+        (ref?.current.runReadOnlyChatCommand ?? defaultOps.runReadOnlyChatCommand)(name),
+      insertComposerText: (text, separator) =>
+        (ref?.current.insertComposerText ?? defaultOps.insertComposerText)(text, separator),
     }),
     [ref],
   );
@@ -60,6 +64,7 @@ export function usePaletteOpsRegister(partial: Partial<PaletteOps>) {
     openSettings,
     refreshProjects,
     insertComposerText,
+    runReadOnlyChatCommand,
   } = partial;
 
   useEffect(() => {
@@ -75,6 +80,7 @@ export function usePaletteOpsRegister(partial: Partial<PaletteOps>) {
     if (openSettings) registry.openSettings = openSettings;
     if (refreshProjects) registry.refreshProjects = refreshProjects;
     if (insertComposerText) registry.insertComposerText = insertComposerText;
+    if (runReadOnlyChatCommand) registry.runReadOnlyChatCommand = runReadOnlyChatCommand;
     return () => {
       if (openFile && registry.openFile === openFile) registry.openFile = prev.openFile;
       if (openFileInEditor && registry.openFileInEditor === openFileInEditor) registry.openFileInEditor = prev.openFileInEditor;
@@ -82,6 +88,7 @@ export function usePaletteOpsRegister(partial: Partial<PaletteOps>) {
       if (openSettings && registry.openSettings === openSettings) registry.openSettings = prev.openSettings;
       if (refreshProjects && registry.refreshProjects === refreshProjects) registry.refreshProjects = prev.refreshProjects;
       if (insertComposerText && registry.insertComposerText === insertComposerText) registry.insertComposerText = prev.insertComposerText;
+      if (runReadOnlyChatCommand && registry.runReadOnlyChatCommand === runReadOnlyChatCommand) registry.runReadOnlyChatCommand = prev.runReadOnlyChatCommand;
     };
-  }, [ref, openFile, openFileInEditor, openDirectory, openSettings, refreshProjects, insertComposerText]);
+  }, [ref, openFile, openFileInEditor, openDirectory, openSettings, refreshProjects, insertComposerText, runReadOnlyChatCommand]);
 }

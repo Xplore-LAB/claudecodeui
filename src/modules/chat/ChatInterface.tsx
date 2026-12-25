@@ -2,19 +2,27 @@ import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownIcon } from 'lucide-react';
 
+import { DshGoComposerActions, DshGoComposerStrip, DshGoPlacementActions } from '@/modules/plugins';
 import { useTasksSettings } from '@/modules/task-master';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
+import { WorkspacePdfPreviewProvider } from '@/modules/paper-library';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import PermissionContext from '@/modules/chat/context/PermissionContext';
+import CodexAccountSwitch from '@/modules/chat/composer/CodexAccountSwitch';
+import AcpReplyStatus from '@/modules/chat/composer/AcpReplyStatus';
 import { MarkdownWorkspaceContext } from '@/modules/chat/context/MarkdownWorkspaceContext';
 import { TranscriptSessionContext } from '@/modules/chat/context/TranscriptSessionContext';
-import { api } from '@/shared/api';
+import { api, uploadChatAttachments } from '@/shared/api';
+import { prepareChatDraft } from '@/shared/utils';
+import { shouldRequestVisualReply } from '@/shared/uiPreferences';
 import type {
   ChatMessage,
+  PaperEvidence,
   Project,
   ProjectSession,
   SessionEstablishedContext,
   SessionNavigationOptions,
+  TerminalMessageUpdate,
 } from '@/shared/types';
 import { useChatProviderState } from '@/modules/chat/hooks/useChatProviderState';
 import { useScheduledMessages } from '@/modules/chat/composer/useScheduledMessages';
@@ -27,7 +35,11 @@ import {
   useSessionProtectionActions,
 } from '@/shared/context/SessionProtectionContext';
 import ChatMessagesPane from '@/modules/chat/transcript/ChatMessagesPane';
+import { IntelligentReplyDraftContext, NativeDshSendContext } from '@/modules/chat/context/IntelligentReplyDraftContext';
+import TranscriptQuoteButton from '@/modules/chat/transcript/TranscriptQuoteButton';
 import ChatComposer from '@/modules/chat/composer/ChatComposer';
+import ComposerModelMenu from '@/modules/chat/composer/ComposerModelMenu';
+import { useTerminalChatComposer } from '@/modules/chat/hooks/useTerminalChatComposer';
 import CommandResultModal from '@/modules/chat/modals/CommandResultModal';
 
 type ChatInterfaceProps = {
@@ -37,15 +49,23 @@ type ChatInterfaceProps = {
   ws: WebSocket | null;
   sendMessage: (message: unknown) => void;
   onFileOpen?: (filePath: string, diffInfo?: any) => void;
+  onOpenPaperLibrary?: (id: string, anchor: PaperEvidence) => void;
   onNavigateToSession?: (targetSessionId: string, options?: SessionNavigationOptions) => void;
   onSessionEstablished?: (sessionId: string, context: SessionEstablishedContext) => void;
   onShowSettings?: () => void;
   /** Opens the shared agent terminal from the workspace chat view. */
   onOpenTerminal?: () => void;
-  /** The shared terminal owns this conversation; the SDK composer must not start another process. */
+  agentLabel?: string;
+  /** Route the composer to the shared terminal, including existing Codex threads that resume on send. */
   terminalOwned?: boolean;
+  onTerminalReconnect?: () => void;
+  /** Keep the editor visible while its native process starts, with sends disabled until ownership is confirmed. */
+  terminalStarting?: boolean;
+  researchDraft?: string;
+  onResearchDraftInserted?: () => void;
   showRawParameters?: boolean;
   showThinking?: boolean;
+  showToolActivity?: boolean;
   sendByCtrlEnter?: boolean;
   externalMessageUpdate?: number;
   newSessionTrigger?: number;
@@ -65,13 +85,20 @@ function ChatInterface({
   ws,
   sendMessage,
   onFileOpen,
+  onOpenPaperLibrary,
   onNavigateToSession,
   onSessionEstablished,
   onShowSettings,
   onOpenTerminal,
+  agentLabel,
   terminalOwned = false,
+  onTerminalReconnect,
+  terminalStarting = false,
+  researchDraft,
+  onResearchDraftInserted,
   showRawParameters,
   showThinking,
+  showToolActivity = true,
   sendByCtrlEnter,
   externalMessageUpdate,
   newSessionTrigger,
@@ -79,7 +106,8 @@ function ChatInterface({
 }: ChatInterfaceProps) {
   const { tasksEnabled, isTaskMasterInstalled } = useTasksSettings();
   const { subscribe } = useWebSocket();
-  const { t } = useTranslation('chat');
+  const { t, i18n } = useTranslation('chat');
+  const visualLocale = i18n?.resolvedLanguage ?? i18n?.language;
   const processingSessions = useProcessingSessions();
   const {
     markSessionProcessing: onSessionProcessing,
@@ -89,8 +117,6 @@ function ChatInterface({
   } = useSessionProtectionActions();
 
   const sessionStore = useSessionStore();
-  const streamTimerRef = useRef<number | null>(null);
-  const accumulatedStreamRef = useRef('');
   // When each session's `chat.subscribe` was last sent; idle acks older than
   // a later local request are discarded as stale.
   const statusCheckSentAtRef = useRef(new Map<string, number>());
@@ -98,14 +124,6 @@ function ChatInterface({
   // on every sequenced frame, read whenever a `chat.subscribe` is sent so the
   // server replays only the events this client actually missed.
   const lastSeqRef = useRef(new Map<string, number>());
-
-  const resetStreamingState = useCallback(() => {
-    if (streamTimerRef.current) {
-      clearTimeout(streamTimerRef.current);
-      streamTimerRef.current = null;
-    }
-    accumulatedStreamRef.current = '';
-  }, []);
 
   const {
     provider,
@@ -155,6 +173,11 @@ function ChatInterface({
     visibleMessages,
     loadEarlierMessages,
     revealMessage,
+    revealQuestion,
+    showingQuestionContext,
+    questionIndex,
+    loadQuestionIndex,
+    questionJumpStatus,
     loadAllMessages,
     loadFullTranscript,
     allMessagesLoaded,
@@ -177,7 +200,6 @@ function ChatInterface({
     newSessionTrigger,
     processingSessions,
     onSessionIdle,
-    resetStreamingState,
     statusCheckSentAtRef,
     lastSeqRef,
     sessionStore,
@@ -192,12 +214,40 @@ function ChatInterface({
     onNavigateToSession?.(sessionId);
   }, [setCurrentSessionId, onSessionEstablished, onNavigateToSession]);
 
+  const handleTerminalMessageState = useCallback((update: TerminalMessageUpdate) => {
+    const id = `local_terminal_${update.requestId}`;
+    if (update.state === 'failed') {
+      sessionStore.updateLocalMessage(update.sessionId, id, null);
+      return;
+    }
+    const row = {
+      id, sessionId: update.sessionId, provider,
+      kind: 'text' as const, role: 'user' as const, content: update.content,
+      images: update.images, files: update.files,
+      timestamp: new Date(update.timestamp).toISOString(), deliveryState: update.state,
+      ...(update.state === 'delivered' ? { terminalSubmittedAt: update.timestamp } : {}),
+    };
+    if (update.state === 'sending') {
+      if (sessionStore.getSessionSlot(update.sessionId)?.realtimeMessages.some((message) => message.id === id)) {
+        sessionStore.updateLocalMessage(update.sessionId, id, row);
+      } else sessionStore.appendRealtime(update.sessionId, row);
+      scrollToBottomAndReset();
+    } else sessionStore.updateLocalMessage(update.sessionId, id, row);
+  }, [provider, scrollToBottomAndReset, sessionStore]);
+  const terminalComposer = useTerminalChatComposer({
+    sessionId: selectedSession?.id ?? null, enabled: terminalOwned && Boolean(selectedSession) && !terminalStarting,
+    isActive, provider, tokenBudget, workspaceLabel: selectedProject?.displayName,
+    onMessageState: handleTerminalMessageState, onOpenTerminal,
+    onSent: () => { if (selectedSession) void requestLatestMessages(selectedSession.id); },
+  });
+
   const {
     input,
     setInput,
+    draftScope,
+    replaceDraftInScope,
     textareaRef,
     inputHighlightRef,
-    isTextareaExpanded,
     slashCommandsCount,
     filteredCommands,
     frequentCommands,
@@ -220,6 +270,8 @@ function ChatInterface({
     isDragActive,
     openAttachmentPicker,
     handleSubmit,
+    sendNativeDshReply,
+    runReadOnlyChatCommand,
     queuedDraft,
     editQueuedDraft,
     deleteQueuedDraft,
@@ -234,8 +286,6 @@ function ChatInterface({
     handleAbortSession,
     handlePermissionDecision,
     handleGrantToolPermission,
-    handleInputFocusChange,
-    isInputFocused,
     commandModalPayload,
     closeCommandModal,
     showCostModal,
@@ -243,6 +293,8 @@ function ChatInterface({
     beginEditMessage,
     cancelEditMessage,
   } = useChatComposerState({
+    submitToTerminal: terminalOwned ? terminalComposer.submit : undefined,
+    onTerminalCommand: terminalOwned ? terminalComposer.handleCommand : undefined,
     selectedProject,
     selectedSession,
     currentSessionId,
@@ -294,8 +346,6 @@ function ChatInterface({
     setTokenBudget,
     pendingPermissionRequests,
     setPendingPermissionRequests,
-    streamTimerRef,
-    accumulatedStreamRef,
     lastSeqRef,
     statusCheckSentAtRef,
     onSessionProcessing,
@@ -308,12 +358,13 @@ function ChatInterface({
   });
 
   // Lets other modules (the quick settings Commands tab) hand text to the
-  // composer: append it after a separating space, then focus the textarea with
+  // composer: append it after a separator, then focus the textarea with
   // the caret at the end once React has rendered the new value.
-  const insertComposerText = useCallback((text: string) => {
+  const insertComposerText = useCallback((text: string, separator = ' ') => {
+    if (!textareaRef.current) return false;
     setInput((previous) => {
-      const separator = previous && !/\s$/.test(previous) ? ' ' : '';
-      return `${previous}${separator}${text}`;
+      const gap = previous && (separator !== ' ' || !/\s$/.test(previous)) ? separator : '';
+      return `${previous}${gap}${text}`;
     });
     window.requestAnimationFrame(() => {
       const textarea = textareaRef.current;
@@ -324,9 +375,22 @@ function ChatInterface({
       const caretPosition = textarea.value.length;
       textarea.setSelectionRange(caretPosition, caretPosition);
     });
+    return true;
   }, [setInput, textareaRef]);
 
-  usePaletteOpsRegister({ insertComposerText });
+  const appendFormDraft = useCallback((response: string) => insertComposerText(response, '\n\n'), [insertComposerText]);
+
+  const insertedResearchDraft = useRef<string | undefined>(undefined);
+  usePaletteOpsRegister({ insertComposerText, runReadOnlyChatCommand });
+
+  useEffect(() => {
+    if (isActive && !currentSessionId && researchDraft && insertedResearchDraft.current !== researchDraft
+      && insertComposerText(researchDraft, '\n\n')) {
+      insertedResearchDraft.current = researchDraft;
+      onResearchDraftInserted?.();
+    }
+    if (!researchDraft) insertedResearchDraft.current = undefined;
+  }, [isActive, currentSessionId, researchDraft, insertComposerText, onResearchDraftInserted]);
 
   useEffect(() => {
     if (!canAbortSession) {
@@ -347,12 +411,6 @@ function ChatInterface({
       document.removeEventListener('keydown', handleGlobalEscape, { capture: true });
     };
   }, [canAbortSession, handleAbortSession]);
-
-  useEffect(() => {
-    return () => {
-      resetStreamingState();
-    };
-  }, [resetStreamingState]);
 
   /**
    * Branches the conversation into a new session that ends at this message,
@@ -384,18 +442,30 @@ function ChatInterface({
    * the box as a send would — the message has left the composer either way.
    */
   const handleScheduleMessage = useCallback(async (scheduledFor: Date) => {
-    const content = input.trim();
-    if (!content) return;
+    if (!input.trim()) return;
+    const draft = prepareChatDraft(input, t('input.textAttachmentMessage'));
+    if (!draft) {
+      addMessage({ type: 'error', content: t('input.textAttachmentTooLarge'), timestamp: new Date() });
+      return;
+    }
+    let attachments;
+    if (draft.attachment) {
+      try {
+        attachments = await uploadChatAttachments([draft.attachment]);
+      } catch {
+        addMessage({ type: 'error', content: t('input.textAttachmentUploadFailed'), timestamp: new Date() });
+        return;
+      }
+    }
 
     const scheduled = await scheduleMessage({
-      content,
+      content: draft.message.trim(),
       scheduledFor,
-      options: { model: currentProviderModel, effort: currentProviderEffort, permissionMode },
+      options: { model: currentProviderModel, effort: currentProviderEffort, permissionMode,
+        intelligentUi: shouldRequestVisualReply(draft.message), visualLocale, ...(attachments ? { attachments } : {}) },
     });
-    if (scheduled) {
-      setInput('');
-    }
-  }, [currentProviderEffort, currentProviderModel, input, permissionMode, scheduleMessage, setInput]);
+    if (scheduled && draftScope) replaceDraftInScope(draftScope, input, '');
+  }, [addMessage, currentProviderEffort, currentProviderModel, draftScope, input, permissionMode, replaceDraftInScope, scheduleMessage, t, visualLocale]);
 
   const permissionContextValue = useMemo(() => ({
     pendingPermissionRequests,
@@ -428,13 +498,8 @@ function ChatInterface({
     }
   }, [currentSessionId, provider, selectProviderEffort, selectedSession?.id]);
 
-  // Mirrors ChatComposer's own visibility check so the message pane can
-  // reserve enough bottom space to keep the floating status tab from
-  // overlapping the last message.
-  const hasActivityIndicator = Boolean(sessionActivity && pendingPermissionRequests.length === 0);
-
   const selectedProviderLabel =
-    provider === 'cursor'
+    provider === 'acp' ? agentLabel ?? 'Agent' : provider === 'cursor'
       ? t('messageTypes.cursor')
       : provider === 'codex'
         ? t('messageTypes.codex')
@@ -458,80 +523,107 @@ function ChatInterface({
   }
 
 
+  function replaceComposerDraft(expected: string, text: string): boolean {
+    const textarea = textareaRef.current;
+    if (!draftScope || !textarea || textarea.value !== expected
+      || !replaceDraftInScope(draftScope, expected, text)) return false;
+    textarea.focus({ preventScroll: true });
+    return true;
+  }
+
+  const appendTranscriptDraft = isActive && !editingAnchorId && !terminalComposer.composerProps.submissionPending
+    ? appendFormDraft : null;
+
   return (
     <PermissionContext.Provider value={permissionContextValue}>
       <div className="flex h-full min-h-0 flex-col">
-        {onOpenTerminal && (
-          <div className="flex shrink-0 justify-end border-b border-border/40 px-3 py-1.5">
-            <button type="button" onClick={onOpenTerminal}
-              className="rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground">
-              {t('openSharedTerminal', { defaultValue: '打开实时终端' })}
-            </button>
-          </div>
-        )}
         <MarkdownWorkspaceContext.Provider value={markdownWorkspaceValue}>
           <TranscriptSessionContext.Provider value={transcriptSessionValue}>
-            <ChatMessagesPane
-              scrollContainerRef={scrollContainerRef}
-              // Not redundant with the `scroll` listener. A first page is 20 rows,
-              // tool results fold into their calls, and the "load earlier" link is
-              // hidden while more pages exist — so a short transcript is often not
-              // scrollable at all and never emits `scroll`. Wheel and touch are
-              // then the only way to reach the top pager or the "load all" overlay.
-              onWheel={handleScroll}
-              onTouchMove={handleScroll}
-              isLoadingSessionMessages={isLoadingSessionMessages}
-              isProcessing={isProcessing}
-              hasActivityIndicator={hasActivityIndicator}
-              chatMessages={chatMessages}
-              selectedSession={selectedSession}
-              currentSessionId={currentSessionId}
-              provider={provider}
-              setProvider={setProvider}
-              textareaRef={textareaRef}
-              providerModels={providerModels}
-              setProviderModel={setStoredProviderModel}
-              providerModelCatalog={providerModelCatalog}
-              providerModelActions={providerModelActions}
-              providerModelsLoading={providerModelsLoading}
-              tasksEnabled={tasksEnabled}
-              isTaskMasterInstalled={isTaskMasterInstalled}
-              onShowAllTasks={onShowAllTasks}
-              setInput={setInput}
-              isLoadingMoreMessages={isLoadingMoreMessages}
-              hasMoreMessages={hasMoreMessages}
-              totalMessages={totalMessages}
-              sessionMessagesCount={chatMessages.length}
-              visibleMessageCount={visibleMessageCount}
-              visibleMessages={visibleMessages}
-              loadEarlierMessages={loadEarlierMessages}
-              revealMessage={revealMessage}
-              backgroundTasks={sessionActivity?.tasks}
-              sendMessage={sendMessage}
-              loadAllMessages={loadAllMessages}
-              allMessagesLoaded={allMessagesLoaded}
-              isLoadingAllMessages={isLoadingAllMessages}
-              loadAllJustFinished={loadAllJustFinished}
-              showLoadAllOverlay={showLoadAllOverlay}
-              createDiff={createDiff}
-              onFileOpen={onFileOpen}
-              onShowSettings={onShowSettings}
-              onGrantToolPermission={handleGrantToolPermission}
-              showRawParameters={showRawParameters}
-              showThinking={showThinking}
-              selectedProject={selectedProject}
-              // Editing replaces the turn and everything after it, so it is only
-              // offered when the session is idle — a half-truncated transcript with
-              // a live stream writing into it is not recoverable.
-              onEditMessage={supportsMessageEditing && !isProcessing && !terminalOwned ? beginEditMessage : undefined}
-              onForkFromMessage={supportsSessionForking ? handleForkFromMessage : undefined}
-              onLoadFullTranscript={loadFullTranscript}
-            />
+            <IntelligentReplyDraftContext.Provider value={appendTranscriptDraft}>
+              <NativeDshSendContext.Provider value={
+                isActive && !editingAnchorId && (terminalOwned
+                  ? !terminalStarting && !terminalComposer.composerProps.submissionPending
+                  : ws?.readyState === WebSocket.OPEN) ? sendNativeDshReply : null
+              }>
+              <WorkspacePdfPreviewProvider
+                scopeKey={JSON.stringify([selectedProject.projectId, selectedSession?.id ?? currentSessionId, isActive])}
+                appendDraft={appendTranscriptDraft ?? undefined}
+                onOpenLibrary={onOpenPaperLibrary}
+              >
+              <ChatMessagesPane
+                scrollContainerRef={scrollContainerRef}
+                // Not redundant with the `scroll` listener. A first page is 20 rows,
+                // tool results fold into their calls, and the "load earlier" link is
+                // hidden while more pages exist — so a short transcript is often not
+                // scrollable at all and never emits `scroll`. Wheel and touch are
+                // then the only way to reach the top pager or the "load all" overlay.
+                onWheel={handleScroll}
+                onTouchMove={handleScroll}
+                isLoadingSessionMessages={isLoadingSessionMessages}
+                isProcessing={isProcessing}
+                onOpenTerminal={terminalOwned ? undefined : onOpenTerminal}
+                nativePanelEntry={undefined}
+                chatMessages={chatMessages}
+                selectedSession={selectedSession}
+                currentSessionId={currentSessionId}
+                provider={provider}
+                agentLabel={agentLabel}
+                setProvider={setProvider}
+                textareaRef={textareaRef}
+                providerModels={providerModels}
+                setProviderModel={setStoredProviderModel}
+                providerModelCatalog={providerModelCatalog}
+                providerModelActions={providerModelActions}
+                providerModelsLoading={providerModelsLoading}
+                tasksEnabled={tasksEnabled}
+                isTaskMasterInstalled={isTaskMasterInstalled}
+                onShowAllTasks={onShowAllTasks}
+                setInput={setInput}
+                isLoadingMoreMessages={isLoadingMoreMessages}
+                hasMoreMessages={hasMoreMessages}
+                totalMessages={totalMessages}
+                sessionMessagesCount={chatMessages.length}
+                visibleMessageCount={visibleMessageCount}
+                visibleMessages={visibleMessages}
+                loadEarlierMessages={loadEarlierMessages}
+                revealMessage={revealMessage}
+                onRevealQuestion={revealQuestion}
+                showingQuestionContext={showingQuestionContext}
+                indexedQuestions={questionIndex?.items}
+                questionIndexStatus={questionIndex?.status}
+                questionJumpStatus={questionJumpStatus}
+                onReloadQuestionIndex={loadQuestionIndex}
+                onReturnToLatest={scrollToBottomAndReset}
+                backgroundTasks={sessionActivity?.tasks}
+                sendMessage={sendMessage}
+                loadAllMessages={loadAllMessages}
+                allMessagesLoaded={allMessagesLoaded}
+                isLoadingAllMessages={isLoadingAllMessages}
+                loadAllJustFinished={loadAllJustFinished}
+                showLoadAllOverlay={showLoadAllOverlay}
+                createDiff={createDiff}
+                onFileOpen={onFileOpen}
+                onShowSettings={onShowSettings}
+                onGrantToolPermission={handleGrantToolPermission}
+                showRawParameters={showRawParameters}
+                showThinking={showThinking}
+                showToolActivity={showToolActivity}
+                selectedProject={selectedProject}
+                // Editing replaces the turn and everything after it, so it is only
+                // offered when the session is idle — a half-truncated transcript with
+                // a live stream writing into it is not recoverable.
+                onEditMessage={supportsMessageEditing && !isProcessing && !terminalOwned ? beginEditMessage : undefined}
+                onForkFromMessage={supportsSessionForking && !terminalOwned ? handleForkFromMessage : undefined}
+                onLoadFullTranscript={loadFullTranscript}
+              />
+              </WorkspacePdfPreviewProvider>
+              </NativeDshSendContext.Provider>
+            </IntelligentReplyDraftContext.Provider>
           </TranscriptSessionContext.Provider>
         </MarkdownWorkspaceContext.Provider>
 
         <div className="relative flex-shrink-0">
-          {isUserScrolledUp && chatMessages.length > 0 && (
+          {isUserScrolledUp && chatMessages.length > 0 && !showingQuestionContext && (
             <div className="pointer-events-none absolute -top-11 left-0 right-0 z-20 flex justify-center">
               <button
                 type="button"
@@ -545,19 +637,36 @@ function ChatInterface({
             </div>
           )}
 
-          {terminalOwned && onOpenTerminal ? (
-            <div className="m-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4 text-sm">
-              <span className="text-muted-foreground">{t('sharedTerminalOwnsSession', { defaultValue: '此会话正在共享终端中运行，聊天记录会继续同步。' })}</span>
-              <button type="button" onClick={onOpenTerminal}
-                className="rounded-md bg-primary px-3 py-2 text-primary-foreground">
-                {t('continueInSharedTerminal', { defaultValue: '接入原终端继续' })}
-              </button>
-            </div>
-          ) : <ChatComposer
+          {isActive && selectedSession && !editingAnchorId && !terminalComposer.composerProps.submissionPending && (
+            <TranscriptQuoteButton key={selectedSession.id} transcriptRef={scrollContainerRef} textareaRef={textareaRef}
+              setInput={setInput} />
+          )}
+
+          {isActive && !editingAnchorId && (
+            <DshGoComposerActions key={currentSessionId || selectedSession?.id || 'new'}
+              sessionId={currentSessionId || selectedSession?.id} provider={provider}
+              workspacePath={selectedProject?.fullPath || selectedProject?.path}
+              hidden={isProcessing || terminalStarting || Boolean(terminalComposer.composerProps.submissionPending)} insertText={insertComposerText} />
+          )}
+          <ChatComposer
+          draftRefinement={isActive && draftScope && !editingAnchorId ? {
+            scope: draftScope,
+            projectId: selectedProject.projectId,
+            messages: chatMessages,
+            replaceDraft: replaceComposerDraft,
+          } : undefined}
+          statusExtras={isActive && <>
+            <DshGoComposerStrip sessionId={currentSessionId || selectedSession?.id} />
+            {!editingAnchorId && <DshGoPlacementActions key={currentSessionId || selectedSession?.id || 'new'} surface="composer.tools"
+              sessionId={currentSessionId || selectedSession?.id} draft={input} hidden={isProcessing} />}
+          </>}
           pendingPermissionRequests={pendingPermissionRequests}
           handlePermissionDecision={handlePermissionDecision}
           handleGrantToolPermission={handleGrantToolPermission}
           activity={sessionActivity}
+          activityContent={provider === 'acp'
+            ? <AcpReplyStatus agentId={selectedSession?.agentId} messages={chatMessages} running={isProcessing} isActive={isActive} />
+            : undefined}
           isLoading={isProcessing}
           onAbortSession={handleAbortSession}
           permissionMode={permissionMode}
@@ -582,7 +691,10 @@ function ChatInterface({
           onToggleCommandMenu={handleToggleCommandMenu}
           hasInput={Boolean(input.trim())}
           onClearInput={handleClearInput}
-          onSubmit={handleSubmit}
+          onSubmit={event => {
+            if (terminalComposer.accountSwitching) event.preventDefault();
+            else handleSubmit(event);
+          }}
           isDragActive={isDragActive}
           queuedDraft={queuedDraft}
           onEditQueuedDraft={editQueuedDraft}
@@ -592,6 +704,9 @@ function ChatInterface({
             setAttachedFiles((previous) =>
               previous.filter((_, currentIndex) => currentIndex !== index),
             )
+          }
+          onReplaceAttachment={(original, replacement) =>
+            setAttachedFiles((previous) => previous.map((file) => file === original ? replacement : file))
           }
           fileErrors={fileErrors}
           showFileDropdown={showFileDropdown}
@@ -618,12 +733,31 @@ function ChatInterface({
           onTextareaPaste={handlePaste}
           onTextareaScrollSync={syncInputOverlayScroll}
           onTextareaInput={handleTextareaInput}
-          isInputFocused={isInputFocused}
-          onInputFocusChange={handleInputFocusChange}
-          placeholder={t('input.placeholder', { provider: selectedProviderLabel })}
-          isTextareaExpanded={isTextareaExpanded}
+          placeholder={t('input.placeholderDefault')}
           sendByCtrlEnter={sendByCtrlEnter}
-          />}
+          {...(provider === 'acp' ? {
+            runtimeActions: (
+              <ComposerModelMenu
+                effort={currentProviderEffort}
+                effortOptions={currentProviderEffortOptions}
+                onSelectEffort={handleSelectComposerEffort}
+                model={currentProviderModel}
+                modelOptions={currentProviderModelOptions}
+                onSelectModel={handleSelectComposerModel}
+                modelsLoading={providerModelsLoading}
+              />
+            ),
+            showCommands: false,
+          } : {})}
+          {...(terminalOwned ? terminalComposer.composerProps : {})}
+          runtimeMoreActions={provider === 'codex' && selectedSession ? (
+            <CodexAccountSwitch key={selectedSession.id} sessionId={selectedSession.id}
+              busy={isProcessing || terminalComposer.accountBusy || terminalStarting}
+              onSwitchingChange={terminalComposer.setAccountReconnectPending} onConnected={onTerminalReconnect} />
+          ) : terminalOwned ? terminalComposer.composerProps.runtimeMoreActions : undefined}
+          submissionPending={terminalStarting || terminalComposer.accountSwitching
+            || (terminalOwned && terminalComposer.composerProps.submissionPending)}
+          />
         </div>
       </div>
 

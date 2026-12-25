@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +8,7 @@ import { WebSocket, type RawData } from 'ws';
 
 import { buildPersistentTerminalLaunch } from '@/modules/websocket/services/persistent-terminal.service.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
+import { resolveWorkspaceAgent } from '@/modules/websocket/services/workspace-agents.service.js';
 import { parseIncomingJsonObject, stripAnsiSequences } from '@/shared/utils.js';
 
 type ShellIncomingMessage = {
@@ -18,12 +20,15 @@ type ShellIncomingMessage = {
   sessionId?: string;
   hasSession?: boolean;
   provider?: string;
+  workspaceAgent?: string;
   initialCommand?: string;
   isPlainShell?: boolean;
   forceRestart?: boolean;
   persistent?: boolean;
   bypassPermissions?: boolean;
   colorScheme?: string;
+  streamId?: string;
+  lastSeq?: number;
 };
 
 type ShellColorScheme = 'light' | 'dark';
@@ -32,9 +37,14 @@ type PtySessionEntry = {
   pty: IPty;
   clients: Set<WebSocket>;
   sizes: Map<WebSocket, { cols: number; rows: number }>;
+  cols: number;
+  rows: number;
   persistent: boolean;
   attachCommand?: string;
-  buffer: string[];
+  // A new PTY gets a new stream identity; sequence numbers survive socket reconnects.
+  streamId: string;
+  outputSequence: number;
+  buffer: { seq: number; data: string }[];
   timeoutId: NodeJS.Timeout | null;
   projectPath: string;
   sessionId: string | null;
@@ -54,10 +64,13 @@ function broadcastTerminalFrame(clients: Set<WebSocket>, frame: string): void {
 
 function fitSharedTerminal(session: PtySessionEntry): void {
   if (session.sizes.size === 0) return;
-  session.pty.resize(
-    Math.min(...Array.from(session.sizes.values(), (size) => size.cols)),
-    Math.min(...Array.from(session.sizes.values(), (size) => size.rows)),
-  );
+  const cols = Math.min(...Array.from(session.sizes.values(), (size) => size.cols));
+  const rows = Math.min(...Array.from(session.sizes.values(), (size) => size.rows));
+  // Reattaching at the same size must not trigger a tmux/CLI full-screen redraw.
+  if (session.cols === cols && session.rows === rows) return;
+  session.pty.resize(cols, rows);
+  session.cols = cols;
+  session.rows = rows;
 }
 
 const ptySessionsMap = new Map<string, PtySessionEntry>();
@@ -142,7 +155,11 @@ type ShellWebSocketDependencies = {
     provider: string,
   ) => string | null | undefined;
   spawnPty?: typeof pty.spawn;
-  resolveAppSessionId?: (sessionId: string) => string;
+  resolveAppSession?: (sessionId: string) => {
+    sessionId: string;
+    provider: string;
+    projectPath: string | null;
+  } | null;
 };
 
 /**
@@ -231,13 +248,12 @@ type ShellLaunch = {
  */
 function buildShellCommand(
   message: ShellIncomingMessage,
-  dependencies: ShellWebSocketDependencies,
+  resumeSessionId: string,
   projectPath: string
 ): ShellLaunch {
   const hasSession = readBoolean(message.hasSession);
   const initialCommand = readString(message.initialCommand);
   const provider = readString(message.provider, 'claude');
-  const resumeSessionId = resolveResumeSessionId(message, dependencies);
   const isPlainShell =
     readBoolean(message.isPlainShell) ||
     (!!initialCommand && !hasSession) ||
@@ -258,13 +274,19 @@ function buildShellCommand(
 
   if (provider === 'codex') {
     if (resumeSessionId) {
-      if (readBoolean(message.persistent)) return otherProgram(`codex resume "${resumeSessionId}"`);
+      // Bypass the shared background daemon so resumed terminals read the current ~/.codex/auth.json.
+      if (readBoolean(message.persistent)) return otherProgram(`codex --no-daemon resume "${resumeSessionId}"`);
       if (os.platform() === 'win32') {
         return otherProgram(`codex resume "${resumeSessionId}"; if ($LASTEXITCODE -ne 0) { codex }`);
       }
       return otherProgram(`codex resume "${resumeSessionId}" || codex`);
     }
-    return otherProgram('codex');
+    // The shared daemon retains its first client's originator. New app-owned
+    // terminals need their own CLI process so the transcript keeps the app id
+    // used by the indexer; the native --no-daemon option leaves user config intact.
+    return otherProgram(readBoolean(message.persistent) && readString(message.sessionId)
+      ? 'codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=low'
+      : 'codex -m gpt-6.2-sol -c model_reasoning_effort=low');
   }
 
   if (provider === 'opencode') {
@@ -576,17 +598,40 @@ export function handleShellConnection(
 
       if (data.type === 'init') {
         if (ptySessionKey) throw new Error('Terminal is already initialized on this connection');
-        const projectPath = path.resolve(readString(data.projectPath, process.cwd()));
         const sessionId = readString(data.sessionId) || null;
         const hasSession = readBoolean(data.hasSession);
         const provider = readString(data.provider, 'claude');
+        if (provider === 'acp') {
+          ws.send(JSON.stringify({ type: 'error', message: 'Open this agent from its CloudCLI conversation.' }));
+          return;
+        }
+        const workspaceAgentId = readString(data.workspaceAgent);
         const initialCommand = readString(data.initialCommand);
-        const forceRestart = readBoolean(data.forceRestart);
         const colorScheme = readColorScheme(data.colorScheme);
         const isPlainShell =
           readBoolean(data.isPlainShell) ||
           (!!initialCommand && !hasSession) ||
           provider === 'plain-shell';
+
+        const appSession = sessionId && !isPlainShell ? dependencies.resolveAppSession?.(sessionId) : undefined;
+        const managedCodexId = provider === 'codex' && !isPlainShell && os.platform() !== 'win32' ? sessionId : null;
+        if (managedCodexId && dependencies.resolveAppSession
+          && (appSession?.provider !== 'codex' || !appSession.projectPath)) {
+          ws.send(JSON.stringify({ type: 'error', message: '请从对应的 CloudCLI Codex 会话打开终端。' }));
+          return;
+        }
+        const projectPath = path.resolve(managedCodexId && appSession?.projectPath
+          ? appSession.projectPath : readString(data.projectPath, process.cwd()));
+        // Reconnecting a Codex browser view always attaches to the retained
+        // process; a cached client cannot restart it or launch its own PTY.
+        const forceRestart = !managedCodexId && readBoolean(data.forceRestart);
+
+        // Native workspace agents have separate session state and take launch arguments only from the host.
+        const workspaceAgent = workspaceAgentId ? resolveWorkspaceAgent(workspaceAgentId) : null;
+        if (workspaceAgentId && (!workspaceAgent || hasSession || sessionId || initialCommand || isPlainShell)) {
+          ws.send(JSON.stringify({ type: 'error', message: 'The selected workspace agent is unavailable.' }));
+          return;
+        }
 
         urlDetectionBuffer = '';
         announcedAuthUrls.clear();
@@ -601,12 +646,15 @@ export function handleShellConnection(
           isPlainShell && initialCommand
             ? `_cmd_${Buffer.from(initialCommand).toString('base64').slice(0, 16)}`
             : '';
-        const persistent = readBoolean(data.persistent) && !isPlainShell && os.platform() !== 'win32';
-        const resumeId = resolveResumeSessionId(data, dependencies);
-        // Native ids unify app aliases; providers and plain shells never collide.
-        const terminalId = sessionId && dependencies.resolveAppSessionId
-          ? dependencies.resolveAppSessionId(sessionId) : resumeId || sessionId || 'default';
-        ptySessionKey = JSON.stringify([projectPath, isPlainShell ? 'plain-shell' : provider, terminalId, commandSuffix]);
+        const persistent = (Boolean(managedCodexId) || readBoolean(data.persistent)) && !isPlainShell && os.platform() !== 'win32';
+        const launchData = managedCodexId
+          ? { ...data, sessionId: appSession?.sessionId ?? managedCodexId, hasSession: true, persistent }
+          : data;
+        const resumeId = resolveResumeSessionId(launchData, dependencies);
+        // The app id is also used by the HTTP composer to address this pane.
+        const terminalId = appSession?.sessionId ?? (managedCodexId || resumeId || sessionId || 'default');
+        const namespace = workspaceAgent ? ['workspace-agent', workspaceAgent.id] : isPlainShell ? 'plain-shell' : provider;
+        ptySessionKey = JSON.stringify([projectPath, namespace, terminalId, commandSuffix]);
 
         if (isLoginCommand || forceRestart) {
           const oldSession = ptySessionsMap.get(ptySessionKey);
@@ -631,22 +679,16 @@ export function handleShellConnection(
             existingSession.timeoutId = null;
           }
 
-          ws.send(
-            JSON.stringify({
-              type: 'output',
-              data: '\x1b[36m[Reconnected to existing session]\x1b[0m\r\n',
-            })
-          );
-
-          if (existingSession.buffer.length > 0) {
-            existingSession.buffer.forEach((bufferedData) => {
-              ws.send(
-                JSON.stringify({
-                  type: 'output',
-                  data: bufferedData,
-                })
-              );
-            });
+          const lastSeq = data.lastSeq;
+          const canResume = data.streamId === existingSession.streamId
+            && Number.isSafeInteger(lastSeq) && lastSeq! >= 0
+            && lastSeq! <= existingSession.outputSequence
+            && lastSeq! >= (existingSession.buffer[0]?.seq ?? existingSession.outputSequence + 1) - 1;
+          ws.send(JSON.stringify({ type: 'terminal_replay', streamId: existingSession.streamId, reset: !canResume }));
+          for (const buffered of existingSession.buffer) {
+            if (canResume && buffered.seq <= lastSeq!) continue;
+            ws.send(JSON.stringify({ type: 'output', data: buffered.data,
+              streamId: existingSession.streamId, seq: buffered.seq }));
           }
 
           existingSession.clients.add(ws);
@@ -657,7 +699,7 @@ export function handleShellConnection(
           return;
         }
 
-        if (!isPlainShell && chatRunRegistry.getRun(terminalId)?.status === 'running') {
+        if (!workspaceAgent && !isPlainShell && chatRunRegistry.getRun(terminalId)?.status === 'running') {
           ws.send(JSON.stringify({ type: 'error', message: '此会话正在聊天页执行任务。请等任务结束后再连接实时终端，避免同时启动两个进程。' }));
           return;
         }
@@ -679,12 +721,13 @@ export function handleShellConnection(
           return;
         }
 
-        const { command: shellCommand, claudeFollowsAppTheme } = buildShellCommand(
-          data,
-          dependencies,
-          resolvedProjectPath,
-        );
-        const resumeSessionId = resolveResumeSessionId(data, dependencies);
+        const { command: shellCommand, claudeFollowsAppTheme } = workspaceAgent
+          ? {
+              command: `${os.platform() === 'win32' ? '&' : 'exec'} ${[workspaceAgent.command, ...workspaceAgent.args].map(quoteShellArgument).join(' ')}`,
+              claudeFollowsAppTheme: false,
+            }
+          : buildShellCommand(launchData, resumeId, resolvedProjectPath);
+        const resumeSessionId = resumeId;
         const claudeColorScheme = claudeFollowsAppTheme ? colorScheme : null;
         const shell = os.platform() === 'win32' ? 'powershell.exe' : 'bash';
         const shellArgs =
@@ -698,7 +741,7 @@ export function handleShellConnection(
           cols: termCols, rows: termRows, restart: forceRestart,
           environment: {
             PATH: prioritizedPath.value || process.env.PATH || '',
-            ...(provider === 'codex' && sessionId ? { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: `cloudcli-terminal:${sessionId}` } : {}),
+            ...(provider === 'codex' && sessionId ? { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: `cloudcli-terminal:${terminalId}` } : {}),
             ...(colorScheme ? { COLORFGBG: colorScheme === 'light' ? '0;15' : '15;0' } : {}),
           },
         }) : null;
@@ -724,8 +767,12 @@ export function handleShellConnection(
           pty: shellProcess,
           clients: new Set([ws]),
           sizes: new Map([[ws, { cols: termCols, rows: termRows }]]),
+          cols: termCols,
+          rows: termRows,
           persistent,
           attachCommand: persistentLaunch?.attachCommand,
+          streamId: randomUUID(),
+          outputSequence: 0,
           buffer: [],
           timeoutId: null,
           projectPath,
@@ -733,6 +780,8 @@ export function handleShellConnection(
           claudeColorScheme,
         });
 
+        // Legacy non-persistent clients can still read plain output frames.
+        if (persistent) ws.send(JSON.stringify({ type: 'terminal_replay', streamId: ptySessionsMap.get(ptySessionKey)!.streamId, reset: true }));
         if (persistentLaunch) ws.send(JSON.stringify({ type: 'terminal_session', attachCommand: persistentLaunch.attachCommand }));
 
         const ownedProcess = shellProcess;
@@ -747,22 +796,15 @@ export function handleShellConnection(
             return;
           }
 
-          if (session.buffer.length < 5000) {
-            session.buffer.push(chunk);
-          } else {
-            session.buffer.shift();
-            session.buffer.push(chunk);
-          }
+          // Replay and live delivery must contain exactly the same bytes.
+          const outputData = chunk.replace(/OPEN_URL:\s*(https?:\/\/[^\s\x1b\x07]+)/g, '[INFO] Opening in browser: $1');
+          const seq = ++session.outputSequence;
+          if (session.buffer.length >= 5000) session.buffer.shift();
+          session.buffer.push({ seq, data: outputData });
 
           if (session.clients.size > 0) {
-            let outputData = chunk;
             const cleanChunk = stripAnsiSequences(chunk);
             urlDetectionBuffer = `${urlDetectionBuffer}${cleanChunk}`.slice(-SHELL_URL_PARSE_BUFFER_LIMIT);
-
-            outputData = outputData.replace(
-              /OPEN_URL:\s*(https?:\/\/[^\s\x1b\x07]+)/g,
-              '[INFO] Opening in browser: $1'
-            );
 
             const emitAuthUrl = (detectedUrl: string, autoOpen = false) => {
               const normalizedUrl = normalizeDetectedUrl(detectedUrl);
@@ -808,6 +850,8 @@ export function handleShellConnection(
               JSON.stringify({
                 type: 'output',
                 data: outputData,
+                streamId: session.streamId,
+                seq,
               })
             );
           }
@@ -845,13 +889,13 @@ export function handleShellConnection(
         let welcomeMsg = `\x1b[36mStarting terminal in: ${projectPath}\x1b[0m\r\n`;
         if (!isPlainShell) {
           const providerName =
-            provider === 'cursor'
+            workspaceAgent?.label ?? (provider === 'cursor'
               ? 'Cursor'
               : provider === 'codex'
                 ? 'Codex'
                 : provider === 'opencode'
                     ? 'OpenCode'
-                  : 'Claude';
+                  : 'Claude');
           welcomeMsg = hasSession && resumeSessionId
             ? `\x1b[36mResuming ${providerName} session ${resumeSessionId} in: ${projectPath}\x1b[0m\r\n`
             : `\x1b[36mStarting new ${providerName} session in: ${projectPath}\x1b[0m\r\n`;

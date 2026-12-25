@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 
 import express, { type RequestHandler } from 'express';
 
 import { createFileTreeRouter } from '@/modules/file-tree/file-tree.routes.js';
 import type { FileTreeServices } from '@/shared/types.js';
+import { AppError } from '@/shared/utils.js';
 
 function createFakeServices(overrides: Partial<FileTreeServices> = {}): FileTreeServices {
   const unexpectedOperation = async (): Promise<never> => {
@@ -93,6 +95,90 @@ test('project files route requests gitignore filtering when explicitly enabled',
   });
 
   assert.deepEqual(inputs, [['project-1', { respectGitignore: true }]]);
+});
+
+test('project files route forwards a linked directory with gitignore filtering', async () => {
+  const revealDirectory = '/workspace/实验资料/';
+  const services = createFakeServices({
+    listProjectFiles: async (projectId, options) => {
+      assert.equal(projectId, 'project-1');
+      assert.deepEqual(options, { respectGitignore: true, revealDirectory });
+      return [];
+    },
+  });
+
+  await withFileTreeServer(services, async (baseUrl) => {
+    const query = new URLSearchParams({ respectGitignore: 'true', revealDirectory });
+    const response = await fetch(`${baseUrl}/api/file-tree/projects/project-1/files?${query}`);
+    assert.equal(response.status, 200);
+  });
+});
+
+test('raw file downloads report the file size while streaming the original bytes', async () => {
+  const bytes = Buffer.from([0x50, 0x4b, 0xff]);
+  const services = createFakeServices({
+    openFile: async () => ({ contentType: 'application/octet-stream', size: bytes.length, stream: Readable.from([bytes]) }),
+  });
+
+  await withFileTreeServer(services, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/file-tree/projects/project-1/files/content?path=example.bin`);
+
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('X-CloudCLI-File-Size'), '3');
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+  });
+});
+
+test('archive downloads advertise a validator, forward If-Range, and identify an invalid offset', async () => {
+  const services = createFakeServices({
+    openFile: async (_, path, range, version) => {
+      assert.equal(path, '档案.tar.gz');
+      if (range === 'bytes=12-') {
+        throw new AppError('Range', { code: 'FILE_RANGE_UNSATISFIABLE', statusCode: 416, details: 12 });
+      }
+      assert.equal(range, 'bytes=5-8');
+      assert.equal(version, '"rev1"');
+      return { contentType: 'application/gzip', size: 12, etag: version, range: { start: 5, end: 8 },
+        stream: Readable.from([Buffer.from('5678')]) };
+    },
+  });
+  await withFileTreeServer(services, async (base) => {
+    const url = base + '/api/file-tree/projects/p/files/content?path=' + encodeURIComponent('档案.tar.gz');
+    const part = await fetch(url, { headers: { Range: 'bytes=5-8', 'If-Range': '"rev1"' } });
+    assert.equal(part.status, 206);
+    assert.equal(part.headers.get('etag'), '"rev1"');
+    assert.equal(part.headers.get('content-range'), 'bytes 5-8/12');
+    assert.equal(part.headers.get('content-length'), '4');
+    assert.equal(part.headers.get('x-cloudcli-file-size'), '12');
+    assert.equal(await part.text(), '5678');
+    const invalid = await fetch(url, { headers: { Range: 'bytes=12-' } });
+    assert.equal(invalid.status, 416);
+    assert.equal(invalid.headers.get('content-range'), 'bytes */12');
+  });
+});
+
+test('PDF citations advertise byte ranges and return only the requested bytes', async () => {
+  const services = createFakeServices({
+    openFile: async (_projectId, _path, header) => {
+      const bytes = Buffer.from('%PDF-example');
+      const range = header ? { start: 0, end: 4 } : undefined;
+      if (header) assert.equal(header, 'bytes=0-4');
+      return { contentType: 'application/pdf', size: bytes.length, range,
+        stream: Readable.from([range ? bytes.subarray(0, 5) : bytes]) };
+    },
+  });
+
+  await withFileTreeServer(services, async (baseUrl) => {
+    const url = `${baseUrl}/api/file-tree/projects/project-1/files/content?path=article.pdf`;
+    const head = await fetch(url, { method: 'HEAD' });
+    assert.equal(head.headers.get('Accept-Ranges'), 'bytes');
+    assert.equal(head.headers.get('Content-Length'), '12');
+    const partial = await fetch(url, { headers: { Range: 'bytes=0-4' } });
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers.get('Content-Range'), 'bytes 0-4/12');
+    assert.equal(partial.headers.get('Content-Length'), '5');
+    assert.equal(await partial.text(), '%PDF-');
+  });
 });
 
 test('create route parses the transport payload before invoking the service', async () => {

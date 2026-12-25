@@ -83,7 +83,10 @@ function groupArchivedSessionsByProject(sessions: ArchivedSessionListItem[]): Ar
 
 type SidebarContentProps = {
   isPWA: boolean;
+  onOpenWorkbench: () => void;
   isMobile: boolean;
+  generalTools?: ReactNode;
+  selectedCodexSessionId?: string | null;
   isLoading: boolean;
   projects: Project[];
   runningSessionsCount: number;
@@ -132,7 +135,10 @@ type SidebarContentProps = {
 /** Rendered by Sidebar as the expanded panel body: header, project list, conversation/archive search results, recent conversations and footer. */
 export default function SidebarContent({
   isPWA,
+  generalTools,
+  onOpenWorkbench,
   isMobile,
+  selectedCodexSessionId = null,
   isLoading,
   projects,
   runningSessionsCount,
@@ -186,11 +192,12 @@ export default function SidebarContent({
 
   return (
     <div
-      className="flex h-full flex-col bg-background/80 backdrop-blur-sm md:w-full md:select-none"
+      className="desktop-sidebar flex h-full flex-col md:w-full md:select-none"
       style={{}}
     >
       <SidebarHeader
         isPWA={isPWA}
+        generalTools={generalTools}
         isMobile={isMobile}
         isLoading={isLoading}
         projectsCount={projects.length}
@@ -205,11 +212,15 @@ export default function SidebarContent({
         onRefresh={onRefresh}
         isRefreshing={isRefreshing}
         onCreateProject={onCreateProject}
+        onNewChat={() => {
+          const project = projectListProps.selectedProject ?? projects[0];
+          if (project) projectListProps.onNewSession(project); else onCreateProject();
+        }}
         onCollapseSidebar={onCollapseSidebar}
         t={t}
       />
 
-      <ScrollArea className="flex-1 overflow-y-auto overscroll-contain md:px-1.5 md:py-2">
+      <ScrollArea className="min-h-0 flex-1 overflow-y-auto overscroll-contain md:px-1.5 md:py-1">
         {showConversationSearch ? (
           isSearching && !conversationResults ? (
             <div className="px-4 py-12 text-center md:py-8">
@@ -228,11 +239,18 @@ export default function SidebarContent({
               <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-lg bg-muted md:mb-3">
                 <Search className="h-6 w-6 text-muted-foreground" />
               </div>
-              <h3 className="mb-2 text-base font-medium text-foreground md:mb-1">{t('search.noResults')}</h3>
-              <p className="text-sm text-muted-foreground">{t('search.tryDifferentQuery')}</p>
+              {conversationResults.failed ? (
+                <p role="alert" className="text-sm text-destructive">{t('search.failed')}</p>
+              ) : (
+                <>
+                  <h3 className="mb-2 text-base font-medium text-foreground md:mb-1">{t('search.noResults')}</h3>
+                  <p className="text-sm text-muted-foreground">{t('search.tryDifferentQuery')}</p>
+                </>
+              )}
             </div>
           ) : conversationResults && (hasSearchResults || isSearching) ? (
             <div className="space-y-4 px-2" aria-live="polite">
+              {conversationResults.failed && <p role="alert" className="px-1 text-xs text-destructive">{t('search.failed')}</p>}
               {conversationResults.titleResults.length > 0 && (
                 <section className="space-y-1" aria-labelledby="session-title-results-heading">
                   <div className="flex items-center justify-between px-1 py-0.5">
@@ -330,18 +348,9 @@ export default function SidebarContent({
                         </span>
                       </div>
                       {projectResult.sessions.map((session) => (
-                        <button
+                        <div
                           key={`${projectResult.projectId ?? projectResult.projectName}-${session.sessionId}`}
-                          className="w-full rounded-md px-2 py-2 text-left transition-colors hover:bg-accent/50"
-                          onClick={() => onConversationResultClick(
-                            // Pass the DB projectId (preferred) so the parent can
-                            // cross-reference with the loaded projects list.
-                            projectResult.projectId,
-                            session.sessionId,
-                            session.provider || session.matches[0]?.provider || 'claude',
-                            session.matches[0]?.timestamp,
-                            session.matches[0]?.snippet
-                          )}
+                          className="w-full rounded-md px-2 py-2"
                         >
                           <div className="mb-1 flex items-center gap-1.5">
                             <MessageSquare className="h-3 w-3 flex-shrink-0 text-primary" />
@@ -356,7 +365,18 @@ export default function SidebarContent({
                           </div>
                           <div className="space-y-1 pl-4">
                             {session.matches.map((match, idx) => (
-                              <div key={idx} className="flex items-start gap-1">
+                              <button
+                                key={idx}
+                                type="button"
+                                className="flex w-full items-start gap-1 rounded-md px-1 py-1 text-left hover:bg-accent/50"
+                                onClick={() => onConversationResultClick(
+                                  projectResult.projectId,
+                                  session.sessionId,
+                                  session.provider || match.provider || 'claude',
+                                  match.timestamp,
+                                  match.snippet,
+                                )}
+                              >
                                 <span className="mt-0.5 flex-shrink-0 text-[10px] font-normal uppercase text-muted-foreground/60">
                                   {match.role === 'user' ? 'U' : 'A'}
                                 </span>
@@ -364,10 +384,10 @@ export default function SidebarContent({
                                   snippet={match.snippet}
                                   highlights={match.highlights}
                                 />
-                              </div>
+                              </button>
                             ))}
                           </div>
-                        </button>
+                        </div>
                       ))}
                     </div>
                   ))}
@@ -566,7 +586,7 @@ export default function SidebarContent({
                             })}
                           >
                             <span className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-background/70">
-                              <LLMProviderLogo provider={session.__provider} className="h-3.5 w-3.5" />
+                              <LLMProviderLogo provider={session.__provider ?? session.provider} agentId={session.agentId} className="h-3.5 w-3.5" />
                             </span>
                             <div className="min-w-0 flex-1">
                               <p className="truncate text-xs text-foreground">
@@ -636,7 +656,7 @@ export default function SidebarContent({
                           onClick={() => onArchivedSessionClick(session)}
                         >
                           <span className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-background/70">
-                            <LLMProviderLogo provider={session.provider} className="h-3.5 w-3.5" />
+                            <LLMProviderLogo provider={session.provider} agentId={session.agentId} className="h-3.5 w-3.5" />
                           </span>
                           <div className="min-w-0 flex-1">
                             <p className="truncate text-xs text-foreground">
@@ -687,6 +707,8 @@ export default function SidebarContent({
 
       {!isRenamingOnMobile && (
         <SidebarFooter
+          selectedCodexSessionId={selectedCodexSessionId}
+          onOpenWorkbench={onOpenWorkbench}
           updateAvailable={updateAvailable}
           restartRequired={restartRequired}
           releaseInfo={releaseInfo}

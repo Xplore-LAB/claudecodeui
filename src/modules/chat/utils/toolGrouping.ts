@@ -59,7 +59,10 @@ export function isToolGroupItem(item: MessageListItem): item is ToolGroupItem {
 // An agent's or a workflow's row is its whole card — status, timeline, result —
 // so it never folds into a collapsed run with its neighbours.
 function isGroupableToolMessage(message: ChatMessage): message is ChatMessage & { toolName: string } {
-  return Boolean(message.isToolUse && message.toolName && !message.isSubagentContainer && message.toolName !== 'Workflow');
+  const metadata = message.toolResult?.toolResultMeta;
+  const hasNativeCard = !message.toolResult?.isError && metadata && typeof metadata === 'object' &&
+    Object.prototype.hasOwnProperty.call(metadata, 'dsh-go/view');
+  return Boolean(message.isToolUse && message.toolName && !message.isSubagentContainer && !hasNativeCard && message.toolName !== 'Workflow' && message.toolName !== 'TodoWrite');
 }
 
 // Messages that render nothing (e.g. reasoning hidden when showThinking is off)

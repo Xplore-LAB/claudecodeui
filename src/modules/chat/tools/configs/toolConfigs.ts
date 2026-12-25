@@ -106,6 +106,99 @@ export function formatToolDisplayName(toolName: string): string {
   return `${mcpMatch[2]} (${mcpMatch[1]})`;
 }
 
+function classifyShellProgram(words: string[]): string {
+  const executable = (words[0] ?? '').split(/[/\\]/).pop()?.toLowerCase().replace(/\.exe$/, '');
+  const args = words.slice(1);
+  switch (executable) {
+    case 'cd': return 'changeDirectory';
+    case 'pwd': return 'currentDirectory';
+    case 'ls': case 'tree': case 'get-childitem': return 'listFiles';
+    case 'cat': case 'head': case 'tail': case 'less': case 'get-content': return 'readFile';
+    case 'sed': return args.some(arg => /^-i|^--in-place/.test(arg)) ? 'editFile' : 'readFile';
+    case 'rg': case 'grep': case 'find': case 'select-string': return 'search';
+    case 'git': {
+      // Skip the common repository selector, without treating its path as the verb.
+      const subcommand = args[0] === '-C' ? args[2] : args[0];
+      if (subcommand === 'status') return 'gitStatus';
+      if (subcommand === 'diff') return 'gitDiff';
+      if (subcommand === 'log' || subcommand === 'show') return 'gitHistory';
+      return 'gitCommand';
+    }
+    case 'pytest': case 'vitest': case 'jest': return 'runTests';
+    case 'tsc': return 'typecheck';
+    case 'make': case 'cmake': return 'build';
+    case 'npm': case 'pnpm': case 'yarn': case 'bun': case 'npx': {
+      const script = args[0] === 'run' || args[0] === 'exec' ? args[1] : args[0];
+      if (/^(test(?::.*)?|vitest|jest)$/.test(script ?? '')) return 'runTests';
+      if (/^build(?::.*)?$/.test(script ?? '')) return 'build';
+      if (script === 'typecheck' || script === 'tsc') return 'typecheck';
+      if (script === 'lint') return 'lint';
+      if (script === 'install' || script === 'ci' || script === 'add') return 'installDependencies';
+      return 'packageCommand';
+    }
+    case 'python': case 'python3':
+      return args[0] === '-m' && args[1] === 'pytest' ? 'runTests' : 'runScript';
+    case 'node': case 'tsx': case 'bash': case 'sh': case 'zsh': return 'runScript';
+    case 'curl': case 'wget': case 'invoke-webrequest': return 'requestUrl';
+    case 'cp': case 'copy-item': return 'copyFiles';
+    case 'mv': case 'move-item': return 'moveFiles';
+    case 'mkdir': return 'createDirectory';
+    case 'rm': case 'rmdir': case 'remove-item': return 'removeFiles';
+    case 'unzip': return 'extractFiles';
+    case 'ps': case 'ss': case 'lsof': return 'inspectProcesses';
+    case 'systemctl': return 'manageService';
+    case 'echo': case 'printf': return 'printOutput';
+    default: return 'command';
+  }
+}
+
+/** Summarizes common shell activity without displaying arguments or interpreting it as code. */
+export function getShellAction(command: string): string {
+  if (command.length > 12_000) return 'command';
+  const heredoc = command.match(/^([^\n]*?)\s+<<-?\s*['"]?[A-Za-z_]\w*['"]?\s*\r?\n/);
+  let input = heredoc?.[1] ?? command;
+  const wrapper = input.trim().match(/^(?:\/[^\s]+\/)?(?:ba|z|da)?sh\s+-[il]*c\s+(["'])([\s\S]*)\1$/);
+  if (wrapper) input = wrapper[2].replace(/\\"/g, '"');
+  if (/[<>`]|\$\(/.test(input)) return 'command';
+
+  const segments = input.match(/"(?:\\.|[^"\\])*"|'[^']*'|\\[^\r\n]|&&|\|\||[;|&\r\n]|[^\s"'\\;|&]+/g) ?? [];
+  const actions = new Set<string>();
+  let words: string[] = [];
+  let piped = false;
+  for (const part of [...segments, ';']) {
+    if (!/^(?:&&|\|\||[;|&\r\n])$/.test(part)) {
+      if (words.length || !/^[A-Za-z_]\w*=/.test(part)) words.push(part.replace(/^['"]|['"]$/g, ''));
+      continue;
+    }
+    if (words.length) {
+      const program = words[0].split('/').pop() ?? '';
+      // These tools commonly trim or format the preceding program's output.
+      if (!piped || !/^(head|tail|awk|sort|uniq|cut|wc)$/.test(program)) {
+        actions.add(classifyShellProgram(words));
+      }
+    }
+    piped = part === '|';
+    words = [];
+  }
+  if (actions.size > 1) {
+    // A directory change prepares the following operation; a print often just labels it.
+    actions.delete('changeDirectory');
+    if (actions.size > 1) actions.delete('printOutput');
+  }
+  if (actions.size === 1) return [...actions][0];
+  return actions.size > 1 ? 'multipleCommands' : 'command';
+}
+
+/** Recognizes completed test and build summaries for shell cards and trajectory groups. */
+export function getShellOutcome(output: string, completed: boolean) {
+  if (!completed) return undefined;
+  const tail = output.slice(-12000).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
+  const tests = tail.match(/^\s*Tests\s+(\d+) passed(?:\s+\((\d+)\))?\s*$/m);
+  if (tests && (!tests[2] || tests[1] === tests[2])) return { key: 'testsPassed', count: Number(tests[1]) } as const;
+  if (/^\s*[✓✔] built in [\d.]+(?:ms|s)\s*$/m.test(tail)) return { key: 'buildPassed' } as const;
+  return undefined;
+}
+
 export const TOOL_CONFIGS: Record<string, ToolDisplayConfig> = {
   // ============================================================================
   // COMMAND TOOLS

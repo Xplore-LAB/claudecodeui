@@ -34,13 +34,14 @@ function getSearchableText(message: ChatMessage): string {
     parts.push(toolResultContent);
   }
 
-  return parts.filter(Boolean).join('\n').toLowerCase();
+  return parts.filter(Boolean).join(' ').replace(/\s+/g, ' ').toLowerCase();
 }
 
 function normalizeSearchSnippet(snippet: string): string {
   return snippet
     .replace(/^\.{3}/, '')
     .replace(/\.{3}$/, '')
+    .replace(/\s+/g, ' ')
     .trim()
     .slice(0, MAX_SNIPPET_LENGTH)
     .toLowerCase()
@@ -49,8 +50,7 @@ function normalizeSearchSnippet(snippet: string): string {
 
 /**
  * Returns the index of the best match, or -1 when the target is not in the
- * loaded transcript. The snippet is authoritative; the timestamp only breaks a
- * tie when no snippet matched, mirroring what the previous DOM scan did.
+ * loaded transcript. The timestamp distinguishes repeated matches of the same snippet.
  */
 export function findSearchTargetIndex(
   messages: ChatMessage[],
@@ -59,12 +59,9 @@ export function findSearchTargetIndex(
   if (target.snippet) {
     const phrase = normalizeSearchSnippet(target.snippet);
     if (phrase.length >= MIN_SNIPPET_LENGTH) {
-      const matchIndex = messages.findIndex((message) =>
-        getSearchableText(message).includes(phrase),
-      );
-      if (matchIndex >= 0) {
-        return matchIndex;
-      }
+      const matches = messages.flatMap((message, index) => getSearchableText(message).includes(phrase) ? [index] : []);
+      const exactMatch = matches.find((index) => String(messages[index].timestamp) === target.timestamp);
+      if (exactMatch !== undefined || matches.length > 0) return exactMatch ?? matches[0];
     }
   }
 

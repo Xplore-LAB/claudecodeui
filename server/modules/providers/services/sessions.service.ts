@@ -1,12 +1,19 @@
 import { randomUUID } from 'node:crypto';
+import { closeSync, mkdirSync, openSync, unlinkSync } from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
-import { projectsDb, sessionsDb } from '@/modules/database/index.js';
-import { broadcastSessionUpserted, chatRunRegistry, isAgentTerminalActive } from '@/modules/websocket/index.js';
+import { appConfigDb, projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { broadcastSessionUpserted, chatRunRegistry, interruptAgentTerminal, isAgentTerminalActive, getAgentTerminalSubmission, readAgentTerminalSnapshot, readActiveAgentTerminalLookup, reconnectCodexTerminal, resolveConversationAgent, switchAgentTerminalModel } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
+import { codexAccountsService } from '@/modules/providers/services/codex-accounts.service.js';
+import { codexAppServer } from '@/modules/providers/list/codex/codex-app-server.client.js';
 import { listBusyClaudeCliSessions } from '@/modules/providers/services/claude-cli-liveness.service.js';
 import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
+import { readTerminalActivity } from '@/modules/providers/services/terminal-activity.service.js';
+import { deliverTerminalMessageOnce } from '@/modules/providers/services/terminal-message-receipts.service.js';
+import { buildTerminalAttachmentPrompt } from '@/modules/providers/services/terminal-attachments.service.js';
 import type {
   BackgroundTaskSummary,
   FetchHistoryOptions,
@@ -15,7 +22,7 @@ import type {
   NormalizedMessage,
   WorkflowAgentActivity,
 } from '@/shared/types.js';
-import { AppError, sliceTailPage } from '@/shared/utils.js';
+import { AppError, getExplicitIntelligentUiRequest, getWorkspaceDisplayScope, isWorkspaceProjectVisible, isWorkspaceSessionVisible, MAX_TERMINAL_MESSAGE_BYTES, sliceTailPage, stripCloudCliMetadataContext, withIntelligentUiHint } from '@/shared/utils.js';
 
 /**
  * One session the running-sessions poll reports as busy.
@@ -48,11 +55,14 @@ type CreateAppSessionResult = {
   provider: LLMProvider;
   projectPath: string;
   sessionName: string;
+  agentId?: string;
 };
 
 type ArchivedSessionListItem = {
   sessionId: string;
   provider: LLMProvider;
+  /** Identifies the configured agent for ACP conversations. */
+  agentId?: string;
   projectId: string | null;
   projectPath: string | null;
   projectDisplayName: string;
@@ -65,8 +75,8 @@ type ArchivedSessionListItem = {
 
 type RecentSessionListItem = Pick<
   ArchivedSessionListItem,
-  'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity'
->;
+  'sessionId' | 'provider' | 'agentId' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity'
+> & { recentTopic?: string };
 
 type RecentSessionsPage = {
   conversations: RecentSessionListItem[];
@@ -78,12 +88,16 @@ type SessionDetails = {
   /** Canonical app-facing session id (may differ from the looked-up id when a provider-native id was given). */
   sessionId: string;
   provider: LLMProvider;
+  agentId?: string;
   summary: string;
   createdAt: string | null;
   updatedAt: string | null;
   lastActivity: string | null;
   isArchived: boolean;
+  canRestoreInWorkspace: boolean;
   terminalActive: boolean;
+  /** A native record exists; a pending Codex row must still start via its CLI. */
+  nativeSessionReady: boolean;
   project: {
     projectId: string;
     path: string;
@@ -95,10 +109,42 @@ type SessionDetails = {
 };
 
 const MAX_CLOUDCLI_SESSION_NAME_WORDS = 4;
+const QUESTION_CONTEXT_ROWS = 48;
+
+function isQuestionMessage(message: NormalizedMessage): boolean {
+  return message.kind === 'text' && message.role === 'user' && !message.isLocalCommand
+    && !message.isLocalCommandStdout && !message.isCompactSummary;
+}
 
 function buildCloudCliSessionName(initialMessage: string): string {
-  const words = initialMessage.trim().split(/\s+/).filter(Boolean);
+  const words = stripCloudCliMetadataContext(initialMessage).split(/\s+/).filter(Boolean);
   return words.slice(0, MAX_CLOUDCLI_SESSION_NAME_WORDS).join(' ') || 'Untitled Session';
+}
+
+function readSessionTerminalActivity(
+  session: NonNullable<ReturnType<typeof sessionsDb.getSessionById>>,
+  projectPath: string,
+  terminalActive: boolean,
+) {
+  const persistedSubmission = Number(appConfigDb.get(`terminal-submission:${session.session_id}`));
+  const memorySubmission = getAgentTerminalSubmission(projectPath, session.provider, session.session_id);
+  const submittedAt = Math.max(memorySubmission ?? 0, Number.isFinite(persistedSubmission) ? persistedSubmission : 0) || null;
+  return readTerminalActivity({
+    provider: session.provider, jsonlPath: session.jsonl_path, terminalActive, submittedAt,
+  });
+}
+
+function resolveCodexTerminalSession(sessionId: string) {
+  const session = sessionsDb.getSessionById(sessionId) ?? sessionsDb.getSessionByProviderSessionId(sessionId);
+  if (!session || session.isArchived || !session.project_path) {
+    throw new AppError('Session was not found.', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
+  }
+  if (session.provider !== 'codex') {
+    throw new AppError('Direct terminal model selection is available for Codex sessions.', {
+      code: 'TERMINAL_MODEL_UNSUPPORTED', statusCode: 409,
+    });
+  }
+  return { session, projectPath: session.project_path };
 }
 
 /**
@@ -209,7 +255,37 @@ export const sessionsService = {
       runningById.set(session.session_id, entries[entries.length - 1]);
     }
 
-    return entries;
+    const scope = getWorkspaceDisplayScope();
+    if (!scope.root && !scope.provider) return entries;
+    return entries.filter((entry) => {
+      const session = sessionsDb.getSessionById(entry.sessionId);
+      return session && isWorkspaceSessionVisible(session.provider, session.project_path, session.agent_id);
+    });
+  },
+
+  /** The sidebar poll reports turn outcomes separately from the set of busy terminals. */
+  async listTerminalSessionActivity(socket = 'cloudcli') {
+    const isLive = await readActiveAgentTerminalLookup(socket);
+    const terminalSessionIds: string[] = [];
+    const terminalStates: Record<string, string> = {};
+    if (!isLive) return { terminalSessionIds, terminalStates };
+
+    const results = await Promise.all(sessionsDb.getAllSessions().map(async (session) => {
+      const projectPath = session.project_path;
+      if (!projectPath || !isWorkspaceSessionVisible(session.provider, projectPath, session.agent_id)
+        || !isLive(projectPath, session.provider, session.session_id)
+        || projectsDb.getProjectPath(projectPath)?.isArchived) return null;
+
+      const { state } = await readSessionTerminalActivity(session, projectPath, true);
+      return { sessionId: session.session_id, state };
+    }));
+    for (const result of results) {
+      if (!result) continue;
+      const { sessionId, state } = result;
+      if (state === 'running' || state === 'awaiting') terminalSessionIds.push(sessionId);
+      else if (['action_required', 'completed', 'failed', 'interrupted'].includes(state)) terminalStates[sessionId] = state;
+    }
+    return { terminalSessionIds, terminalStates };
   },
 
   /**
@@ -232,9 +308,11 @@ export const sessionsService = {
       return {
         sessionId: session.session_id,
         provider: session.provider as LLMProvider,
+        ...(session.agent_id ? { agentId: session.agent_id } : {}),
         projectId: project?.project_id ?? null,
         projectDisplayName: resolveProjectDisplayName(projectPath, project?.custom_project_name),
         sessionTitle: session.custom_name?.trim() || session.session_id,
+        ...(session.recent_topic ? { recentTopic: session.recent_topic } : {}),
         lastActivity: session.updated_at ?? session.created_at ?? null,
       };
     });
@@ -289,6 +367,7 @@ export const sessionsService = {
     provider: LLMProvider,
     projectPath: string,
     initialMessage: string,
+    agentId?: string,
   ): CreateAppSessionResult {
     const normalizedProjectPath = projectPath.trim();
     if (!normalizedProjectPath) {
@@ -297,16 +376,39 @@ export const sessionsService = {
         statusCode: 400,
       });
     }
+    if (agentId && !isWorkspaceProjectVisible(normalizedProjectPath)) {
+      throw new AppError('This project is outside the workspace scope.', { code: 'PROJECT_OUTSIDE_WORKSPACE', statusCode: 400 });
+    }
+    if (agentId && provider !== 'acp' && agentId !== provider) {
+      throw new AppError('The agent does not match the selected provider.', { code: 'INVALID_AGENT', statusCode: 400 });
+    }
 
     const sessionId = randomUUID();
+    if (provider === 'acp') {
+      const agent = agentId && resolveConversationAgent(agentId);
+      if (!agent) throw new AppError('This conversation agent is unavailable on the server.', { code: 'AGENT_UNAVAILABLE', statusCode: 400 });
+      const directory = path.join(os.homedir(), '.cloudcli', 'acp-sessions');
+      const jsonlPath = path.join(directory, `${sessionId}.jsonl`);
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      closeSync(openSync(jsonlPath, 'wx', 0o600));
+      const sessionName = initialMessage.trim() ? buildCloudCliSessionName(initialMessage) : `${agent.label} · New conversation`;
+      try {
+        sessionsDb.createAppSession(sessionId, provider, normalizedProjectPath, sessionName, { agentId: agent.id, jsonlPath });
+      } catch (error) {
+        unlinkSync(jsonlPath);
+        throw error;
+      }
+      return { sessionId, provider, projectPath: normalizedProjectPath, sessionName, agentId: agent.id };
+    }
     const sessionName = buildCloudCliSessionName(initialMessage);
-    sessionsDb.createAppSession(sessionId, provider, normalizedProjectPath, sessionName);
+    sessionsDb.createAppSession(sessionId, provider, normalizedProjectPath, sessionName, agentId ? { agentId } : undefined);
 
     return {
       sessionId,
       provider,
       projectPath: normalizedProjectPath,
       sessionName,
+      ...(agentId ? { agentId } : {}),
     };
   },
 
@@ -518,7 +620,7 @@ export const sessionsService = {
     // re-parsing the whole file per request. Cursor and OpenCode read their
     // messages from elsewhere (store.db / shared SQLite), so that file's stat
     // says nothing about their history — they stay on the direct path.
-    const transcriptPath = provider === 'claude' || provider === 'codex'
+    const transcriptPath = provider === 'claude' || provider === 'codex' || provider === 'acp'
       ? session.jsonl_path
       : null;
     const fullHistory = await sessionHistoryCache.getFullHistory({
@@ -562,6 +664,32 @@ export const sessionsService = {
     };
   },
 
+  /** Returns short user prompts for the outline without sending conversation bodies or attachments. */
+  async listQuestions(sessionId: string): Promise<Array<{ timestamp: string; summary: string }>> {
+    const { messages } = await sessionsService.fetchHistory(sessionId);
+    return messages.flatMap((message) => {
+      if (!isQuestionMessage(message)) return [];
+      const content = message.displayText ?? message.content ?? '';
+      const summary = stripCloudCliMetadataContext(content).replace(/\s+/g, ' ').trim();
+      if (summary.startsWith('[dsh-ui reply]')) return [];
+      const hasAttachments = (Array.isArray(message.images) && message.images.length > 0)
+        || (Array.isArray(message.files) && message.files.length > 0) || /<(?:images|files)_input\b/.test(content);
+      if (!summary && !hasAttachments) return [];
+      return [{ timestamp: message.timestamp, summary: summary.slice(0, 180) }];
+    });
+  },
+
+  /** Reads one bounded transcript window around a prompt, including nearby responses and tool rows. */
+  async fetchQuestionContext(sessionId: string, timestamp: string): Promise<NormalizedMessage[]> {
+    const { messages } = await sessionsService.fetchHistory(sessionId);
+    const index = messages.findIndex((message) => message.timestamp === timestamp && isQuestionMessage(message));
+    if (index < 0) {
+      throw new AppError('Question not found in this session.', { code: 'SESSION_QUESTION_NOT_FOUND', statusCode: 404 });
+    }
+    const start = Math.max(0, index - Math.floor(QUESTION_CONTEXT_ROWS / 4));
+    return messages.slice(start, start + QUESTION_CONTEXT_ROWS);
+  },
+
   /**
    * Reads what one agent of a workflow run did, for the card that opened it.
    *
@@ -590,6 +718,143 @@ export const sessionsService = {
     return activity;
   },
 
+  /** Used by provider routes to report a retained terminal's actual turn state separately from transport ownership. */
+  async getTerminalActivity(sessionId: string) {
+    const session = sessionsDb.getSessionById(sessionId) ?? sessionsDb.getSessionByProviderSessionId(sessionId);
+    if (!session || session.isArchived || !session.project_path) {
+      throw new AppError('Session was not found.', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
+    }
+    const terminalActive = isAgentTerminalActive(session.project_path, session.provider, session.session_id);
+    const [activity, terminalSnapshot] = await Promise.all([
+      readSessionTerminalActivity(session, session.project_path, terminalActive),
+      terminalActive && session.provider === 'codex' ? readAgentTerminalSnapshot(session.project_path, session.session_id) : undefined,
+    ]);
+    const saved = appConfigDb.get(`terminal-model:${session.provider_session_id ?? session.session_id}`);
+    let modelSelection = activity.modelSelection;
+    if (saved) {
+      const selection = JSON.parse(saved) as typeof modelSelection;
+      if (selection && selection.observedAt > (modelSelection?.observedAt ?? 0)) modelSelection = selection;
+    }
+    modelSelection = terminalSnapshot?.modelSelection ?? modelSelection;
+    return { ...activity, ...(modelSelection ? { modelSelection } : {}),
+      ...(terminalSnapshot?.outputPreview && ['running', 'completed', 'failed', 'interrupted'].includes(activity.state)
+        ? { outputPreview: terminalSnapshot.outputPreview } : {}), serverTime: Date.now() };
+  },
+
+  /** Cancels an observed active turn in the retained CLI for this conversation. */
+  async interruptTerminalTurn(sessionId: string) {
+    const session = sessionsDb.getSessionById(sessionId);
+    const project = session?.project_path;
+    if (!session || !project || session.isArchived
+      || !isWorkspaceSessionVisible(session.provider, project, session.agent_id)
+      || !['codex', 'claude'].includes(session.provider)) {
+      throw new AppError('Session was not found.', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
+    }
+    const { state } = await readSessionTerminalActivity(session, project,
+      isAgentTerminalActive(project, session.provider, sessionId));
+    if (state === 'running' || state === 'action_required' || state === 'awaiting') {
+      await interruptAgentTerminal(project, session.provider, sessionId);
+    }
+  },
+
+  /** Called by provider routes to report the native Codex catalog for the current session's workspace. */
+  async listTerminalModels(sessionId: string) {
+    const { projectPath } = resolveCodexTerminalSession(sessionId);
+    return { models: await codexAppServer.listTerminalModels(projectPath) };
+  },
+
+  /** Switches the server account and reconnects only the selected conversation. */
+  async switchTerminalAccount(sessionId: string, slot: string, options?: { force?: boolean }) {
+    const { session, projectPath } = resolveCodexTerminalSession(sessionId);
+    if (!session.provider_session_id || !session.jsonl_path
+      || !isWorkspaceSessionVisible(session.provider, projectPath, session.agent_id)) {
+      throw new AppError('This conversation has no native Codex history to resume.', {
+        code: 'CODEX_ACCOUNT_NATIVE_REQUIRED', statusCode: 409,
+      });
+    }
+    if (!await fsp.stat(session.jsonl_path).then(stat => stat.isFile(), () => false)) {
+      throw new AppError('This conversation has no readable native Codex history to resume.', {
+        code: 'CODEX_ACCOUNT_NATIVE_REQUIRED', statusCode: 409,
+      });
+    }
+    const force = Boolean(options?.force);
+    if (!force) {
+      const active = isAgentTerminalActive(projectPath, 'codex', session.session_id);
+      const { state } = await readSessionTerminalActivity(session, projectPath, active);
+      if (chatRunRegistry.listRunningRuns().some((run) => run.sessionId === session.session_id)
+        || ['awaiting', 'running', 'action_required'].includes(state)) {
+        throw new AppError('Wait for this turn to finish before switching accounts.', {
+          code: 'CODEX_ACCOUNT_TERMINAL_BUSY', statusCode: 409,
+        });
+      }
+    }
+    return reconnectCodexTerminal(
+      { projectPath, sessionId: session.session_id, nativeId: session.provider_session_id, force },
+      (reconnect, validate, stop) => codexAccountsService.switchAccount(slot, { reconnect, validate, stop }),
+    );
+  },
+
+  /** Called by provider routes to apply a model and effort to the active Codex process. */
+  async setTerminalModel(sessionId: string, model: string, effort?: string) {
+    const { session, projectPath } = resolveCodexTerminalSession(sessionId);
+    const catalog = await codexAppServer.listTerminalModels(projectPath);
+    const selected = catalog.find((option) => option.value === model);
+    if (!selected) {
+      throw new AppError('This model is not available in the Codex catalog.', {
+        code: 'TERMINAL_MODEL_UNAVAILABLE', statusCode: 409,
+      });
+    }
+    if (effort && !selected.effort?.values.some((option) => option.value === effort)) {
+      throw new AppError('That reasoning effort is unavailable for this model.', {
+        code: 'TERMINAL_EFFORT_UNAVAILABLE', statusCode: 409,
+      });
+    }
+    const active = isAgentTerminalActive(projectPath, 'codex', session.session_id);
+    const { state } = await readSessionTerminalActivity(session, projectPath, active);
+    if (!active || ['awaiting', 'running', 'action_required'].includes(state)) {
+      throw new AppError('Wait for the current Codex turn before switching models.', {
+        code: 'TERMINAL_MODEL_NOT_READY', statusCode: 409,
+      });
+    }
+    await switchAgentTerminalModel({ projectPath, sessionId: session.session_id, model, effort });
+    const selection = { model, ...(effort ? { effort } : {}), observedAt: Date.now() };
+    appConfigDb.set(`terminal-model:${session.provider_session_id ?? session.session_id}`, JSON.stringify(selection));
+    return selection;
+  },
+
+  /** Used by provider routes to send chat text to a canonical retained terminal without spawning another writer. */
+  async sendTerminalMessage(sessionId: string, message: string, requestId: string, attachments?: unknown, intelligentUi = false, visualLocale?: unknown): Promise<{ submittedAt: number }> {
+    const session = sessionsDb.getSessionById(sessionId) ?? sessionsDb.getSessionByProviderSessionId(sessionId);
+    if (!session || session.isArchived || !session.project_path) {
+      throw new AppError('Session was not found.', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
+    }
+    const originalPrompt = await buildTerminalAttachmentPrompt(message, attachments);
+    // Preserve the attachment suffix and the original input budget for long messages.
+    const hintedPrompt = withIntelligentUiHint(message, intelligentUi, visualLocale) + originalPrompt.slice(message.length);
+    const fitsTerminal = Buffer.byteLength(hintedPrompt.replace(/\r\n/g, '\n').trim(), 'utf8') <= MAX_TERMINAL_MESSAGE_BYTES;
+    if (!fitsTerminal && intelligentUi && getExplicitIntelligentUiRequest(message) !== undefined) {
+      throw new AppError('The /ui request is too long for the terminal. Shorten the request and try again.', {
+        code: 'TERMINAL_MESSAGE_TOO_LONG', statusCode: 400,
+      });
+    }
+    const prompt = fitsTerminal ? hintedPrompt : originalPrompt;
+    const isCodex = session.provider === 'codex';
+    const run = chatRunRegistry.getRun(session.session_id);
+    if (isCodex && run?.status === 'running') {
+      throw new AppError('The original Codex conversation is executing in another process.', {
+        code: 'CODEX_THREAD_OCCUPIED', statusCode: 409,
+      });
+    }
+    const receipt = await deliverTerminalMessageOnce({
+      projectPath: session.project_path, provider: session.provider, sessionId: session.session_id,
+      message: prompt, requestId, waitForCodexPrompt: isCodex,
+      ...(isCodex && session.provider_session_id ? { codexThreadToResume: session.provider_session_id } : {}),
+    });
+    const previous = Number(appConfigDb.get(`terminal-submission:${session.session_id}`)) || 0;
+    appConfigDb.set(`terminal-submission:${session.session_id}`, String(Math.max(previous, receipt.submittedAt)));
+    return receipt;
+  },
+
   /**
    * Resolves one session (by app id, falling back to the provider-native id)
    * to its metadata plus the owning project.
@@ -615,12 +880,16 @@ export const sessionsService = {
     return {
       sessionId: session.session_id,
       provider: session.provider as LLMProvider,
+      ...(session.agent_id ? { agentId: session.agent_id } : {}),
       summary: session.custom_name?.trim() || '',
       createdAt: session.created_at ?? null,
       updatedAt: session.updated_at ?? null,
       lastActivity: session.updated_at ?? session.created_at ?? null,
       isArchived: Boolean(session.isArchived),
+      canRestoreInWorkspace: Boolean(project && !project.isArchived && !session.isArchived
+        && isWorkspaceSessionVisible(session.provider, projectPath, session.agent_id)),
       terminalActive: Boolean(projectPath && isAgentTerminalActive(projectPath, session.provider, session.session_id)),
+      nativeSessionReady: Boolean(session.provider_session_id),
       project: project && projectPath
         ? {
             projectId: project.project_id,
@@ -656,6 +925,7 @@ export const sessionsService = {
       return {
         sessionId: session.session_id,
         provider: session.provider as LLMProvider,
+        ...(session.agent_id ? { agentId: session.agent_id } : {}),
         projectId: project?.project_id ?? null,
         projectPath,
         projectDisplayName: resolveProjectDisplayName(projectPath, project?.custom_project_name),
@@ -750,7 +1020,7 @@ export const sessionsService = {
   /**
    * Renames one session by id without requiring the caller to pass provider.
    */
-  renameSessionById(sessionId: string, summary: string): { sessionId: string; summary: string } {
+  async renameSessionById(sessionId: string, summary: string): Promise<{ sessionId: string; summary: string }> {
     const session = sessionsDb.getSessionById(sessionId);
     if (!session) {
       throw new AppError(`Session "${sessionId}" was not found.`, {
@@ -759,7 +1029,13 @@ export const sessionsService = {
       });
     }
 
-    sessionsDb.updateSessionCustomName(sessionId, summary);
+    // Commit the native name first. If Codex refuses it, do not leave a local
+    // title that disagrees with the actual thread.
+    if (session.provider === 'codex' && session.provider_session_id) {
+      await codexAppServer.setThreadName(session.provider_session_id, summary);
+    }
+    sessionsDb.updateSessionCustomName(sessionId, summary, true);
+    await broadcastSessionUpserted(sessionId, { metadataOnly: true });
     return { sessionId, summary };
   },
 };

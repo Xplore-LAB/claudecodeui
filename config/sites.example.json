@@ -1,0 +1,11 @@
+{
+  "sites": {
+    "workspace": "workspace.example.invalid",
+    "tools": "tools.example.invalid",
+    "docs": "docs.example.invalid",
+    "comfy": "comfy.example.invalid",
+    "process": "process.example.invalid",
+    "sensor": "sensor.example.invalid"
+  },
+  "androidUpdateBase": ""
+}

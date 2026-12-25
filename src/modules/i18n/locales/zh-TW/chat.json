@@ -1,10 +1,92 @@
 {
+  "subagent": {
+    "agent": "代理程式",
+    "completed": "已完成",
+    "activityCount_other": "{{count}} 則動態",
+    "progressReceived": "收到進度訊息",
+    "timeline": "執行軌跡"
+  },
+  "terminalPicker": {
+    "model": "切換模型",
+    "modelInTerminal": "在終端機選擇模型",
+    "folderTrustRequired": "Codex 正在等待你確認是否信任這個專案資料夾。請開啟終端機查看。",
+    "modelNotReady": "請等目前的回合結束，並確認終端機輸入框為空，再切換模型。",
+    "modelUnavailable": "目前的 Codex 工作階段無法使用這個模型，請選擇其他模型。",
+    "effortUnavailable": "目前的模型不支援所選的推理強度，請重新選擇。",
+    "catalogUnavailable": "暫時無法讀取 Codex 模型清單。關閉選單後重新開啟即可重試。",
+    "catalogEmpty": "目前的 Codex 設定沒有可選的模型。",
+    "modelUnconfirmed": "Codex 尚未確認模型切換，請稍後再試。",
+    "effort": "調整思考程度",
+    "failed": "無法開啟選擇器，請開啟終端機查看目前狀態。"
+  },
+  "attachmentMarkup": {
+    "title": "標註圖片",
+    "preview": "預覽 {{name}}",
+    "edit": "標註 {{name}}",
+    "remove": "移除 {{name}}",
+    "pen": "畫筆",
+    "ellipse": "圈選",
+    "rectangle": "矩形",
+    "color": "顏色",
+    "undo": "復原",
+    "cancel": "取消",
+    "apply": "套用",
+    "loadError": "無法開啟這張圖片。",
+    "saveError": "無法儲存標註後的圖片。"
+  },
+  "wechatArticle": {
+    "open": "在對話中閱讀",
+    "close": "關閉",
+    "original": "開啟原網頁",
+    "reader": "微信公眾號文章",
+    "loading": "正在載入原文…",
+    "error": "未能載入原文，可以開啟原連結。",
+    "retry": "重試"
+  },
+  "terminalAccount": {
+    "title": "切換 Codex 帳號",
+    "description": "切換後，伺服器的新連線會使用所選帳號，目前的會話會接回原紀錄。輸入框草稿會保留。",
+    "busy": "請等待目前的回合結束，並清空終端機裡尚未提交的輸入。",
+    "unlockForce": "終端機卡住了？強制重啟終端機並切換",
+    "forceUnlocked": "已開啟強制切換：點擊下方帳號會直接重啟終端機並接回原對話紀錄。",
+    "forceRetry": "強制重啟終端機並切換",
+    "loading": "正在讀取帳號…",
+    "empty": "沒有已儲存的帳號。",
+    "unavailable": "無法讀取 Codex 帳號。",
+    "serverAccount": "伺服器目前的帳號",
+    "connected": "目前的會話已重新連線，可以傳送草稿。",
+    "reconnectFailed": "伺服器帳號已切換，但會話未能重新連線。請再次選擇帳號重試。",
+    "nativeRequired": "此會話需要原生 Codex 記錄才可以重新連線。",
+    "failed": "帳號切換失敗。"
+  },
+  "terminalChat": {
+    "resumeOnSend": "傳送時接續原 Codex 對話",
+    "threadOccupied": "原對話正由另一個 Codex 程序開啟。請結束原程序或等它釋放對話後重試，草稿仍在。",
+    "sessionStatus": "會話狀態",
+    "currentStatus": "目前狀態",
+    "workspace": "工作區",
+    "contextUsed": "上下文已用",
+    "quotaWindow": "帳號額度剩餘（{{hours}} 小時）",
+    "quotaUnavailable": "暫無額度資料",
+    "quotaLoading": "正在查詢額度…",
+    "retry": "重試",
+    "checkAgain": "重新檢查",
+    "noFinalReply": "本輪未收到最終回覆", "lastCompletedStep": "最近完成：{{step}}", "lastStep": "最後一步：{{step}}",
+    "completedShort": "已完成",
+    "tooManyAttachments": "每則訊息最多加入 10 個附件。",
+    "attachmentHint": "加入附件（最多 10 個，不限單個檔案大小）",
+    "removeAttachment": "移除 {{name}}","delivery": {"sending": "傳送中…", "delivered": "已送達"}, "unconfirmedDelivery": "暫未確認送達，內容已保留。請先檢查對話；重試會沿用原請求，不會自動重送。","states": {"action_required": "需要你確認","sending": "正在傳送…", "awaiting": "已送達，等待 AI 處理…", "running": "AI 正在處理…", "completed": "本輪回覆已完成", "interrupted": "本輪已中斷，可繼續輸入", "failed": "本輪處理失敗，可繼續輸入", "stopped": "原終端已退出", "offline": "連線中斷，正在恢復狀態…", "unknown": "處理狀態待確認", "unconfirmed": "暫未確認開始處理"},"delivered": "已送入目前對話，等待新進展…", "failed": "傳送失敗，輸入內容已保留。"},
+  "turnTiming": { "elapsed": "已用時", "waiting": "已等待", "total": "總耗時" },
+  "terminalProgressSync": "終端進展自動同步到此對話",
+  "openTerminal": "開啟終端",
   "codeBlock": {
     "copy": "複製",
     "copied": "已複製",
     "copyCode": "複製程式碼"
   },
   "copyMessage": {
+    "copying": "正在複製…",
+    "failed": "複製失敗，請重試",
     "copy": "複製訊息",
     "copied": "訊息已複製",
     "selectFormat": "選擇複製格式",
@@ -114,9 +196,16 @@
   "input": {
     "placeholder": "輸入 / 叫用指令，@ 選取檔案，或向 {{provider}} 提問...",
     "placeholderDefault": "輸入您的訊息...",
+    "startAgentConversation": "傳送訊息給 {{agent}}，開始這段對話。",
     "disabled": "輸入已停用",
     "attachFiles": "附加檔案",
+    "attachPhotos": "從相簿選擇",
     "attachImages": "附加圖片",
+    "textAttachmentHint": "傳送時會將完整文字附為 TXT 檔案。",
+    "textAttachmentMessage": "請讀取 message.txt 中的完整訊息，並按其中的要求處理。",
+    "textAttachmentTooLarge": "草稿超過 1 MB。請分段傳送或直接上傳檔案。",
+    "textAttachmentNeedsSlot": "自動產生的 TXT 需要一個附件名額。請移除一個附件，或縮短正文。",
+    "textAttachmentUploadFailed": "TXT 附件上傳失敗，草稿仍在輸入框中。",
     "send": "傳送",
     "stop": "停止",
     "hintText": {
@@ -183,6 +272,15 @@
     "pressToSearch": "按 <kbd>{{shortcut}}</kbd> 搜尋工作階段、檔案和提交",
     "chooseModelDescriptionCustomOnly": "{{providers, list}} 僅列出您的模型"
   },
+  "questionNavigation": {
+    "title": "提問導覽",
+    "attachment": "附件訊息",
+    "loading": "正在載入提問目錄…",
+    "retry": "提問目錄載入失敗，點此重試",
+    "jumpError": "無法開啟這則提問，點選可重試。",
+    "context": "歷史片段",
+    "latest": "回到最新"
+  },
   "session": {
     "continue": {
       "title": "繼續您的對話",
@@ -230,6 +328,7 @@
     "startSession": "啟動新的 Claude 工作階段",
     "resumeSession": "恢復工作階段：{{displayName}}...",
     "runCommand": "在 {{projectName}} 中執行 {{command}}",
+    "openAgent": "在 {{projectName}} 中開啟 {{agent}}",
     "startCli": "在 {{projectName}} 中啟動 Claude CLI",
     "defaultCommand": "指令"
   },
@@ -267,11 +366,27 @@
     "nextTaskPrompt": "開始下一個任務"
   },
   "message": {
+    "quoteReply": "引用整則回覆",
+    "quoteSelection": "引用選取的文字",
     "editAndResend": "編輯並重新傳送",
     "forkFromHere": "從此處分支",
     "answeredBy": "由 {{model}} 回答"
   },
   "composer": {
+    "model": "模型",
+    "reasoning": "推理強度",
+    "effortDefault": "預設",
+    "loadingModels": "正在載入模型…",
+    "efforts": {
+      "none": "無",
+      "minimal": "最低",
+      "low": "低",
+      "medium": "中",
+      "high": "高",
+      "xhigh": "極高",
+      "max": "最高",
+      "ultra": "超高"
+    },
     "editing": {
       "title": "正在取代先前的訊息",
       "filesNotReverted": "已修改的檔案不會還原",
@@ -319,5 +434,23 @@
     "customModelsOnlyHint": "在所有模型選擇器中隱藏 {{provider}} 的內建模型，並將您的第一個模型設為預設模型。在您新增模型之前，內建模型仍會顯示。",
     "builtInModelsHidden": "開啟「僅使用我的模型」時，這些模型不會出現在模型選擇器中。",
     "customModelsOnlyFailed": "無法變更此設定。"
+  },
+  "intelligentUi": {
+    "select": "請選擇",
+    "addToDraft": "填入草稿",
+    "added": "已填入草稿，檢查後即可傳送。",
+    "unavailable": "目前草稿空間不足，無法填入表單結果。",
+    "barSelection": "{{label}} · 共 {{total}} 項，排第 {{rank}}",
+    "copyMetric": "複製{{label}}",
+    "copyValue": "複製數值",
+    "copiedMetric": "已複製{{label}}",
+    "copyFailed": "無法複製該數值",
+    "filterRows": "篩選表格",
+    "noMatchingRows": "沒有符合條件的列",
+    "exportCsv": "匯出 CSV",
+    "exportMermaid": "匯出 Mermaid",
+    "exportSvg": "匯出 SVG",
+    "exportVisio": "匯出 Visio（.vsdx）",
+    "exportFailed": "匯出失敗"
   }
 }

@@ -6,12 +6,26 @@ import type { Project,CodeEditorDiffInfo,CodeEditorFile } from '@/shared/types';
 
 type UseEditorSidebarOptions = {
   selectedProject: Project | null;
+  projects?: Project[];
   isMobile: boolean;
   initialWidth?: number;
 };
 
+function getFileProject(filePath: string, selectedProject: Project | null, projects?: Project[]) {
+  const normalize = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '');
+  const target = normalize(filePath);
+  if (!/^(\/|[A-Za-z]:\/)/.test(target)) return selectedProject;
+
+  const rootOf = (project: Project) => normalize(project.fullPath || project.path || '');
+  const contains = (project: Project) => target.startsWith(rootOf(project) + '/')
+    && Boolean(project.fullPath || project.path);
+  if (selectedProject && contains(selectedProject)) return selectedProject;
+  return projects?.filter(contains).sort((a, b) => rootOf(b).length - rootOf(a).length)[0] ?? selectedProject;
+}
+
 export const useEditorSidebar = ({
   selectedProject,
+  projects,
   isMobile,
   initialWidth = 600,
 }: UseEditorSidebarOptions) => {
@@ -46,10 +60,11 @@ export const useEditorSidebar = ({
       // Only the open file of the same project (nested projects share absolute
       // paths) without a diff payload reuses the buffer; any other open reloads
       // it and would lose unsaved edits, so it asks like closing does.
+      const projectId = getFileProject(filePath, selectedProject, projects)?.projectId;
       const openFile = editingFileRef.current;
       const reusesBuffer = openFile !== null
         && openFile.path === filePath
-        && openFile.projectId === selectedProject?.projectId
+        && openFile.projectId === projectId
         && !openFile.diffInfo
         && !diffInfo;
       if (
@@ -71,19 +86,24 @@ export const useEditorSidebar = ({
         path: filePath,
         // DB projectId is forwarded to the editor so it can read/save files
         // via `/api/file-tree/projects/:projectId/file` endpoints.
-        projectId: selectedProject?.projectId,
+        projectId,
         diffInfo,
         line,
       });
       return true;
     },
-    [selectedProject?.projectId, t],
+    [projects, selectedProject, t],
   );
 
   const handleCloseEditor = useCallback(() => {
+    hasUnsavedChangesRef.current = false;
     setEditingFile(null);
     setEditorExpanded(false);
   }, []);
+
+  const canCloseEditor = useCallback(() => (
+    !hasUnsavedChangesRef.current || window.confirm(t('unsavedChanges.confirmClose'))
+  ), [t]);
 
   const handleToggleEditorExpand = useCallback(() => {
     setEditorExpanded((previous) => !previous);
@@ -177,6 +197,7 @@ export const useEditorSidebar = ({
     resizeHandleRef,
     handleFileOpen,
     handleCloseEditor,
+    canCloseEditor,
     handleToggleEditorExpand,
     handleResizeStart,
     handleUnsavedChangesChange,

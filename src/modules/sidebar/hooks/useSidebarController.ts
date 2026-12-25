@@ -4,7 +4,7 @@ import type { TFunction } from 'i18next';
 import { api } from '@/shared/api';
 import { subscribeToUserPreferences } from '@/shared/userSettings';
 import { usePaletteOps } from '@/modules/command-palette';
-import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, SearchProgress, ActiveSidebarRename, PendingSidebarDeletion, SessionTitleSearchResult, SessionWithProvider, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
+import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, RecentConversationsApiPayload, SearchProgress, ActiveSidebarRename, PendingSidebarDeletion, SessionTitleSearchResult, SessionWithProvider, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
 import {
   filterProjects,
   getAllSessions,
@@ -28,15 +28,6 @@ type ArchivedProjectsApiPayload = {
   success?: boolean;
   data?: {
     projects?: ArchivedProjectListItem[];
-  };
-};
-
-type RecentConversationsApiPayload = {
-  success?: boolean;
-  data?: {
-    conversations?: RecentConversationListItem[];
-    total?: number;
-    hasMore?: boolean;
   };
 };
 
@@ -341,30 +332,28 @@ export function useSidebarController({
   // returned as-is when no session carries a different custom name, so
   // unrelated `projects` updates do not re-render the list, and an empty
   // summary never overwrites the id the server shows for an unnamed session.
-  const recentConversationsWithCurrentTitles = useMemo(() => {
+  const recentConversationsWithCurrentMetadata = useMemo(() => {
     if (recentConversations.length === 0) {
       return recentConversations;
     }
 
-    // Trimmed, because that is how the server derives a row's `sessionTitle`.
-    const summaryBySessionId = new Map<string, string>();
+    const sessionsById = new Map<string, ProjectSession>();
     for (const project of projects) {
       for (const session of project.sessions ?? []) {
-        const summary = typeof session.summary === 'string' ? session.summary.trim() : '';
-        if (summary) {
-          summaryBySessionId.set(session.id, summary);
-        }
+        sessionsById.set(session.id, session);
       }
     }
 
     let changed = false;
     const next = recentConversations.map((conversation) => {
-      const summary = summaryBySessionId.get(conversation.sessionId);
-      if (summary === undefined || summary === conversation.sessionTitle) {
+      const session = sessionsById.get(conversation.sessionId);
+      const sessionTitle = session?.summary?.trim() || conversation.sessionTitle;
+      const recentTopic = session?.recentTopic === undefined ? conversation.recentTopic : session.recentTopic;
+      if (sessionTitle === conversation.sessionTitle && recentTopic === conversation.recentTopic) {
         return conversation;
       }
       changed = true;
-      return { ...conversation, sessionTitle: summary };
+      return { ...conversation, sessionTitle, recentTopic };
     });
     return changed ? next : recentConversations;
   }, [projects, recentConversations]);
@@ -526,6 +515,7 @@ export function useSidebarController({
         titleResults: [...titleResults],
         totalMatches,
         query,
+        failed: true,
       });
     });
 
@@ -1087,6 +1077,8 @@ export function useSidebarController({
     const sessionPayload: ProjectSession = {
       id: session.sessionId,
       summary: session.sessionTitle,
+      ...(session.agentId ? { agentId: session.agentId } : {}),
+      isArchived: true,
       __provider: session.provider,
       __projectId: matchingProject?.projectId ?? session.projectId ?? undefined,
     };
@@ -1262,7 +1254,7 @@ export function useSidebarController({
     archivedSessions: filteredArchivedSessions,
     archivedSessionsCount: archivedProjects.length + archivedSessions.length,
     isArchivedSessionsLoading,
-    recentConversations: recentConversationsWithCurrentTitles,
+    recentConversations: recentConversationsWithCurrentMetadata,
     recentConversationsTotal,
     recentConversationsHasMore,
     isRecentConversationsLoading,

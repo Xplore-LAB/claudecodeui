@@ -8,6 +8,8 @@ import type { ServerEvent } from '@/shared/types';
 
 type ServerEventListener = (event: ServerEvent) => void;
 
+const HANDSHAKE_TIMEOUT_MS = 15000;
+const RECONNECT_DELAY_MS = 3000;
 /**
  * Where the chat socket stands. `connecting` covers a handshake the provider
  * started on purpose (after sign-in, or with a refreshed token) and the time
@@ -75,6 +77,8 @@ const useWebSocketProviderState = (): WebSocketContextType => {
   // not read as a lost connection, or every page load would flash the indicator.
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const handshakeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const releaseSocketRef = useRef<(() => void) | null>(null);
   const { isLoading: isAuthLoading, token, user } = useAuth();
 
   const dispatch = useCallback((event: ServerEvent) => {
@@ -92,6 +96,22 @@ const useWebSocketProviderState = (): WebSocketContextType => {
   const connect = useCallback(function connect() {
     if (unmountedRef.current) return; // Prevent connection if unmounted
     if (!IS_PLATFORM && (isAuthLoading || !user)) return;
+    // Online/visibility events and retries may arrive together. Only one socket
+    // may own the stream, including while its handshake is still pending.
+    if (wsRef.current) return;
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+    if (navigator.onLine === false) {
+      setConnectionStatus('disconnected');
+      return;
+    }
+    const scheduleReconnect = () => {
+      if (unmountedRef.current || navigator.onLine === false) return;
+      if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = setTimeout(connect, RECONNECT_DELAY_MS);
+    };
     try {
       // Construct WebSocket URL
       const wsUrl = buildWebSocketUrl(token);
@@ -103,7 +123,33 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       // their handshake completes with stale credentials.
       wsRef.current = websocket;
 
+      const releaseSocket = () => {
+        if (wsRef.current !== websocket) return;
+        if (handshakeTimeoutRef.current) {
+          clearTimeout(handshakeTimeoutRef.current);
+          handshakeTimeoutRef.current = null;
+        }
+        // Retire handlers before closing: a stalled browser handshake may take
+        // arbitrarily long to emit close, or deliver a late open/message.
+        websocket.onopen = null;
+        websocket.onmessage = null;
+        websocket.onclose = null;
+        websocket.onerror = null;
+        wsRef.current = null;
+        releaseSocketRef.current = null;
+        setConnectionStatus('disconnected');
+        scheduleReconnect();
+        websocket.close();
+      };
+      releaseSocketRef.current = releaseSocket;
+      handshakeTimeoutRef.current = setTimeout(releaseSocket, HANDSHAKE_TIMEOUT_MS);
+
       websocket.onopen = () => {
+        if (wsRef.current !== websocket) return;
+        if (handshakeTimeoutRef.current) {
+          clearTimeout(handshakeTimeoutRef.current);
+          handshakeTimeoutRef.current = null;
+        }
         setConnectionStatus('connected');
         if (hasConnectedRef.current) {
           // This is a reconnect — signal so components can catch up on missed messages
@@ -113,6 +159,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       };
 
       websocket.onmessage = (event) => {
+        if (wsRef.current !== websocket) return;
         try {
           const data = JSON.parse(event.data) as ServerEvent;
           dispatch(data);
@@ -121,29 +168,17 @@ const useWebSocketProviderState = (): WebSocketContextType => {
         }
       };
 
-      websocket.onclose = () => {
-        if (wsRef.current !== websocket) {
-          return;
-        }
-        // Also reached when the very first attempt fails, which is a lost
-        // connection too. The effect cleanup detaches this handler before
-        // closing a socket on purpose, so a token refresh never gets here.
-        setConnectionStatus('disconnected');
-        wsRef.current = null;
-
-        // Attempt to reconnect after 3 seconds
-        reconnectTimeoutRef.current = setTimeout(() => {
-          if (unmountedRef.current) return; // Prevent reconnection if unmounted
-          connect();
-        }, 3000);
-      };
+      websocket.onclose = releaseSocket;
 
       websocket.onerror = (error) => {
         console.error('WebSocket error:', error);
+        releaseSocket();
       };
 
     } catch (error) {
       console.error('Error creating WebSocket connection:', error);
+      setConnectionStatus('disconnected');
+      scheduleReconnect();
     }
   }, [dispatch, isAuthLoading, token, user]); // reconnect with current authentication state
 
@@ -160,11 +195,36 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       return undefined;
     }
     connect();
+    // Browsers throttle timers in the background. Resume a dropped connection
+    // immediately when the device regains network or the page becomes visible.
+    const resumeConnection = () => {
+      if (document.visibilityState !== 'hidden') connect();
+    };
+    const handleOffline = () => {
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
+      }
+      if (releaseSocketRef.current) releaseSocketRef.current();
+      else setConnectionStatus('disconnected');
+    };
+    window.addEventListener('online', resumeConnection);
+    window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', resumeConnection);
 
     return () => {
       unmountedRef.current = true;
+      releaseSocketRef.current = null;
+      window.removeEventListener('online', resumeConnection);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', resumeConnection);
+      if (handshakeTimeoutRef.current) {
+        clearTimeout(handshakeTimeoutRef.current);
+        handshakeTimeoutRef.current = null;
+      }
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
       }
       const activeSocket = wsRef.current;
       if (activeSocket) {

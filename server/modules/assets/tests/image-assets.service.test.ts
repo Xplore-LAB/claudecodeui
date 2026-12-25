@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { normalizeUploadedFilename } from '@/shared/utils.js';
+
 import {
   buildStoredAttachmentRecords,
   buildStoredImageRecords,
@@ -71,4 +73,14 @@ test('resolveAttachmentAssetFile uses the same direct-child boundary', () => {
     path.join(path.resolve(ASSETS_DIR), '123-notes.txt'),
   );
   assert.equal(resolveAttachmentAssetFile('../notes.txt'), null);
+});
+
+
+test('upload filename decoding recovers browser UTF-8 and preserves Unicode and Latin-1 names', () => {
+  for (const filename of ['测试论文.pdf', '图片😀.png', 'résumé.pdf']) {
+    assert.equal(normalizeUploadedFilename(Buffer.from(filename, 'utf8').toString('latin1')), filename);
+    assert.equal(normalizeUploadedFilename(filename), filename);
+  }
+  assert.equal(normalizeUploadedFilename('plain.txt'), 'plain.txt');
+  assert.equal(normalizeUploadedFilename('caf\u00e9.txt'), 'caf\u00e9.txt');
 });

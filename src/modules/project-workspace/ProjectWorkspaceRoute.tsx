@@ -1,6 +1,7 @@
 import { memo } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useHref, useNavigate, useParams } from 'react-router-dom';
 
+import { useAuth } from '@/modules/auth';
 import { PaletteOpsProvider } from '@/modules/command-palette';
 import { ProjectsStateProvider } from '@/modules/project-workspace/context/ProjectsStateContext';
 import {
@@ -27,8 +28,15 @@ export default function ProjectWorkspaceRoute() {
 
 function ProjectWorkspaceRouteContent() {
   const navigate = useNavigate();
+  const homeHref = useHref('/');
+  const { user } = useAuth();
+  const account = user ? ['user', user.id ?? user.username] : ['platform'];
+  const lastSessionStorageKey = `cloudcli:last-opened-session:${JSON.stringify([homeHref, ...account])}`;
   const { sessionId } = useParams<{ sessionId?: string }>();
-  const { isMobile } = useDeviceSettings({ trackPWA: false });
+  // Switch to the drawer workspace on narrow tablets as well. At 768–1023px,
+  // keeping the project/session sidebar docked leaves too little room for the
+  // active conversation or embedded tools.
+  const { isMobile } = useDeviceSettings({ mobileBreakpoint: 1024, trackPWA: false });
   const { ws, sendMessage, subscribe } = useWebSocket();
   const { isSessionProcessing } = useSessionProtectionActions();
 
@@ -37,6 +45,7 @@ function ProjectWorkspaceRouteContent() {
   return (
     <ProjectsStateProvider
       sessionId={sessionId}
+      lastSessionStorageKey={lastSessionStorageKey}
       navigate={navigate}
       subscribe={subscribe}
       isMobile={isMobile}

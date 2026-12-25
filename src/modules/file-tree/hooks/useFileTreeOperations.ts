@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import JSZip from 'jszip';
 
-import { api } from '@/shared/api';
+import { api, readWorkspaceDownload } from '@/shared/api';
 import type { FileTreeNode,Project } from '@/shared/types';
 
 // Invalid filename characters
@@ -265,8 +265,7 @@ export function useFileTreeOperations({
   const downloadSingleFile = useCallback(async (item: FileTreeNode) => {
     if (!selectedProject) return;
 
-    // Use the binary streaming endpoint so downloads preserve raw bytes.
-    const response = await api.readFileBlob(selectedProject.projectId, item.path);
+    const response = await readWorkspaceDownload(selectedProject.projectId, item.path);
 
     if (!response.ok) {
       throw new Error('Failed to download file');

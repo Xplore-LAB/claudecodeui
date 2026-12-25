@@ -15,11 +15,18 @@ import type { CodeEditorFile } from '@/shared/types';
  * wrappers around it change.
  */
 
+const readFileBlob = vi.fn();
+vi.mock('mammoth', () => ({
+  convertToHtml: async ({ arrayBuffer }: { arrayBuffer: ArrayBuffer }) => ({
+    value: '<p>' + new TextDecoder().decode(arrayBuffer) + '</p>',
+  }),
+}));
+
 const readFile = vi.fn(async () => ({ ok: true, json: async () => ({ content: 'hello' }) }));
 const saveFile = vi.fn(async () => ({ ok: true, json: async () => ({ success: true }) }));
 
 vi.mock('@/shared/api', () => ({
-  api: { readFile, saveFile },
+  api: { readFile, readFileBlob, saveFile },
   readApiJson: async (response: { json: () => Promise<unknown> }) => response.json(),
 }));
 
@@ -83,10 +90,10 @@ globalThis.ResizeObserver = class {
 
 const onUnsavedChangesChange = vi.fn();
 
-const sidebar = (isMobile: boolean) => (
+const sidebar = (isMobile: boolean, currentFile = file) => (
   <div>
     <EditorSidebar
-      editingFile={file}
+      editingFile={currentFile}
       isMobile={isMobile}
       editorExpanded={false}
       editorWidth={600}
@@ -204,4 +211,28 @@ test('an editor opened on mobile is floating from the start', async () => {
   assert.ok(isFloating(container));
   assert.equal(isDocked(), false);
   assert.equal(toolbarPanels.at(-1)?.isSidebar, false);
+});
+
+test('refresh reads updated text at the same path and protects unsaved changes', async () => {
+  await renderSidebar();
+  readFile.mockResolvedValueOnce({ ok: true, json: async () => ({ content: 'latest' }) });
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh file' }));
+  const editor = await screen.findByTestId<HTMLTextAreaElement>('editor');
+  await waitFor(() => assert.equal(editor.value, 'latest'));
+  typeInto(editor, 'draft');
+  const refresh = screen.getByRole<HTMLButtonElement>('button', { name: 'Refresh file' });
+  assert.ok(refresh.disabled);
+  fireEvent.click(refresh);
+  assert.equal(editor.value, 'draft');
+});
+
+test('refresh replaces the open Word preview with new bytes from the same file', async () => {
+  const word = { name: '综述.docx', path: '/repo/综述.docx', projectId: 'p1' };
+  readFileBlob.mockResolvedValueOnce(new Response('old report')).mockResolvedValueOnce(new Response('updated report'));
+  render(sidebar(false, word));
+  await waitFor(() => assert.match(screen.getByTitle(word.name).getAttribute('srcdoc') ?? '', /old report/));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh file' }));
+  await waitFor(() => assert.match(screen.getByTitle(word.name).getAttribute('srcdoc') ?? '', /updated report/));
+  assert.equal(readFileBlob.mock.calls.length, 2);
+  assert.deepEqual(readFileBlob.mock.calls[1].slice(0, 2), [word.projectId, word.path]);
 });

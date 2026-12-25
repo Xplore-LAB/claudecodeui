@@ -12,6 +12,7 @@ type AuthDependencies = {
     hasUsers(): boolean;
     createUser(username: string, passwordHash: string): AuthUser;
     getUserByUsername(username: string): AuthLoginUser | undefined;
+    getFirstUser(): AuthUser | undefined;
     updateLastLogin(userId: number): void;
   };
   transaction: {
@@ -22,6 +23,7 @@ type AuthDependencies = {
   hashPassword(password: string): Promise<string>;
   comparePassword(password: string, passwordHash: string): Promise<boolean>;
   generateToken(user: AuthUser): string;
+  accessKeyHash?: string;
 };
 
 function numericUserId(userId: number | bigint): number {
@@ -36,15 +38,20 @@ function isUniqueConstraintError(error: unknown): boolean {
 }
 
 /**
- * Creates the Auth application service around explicit persistence, crypto,
- * transaction, and token dependencies.
+ * Used by auth.module and auth tests to assemble authentication around explicit
+ * persistence, crypto, transaction, and token dependencies.
  */
 export function createAuthService(dependencies: AuthDependencies) {
+  // Limit failed key guesses before doing expensive bcrypt work. Entries expire
+  // and the map is bounded so unauthenticated clients cannot grow it forever.
+  const keyAttempts = new Map<string, { count: number; resetsAt: number }>();
+
   return {
     getStatus() {
       return {
         needsSetup: !dependencies.users.hasUsers(),
         isAuthenticated: false,
+        accessKeyEnabled: Boolean(dependencies.accessKeyHash),
       };
     },
 
@@ -118,6 +125,55 @@ export function createAuthService(dependencies: AuthDependencies) {
         });
       }
 
+      dependencies.users.updateLastLogin(numericUserId(user.id));
+      return {
+        success: true,
+        user: { id: user.id, username: user.username },
+        token: dependencies.generateToken(user),
+      };
+    },
+
+    async loginWithAccessKey(accessKeyInput: unknown, clientId = 'local') {
+      if (!dependencies.accessKeyHash) {
+        throw new AppError('Access key login is not enabled', {
+          code: 'AUTH_ACCESS_KEY_DISABLED', statusCode: 403,
+        });
+      }
+      if (typeof accessKeyInput !== 'string' || !accessKeyInput || accessKeyInput.length > 128) {
+        throw new AppError('A valid access key is required', {
+          code: 'AUTH_ACCESS_KEY_REQUIRED', statusCode: 400,
+        });
+      }
+
+      const now = Date.now();
+      for (const [id, attempt] of keyAttempts) {
+        if (attempt.resetsAt <= now) keyAttempts.delete(id);
+      }
+      const attempt = keyAttempts.get(clientId);
+      if ((attempt && attempt.count >= 10) || (!attempt && keyAttempts.size >= 1000)) {
+        throw new AppError('Too many access key attempts. Please try again later.', {
+          code: 'AUTH_ACCESS_KEY_RATE_LIMITED', statusCode: 429,
+        });
+      }
+      keyAttempts.set(clientId, {
+        count: (attempt?.count ?? 0) + 1,
+        resetsAt: attempt?.resetsAt ?? now + 15 * 60 * 1000,
+      });
+
+      const validKey = await dependencies.comparePassword(accessKeyInput, dependencies.accessKeyHash);
+      if (!validKey) {
+        throw new AppError('Invalid access key', {
+          code: 'AUTH_ACCESS_KEY_INVALID', statusCode: 401,
+        });
+      }
+      const user = dependencies.users.getFirstUser();
+      if (!user) {
+        throw new AppError('Set up an account before using access key login', {
+          code: 'AUTH_USER_REQUIRED', statusCode: 503,
+        });
+      }
+
+      keyAttempts.delete(clientId);
       dependencies.users.updateLastLogin(numericUserId(user.id));
       return {
         success: true,

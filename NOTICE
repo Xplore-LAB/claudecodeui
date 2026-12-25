@@ -11,3 +11,11 @@ Contributions by Siteboon AI B.V. prior to commit 004135ef were originally
 published under GPL-3.0 and are hereby relicensed to AGPL-3.0-or-later.
 Contributions by other authors prior to that commit remain under GPL-3.0
 and are incorporated into this work as permitted by GPL-3.0 Section 13.
+
+The paper reader uses React-PDF (MIT) and Mozilla PDF.js (Apache-2.0).
+Their license texts are included in public/paper-reader-licenses.txt.
+
+DSH Go Plugin Kit's bounded arithmetic evaluator is redistributed under MIT.
+Upstream: https://github.com/ccch1mneyyy/dsh-Go/blob/2068c27ec3b9022d18f08adbba4abf9564d905a4/sdk/plugin-kit/lib/formula.js
+Copyright (c) 2026 DSH-TUI (ccch1mneyyy)
+See vendor/dsh-go-plugin-kit/LICENSE.

@@ -28,9 +28,9 @@ export default function ShellConnectionOverlay({
     : 'absolute inset-0 z-20 flex items-center justify-center bg-card/90 p-6';
   if (mode === 'loading') {
     return (
-      <div className="absolute inset-0 z-20 flex items-center justify-center bg-card/90">
+      <div role="status" aria-atomic="true" className="absolute inset-0 z-20 flex items-center justify-center bg-card/90">
         <div className="inline-flex items-center gap-2 text-sm font-medium text-foreground">
-          <Loader2 className="h-4 w-4 animate-spin text-blue-600 dark:text-blue-300" aria-hidden="true" />
+          <Loader2 className="h-4 w-4 animate-spin text-blue-600 dark:text-blue-300 motion-reduce:animate-none" aria-hidden="true" />
           <span>{loadingLabel}</span>
         </div>
       </div>
@@ -44,7 +44,7 @@ export default function ShellConnectionOverlay({
           <button
             type="button"
             onClick={onConnect}
-            className="pointer-events-auto inline-flex min-h-12 w-full max-w-xs cursor-pointer items-center justify-center gap-2 rounded-md bg-emerald-600 px-5 py-3 text-base font-semibold text-white shadow-lg shadow-emerald-950/30 transition-colors hover:bg-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-300 focus:ring-offset-2 focus:ring-offset-card active:bg-emerald-700"
+            className="cloudcli-button pointer-events-auto inline-flex min-h-12 w-full max-w-xs cursor-pointer items-center justify-center gap-2 rounded-md bg-emerald-600 px-5 py-3 text-base font-semibold text-white shadow-lg shadow-emerald-950/30 transition-colors hover:bg-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-300 focus:ring-offset-2 focus:ring-offset-card active:bg-emerald-700"
             title={connectTitle}
           >
             <RotateCcw className="h-4 w-4" aria-hidden="true" />
@@ -57,10 +57,10 @@ export default function ShellConnectionOverlay({
   }
 
   return (
-    <div className={containerClass}>
+    <div role="status" aria-atomic="true" className={containerClass}>
       <div className="flex w-full max-w-md flex-col items-center gap-3 text-center">
         <div className="flex items-center justify-center gap-3 text-yellow-700 dark:text-yellow-300">
-          <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+          <Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
           <span className="text-base font-medium">{connectingLabel}</span>
         </div>
         <p className="max-w-md break-words px-2 text-sm leading-6 text-muted-foreground">{description}</p>

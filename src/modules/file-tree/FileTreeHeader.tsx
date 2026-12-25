@@ -1,10 +1,10 @@
 import { useRef } from 'react';
 import type { ChangeEvent } from 'react';
-import { ChevronDown, Eye, FileText, FolderPlus, List, Loader2, RefreshCw, Search, TableProperties, Upload, X } from 'lucide-react';
+import { Check, ChevronsDownUp, Ellipsis, Eye, FileText, FolderPlus, List, Loader2, RefreshCw, Search, TableProperties, Upload, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { Button, Input } from '@/shared/ui';
-import { cn } from '@/shared/utils';
+import { ActionMenu, Button, Input } from '@/shared/ui';
+import type { ActionMenuItem } from '@/shared/ui/ActionMenu';
 import { MAX_FILE_UPLOAD_SIZE_LABEL } from '@/shared/constants';
 import type { FileTreeViewMode } from '@/shared/types';
 
@@ -20,11 +20,16 @@ type FileTreeHeaderProps = {
   onRefresh?: () => void;
   onCollapseAll?: () => void;
   // Loading state
-  loading?: boolean;
   operationLoading?: boolean;
   isUploading?: boolean;
   uploadProgress?: number | null;
 };
+
+const VIEW_MODES = [
+  { mode: 'simple', label: 'fileTree.simpleView', icon: List },
+  { mode: 'compact', label: 'fileTree.compactView', icon: Eye },
+  { mode: 'detailed', label: 'fileTree.detailedView', icon: TableProperties },
+] as const;
 
 /** Rendered by FileTree to host the search box, view-mode switch and the create/upload/refresh/collapse actions. */
 export default function FileTreeHeader({
@@ -37,13 +42,18 @@ export default function FileTreeHeader({
   onUploadFiles,
   onRefresh,
   onCollapseAll,
-  loading,
   operationLoading,
   isUploading,
   uploadProgress,
 }: FileTreeHeaderProps) {
   const { t } = useTranslation();
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  const currentView = VIEW_MODES.find(({ mode }) => mode === viewMode) ?? VIEW_MODES[2];
+  const actions: ActionMenuItem[] = [];
+  if (onNewFile) actions.push({ key: 'newFile', label: t('fileTree.context.newFile'), icon: FileText, onSelect: onNewFile });
+  if (onNewFolder) actions.push({ key: 'newFolder', label: t('fileTree.context.newFolder'), icon: FolderPlus, onSelect: onNewFolder });
+  if (onCollapseAll) actions.push({ key: 'collapse', label: t('fileTree.collapseAll'), icon: ChevronsDownUp, onSelect: onCollapseAll });
+  const uploadLabel = t('fileTree.uploadFiles', 'Upload files (max {{size}} each)', { size: MAX_FILE_UPLOAD_SIZE_LABEL });
 
   const handleUploadInputChange = (event: ChangeEvent<HTMLInputElement>) => {
     const { files } = event.target;
@@ -54,166 +64,96 @@ export default function FileTreeHeader({
   };
 
   return (
-    <div className="space-y-2 border-b border-border px-3 pb-2 pt-3">
-      {/* Title and Toolbar */}
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-medium text-foreground">{t('fileTree.files')}</h3>
-        <div className="flex items-center gap-0.5">
-          {/* Action buttons */}
-          {onUploadFiles && (
-            <>
-              <input
-                ref={uploadInputRef}
-                type="file"
-                multiple
-                className="hidden"
-                onChange={handleUploadInputChange}
-                tabIndex={-1}
-                aria-hidden="true"
-              />
-              <Button
-                variant="ghost"
-                size="sm"
-                className="relative h-7 w-7 p-0"
-                onClick={() => uploadInputRef.current?.click()}
-                title={
-                  isUploading
-                    ? t('fileTree.uploadingFiles', 'Uploading files')
-                    : t('fileTree.uploadFiles', 'Upload files (max {{size}} each)', {
-                        size: MAX_FILE_UPLOAD_SIZE_LABEL,
-                      })
-                }
-                aria-label={t('fileTree.uploadFiles', 'Upload files (max {{size}} each)', {
-                  size: MAX_FILE_UPLOAD_SIZE_LABEL,
-                })}
-                disabled={operationLoading}
-              >
-                {isUploading ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Upload className="h-3.5 w-3.5" />
-                )}
-                {isUploading && typeof uploadProgress === 'number' && (
-                  <span className="absolute bottom-0.5 left-1/2 h-0.5 w-4 -translate-x-1/2 overflow-hidden rounded-full bg-primary/20">
-                    <span
-                      className="block h-full rounded-full bg-primary transition-[width] duration-150"
-                      style={{ width: `${uploadProgress}%` }}
-                    />
-                  </span>
-                )}
-              </Button>
-            </>
-          )}
-          {onNewFile && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 w-7 p-0"
-              onClick={onNewFile}
-              title={t('fileTree.newFile', 'New File (Cmd+N)')}
-              aria-label={t('fileTree.newFile', 'New File (Cmd+N)')}
-              disabled={operationLoading}
-            >
-              <FileText className="h-3.5 w-3.5" />
-            </Button>
-          )}
-          {onNewFolder && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 w-7 p-0"
-              onClick={onNewFolder}
-              title={t('fileTree.newFolder', 'New Folder (Cmd+Shift+N)')}
-              aria-label={t('fileTree.newFolder', 'New Folder (Cmd+Shift+N)')}
-              disabled={operationLoading}
-            >
-              <FolderPlus className="h-3.5 w-3.5" />
-            </Button>
-          )}
-          {onRefresh && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 w-7 p-0"
-              onClick={onRefresh}
-              title={t('fileTree.refresh', 'Refresh')}
-              aria-label={t('fileTree.refresh', 'Refresh')}
-              disabled={operationLoading}
-            >
-              <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} />
-            </Button>
-          )}
-          {onCollapseAll && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 w-7 p-0"
-              onClick={onCollapseAll}
-              title={t('fileTree.collapseAll', 'Collapse All')}
-              aria-label={t('fileTree.collapseAll', 'Collapse All')}
-            >
-              <ChevronDown className="h-3.5 w-3.5" />
-            </Button>
-          )}
-          {/* Divider */}
-          <div className="mx-0.5 h-4 w-px bg-border" />
-          {/* View mode buttons */}
-          <Button
-            variant={viewMode === 'simple' ? 'default' : 'ghost'}
-            size="sm"
-            className="h-7 w-7 p-0"
-            onClick={() => onViewModeChange('simple')}
-            title={t('fileTree.simpleView')}
-            aria-label={t('fileTree.simpleView')}
-          >
-            <List className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            variant={viewMode === 'compact' ? 'default' : 'ghost'}
-            size="sm"
-            className="h-7 w-7 p-0"
-            onClick={() => onViewModeChange('compact')}
-            title={t('fileTree.compactView')}
-            aria-label={t('fileTree.compactView')}
-          >
-            <Eye className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            variant={viewMode === 'detailed' ? 'default' : 'ghost'}
-            size="sm"
-            className="h-7 w-7 p-0"
-            onClick={() => onViewModeChange('detailed')}
-            title={t('fileTree.detailedView')}
-            aria-label={t('fileTree.detailedView')}
-          >
-            <TableProperties className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      </div>
-
-      {/* Search Bar */}
-      <div className="relative">
-        <Search className="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+    <div className="flex items-center gap-1 border-b border-border bg-background px-2 py-2 sm:gap-2 sm:px-3">
+      <div className="relative min-w-0 flex-1">
+        <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <Input
           type="text"
           placeholder={t('fileTree.searchPlaceholder')}
+          aria-label={t('fileTree.searchPlaceholder')}
           value={searchQuery}
           onChange={(event) => onSearchQueryChange(event.target.value)}
-          className="h-8 pl-8 pr-8 text-sm"
+          className="h-10 w-full pl-8 pr-9 text-base sm:text-sm"
         />
         {searchQuery && (
           <Button
             variant="ghost"
-            size="sm"
-            className="absolute right-0.5 top-1/2 h-5 w-5 -translate-y-1/2 p-0 hover:bg-accent"
+            size="icon"
+            className="absolute right-0 top-0 h-10 w-9"
             onClick={() => onSearchQueryChange('')}
             title={t('fileTree.clearSearch')}
             aria-label={t('fileTree.clearSearch')}
           >
-            <X className="h-3 w-3" />
+            <X className="h-4 w-4" />
           </Button>
         )}
       </div>
+
+      {onRefresh && (
+        <Button type="button" variant="ghost" size="icon" className="h-10 w-9 shrink-0"
+          onClick={onRefresh} disabled={operationLoading}
+          title={t('fileTree.refresh')} aria-label={t('fileTree.refresh')}>
+          <RefreshCw className="h-4 w-4" aria-hidden />
+        </Button>
+      )}
+      {onUploadFiles && (
+        <>
+          <input
+            ref={uploadInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={handleUploadInputChange}
+            tabIndex={-1}
+            aria-hidden="true"
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            className="relative h-10 min-w-10 shrink-0 gap-2 px-2.5"
+            onClick={() => uploadInputRef.current?.click()}
+            title={isUploading ? t('fileTree.uploadingFiles', 'Uploading files') : uploadLabel}
+            aria-label={uploadLabel}
+            disabled={operationLoading}
+          >
+            {isUploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+            <span className="file-tree-toolbar-upload-label">{t('fileTree.context.upload')}</span>
+            {isUploading && typeof uploadProgress === 'number' && (
+              <span className="absolute inset-x-2 bottom-1 h-0.5 overflow-hidden rounded-full bg-primary/20">
+                <span
+                  className="block h-full rounded-full bg-primary transition-[width] duration-150"
+                  style={{ width: `${uploadProgress}%` }}
+                />
+              </span>
+            )}
+          </Button>
+        </>
+      )}
+
+      <ActionMenu
+        label={t('fileTree.view', 'View')}
+        ariaLabel={`${t('fileTree.view', 'View')} · ${t(currentView.label)}`}
+        icon={currentView.icon}
+        items={VIEW_MODES.map(({ mode, label, icon }) => ({
+          key: mode, label: t(label), icon: mode === viewMode ? Check : icon, onSelect: () => onViewModeChange(mode),
+        }))}
+        iconOnly
+        portal
+        variant="ghost"
+        triggerClassName="h-10 w-10 p-0"
+      />
+      {actions.length > 0 && (
+        <ActionMenu
+          label={t('fileTree.actions', 'File actions')}
+          icon={Ellipsis}
+          items={actions}
+          iconOnly
+          portal
+          variant="ghost"
+          triggerClassName="h-10 w-10 p-0"
+          disabled={operationLoading}
+        />
+      )}
     </div>
   );
 }

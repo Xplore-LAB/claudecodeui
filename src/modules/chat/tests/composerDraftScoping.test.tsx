@@ -48,7 +48,7 @@ const renderComposer = (selectedSession: ProjectSession | null) => renderHook(
     selectedProject: PROJECT,
     selectedSession: session,
     currentSessionId: session?.id ?? null,
-    provider: 'claude',
+    provider: session?.__provider ?? 'claude',
     permissionMode: 'default',
     cyclePermissionMode: () => undefined,
     resolvePermissionModeForProvider: () => 'default' as PermissionMode,
@@ -82,6 +82,19 @@ test('a draft is stored under the open session, not the project', async () => {
 
   assert.equal(readDraftText('session-a'), 'for session A');
   assert.equal(readDraftText(`project:${PROJECT.projectId}`), '');
+});
+
+test('a missing composer value cannot replace an existing ACP draft', async () => {
+  const session: ProjectSession = { id: 'session-acp', __provider: 'acp' };
+  writeDraftText(session.id, 'keep this draft');
+  const view = renderComposer(session);
+
+  await act(async () => {
+    view.result.current.setInput(undefined as unknown as string);
+  });
+
+  assert.equal(view.result.current.input.trim(), 'keep this draft');
+  assert.equal(readDraftText(session.id), 'keep this draft');
 });
 
 test('a chat with no session yet is stored under its project', async () => {

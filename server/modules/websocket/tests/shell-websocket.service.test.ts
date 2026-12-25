@@ -8,7 +8,9 @@ import test from 'node:test';
 
 import { WebSocket } from 'ws';
 
+import { buildPersistentTerminalLaunch } from '@/modules/websocket/services/persistent-terminal.service.js';
 import { handleShellConnection } from '@/modules/websocket/services/shell-websocket.service.js';
+import { listWorkspaceAgents } from '@/modules/websocket/services/workspace-agents.service.js';
 
 function createFakeSocket() {
   const socket = new EventEmitter() as EventEmitter & {
@@ -235,7 +237,7 @@ function spawnRecorder(resumeSessionId: string | null = null) {
   const dependencies = {
     resolveProviderSessionId: () => resumeSessionId,
     // Launch fixtures are independent app rows even when their fake native id is shared.
-    resolveAppSessionId: (id: string) => id,
+    resolveAppSession: (sessionId: string) => ({ sessionId, provider: 'codex', projectPath: process.cwd() }),
     spawnPty: (shell: string, args: string | string[], options?: { env?: Record<string, string | undefined> }) => {
       calls.push({
         shell,
@@ -735,12 +737,17 @@ test('other shells and initial commands only get the COLORFGBG hint', () => {
       projectPath
     );
     launch(dependencies, { provider: 'claude', initialCommand: loginCommand, colorScheme: 'light' }, projectPath);
-    launch(dependencies, { provider: 'codex', colorScheme: 'light' }, projectPath);
-    launch(dependencies, { provider: 'codex', colorScheme: 'dark' }, projectPath);
+    launch(dependencies, { provider: 'codex', sessionId: '', colorScheme: 'light' }, projectPath);
+    launch(dependencies, { provider: 'codex', sessionId: '', colorScheme: 'dark' }, path.dirname(projectPath));
 
     assert.deepEqual(
       calls.map((call) => call.command),
-      ['npx task-master init', loginCommand, 'codex', 'codex']
+      [
+        'npx task-master init',
+        loginCommand,
+        'codex -m gpt-6.2-sol -c model_reasoning_effort=low',
+        'codex -m gpt-6.2-sol -c model_reasoning_effort=low',
+      ]
     );
     assert.deepEqual(
       calls.map((call) => call.env.COLORFGBG),
@@ -814,33 +821,184 @@ test('web and mobile share one terminal, receive live output, and can both send 
   pty.emitExit();
 });
 
-test('persistent terminal reconnect reuses the same PTY after all clients disconnect', () => {
+test('a legacy Codex terminal reconnects to the canonical retained PTY by either id', () => {
+  if (os.platform() === 'win32') return;
   const pty = createFakePty();
   let spawns = 0;
+  const projectPath = process.cwd();
+  const expectedLaunch = buildPersistentTerminalLaunch({
+    key: JSON.stringify([projectPath, 'codex', 'persistent-app-id', '']), command: 'codex', cwd: projectPath,
+    cols: 80, rows: 24, restart: false, environment: {},
+  });
   const dependencies = {
-    resolveProviderSessionId: () => null,
-    resolveAppSessionId: () => 'persistent-app-id',
-    spawnPty: (command: string) => {
+    resolveProviderSessionId: (id: string) => id === 'persistent-app-id' ? 'persistent-native-id' : null,
+    resolveAppSession: () => ({ sessionId: 'persistent-app-id', provider: 'codex', projectPath }),
+    spawnPty: (command: string, args: string | string[], options?: { cwd?: string }) => {
       assert.equal(command, 'tmux');
+      assert.equal(options?.cwd, projectPath);
+      assert.match(Array.isArray(args) ? args.at(-1)! : args, /codex --no-daemon resume "persistent-native-id"/);
       spawns += 1;
       return pty as never;
     },
   };
-  const init = JSON.stringify({ type: 'init', projectPath: process.cwd(),
-    sessionId: 'persistent-app-id', provider: 'codex', persistent: true });
   const first = createFakeSocket();
   handleShellConnection(first as never, dependencies);
-  first.emit('message', init);
+  first.emit('message', JSON.stringify({ type: 'init', projectPath: path.dirname(projectPath),
+    sessionId: 'persistent-native-id', provider: 'codex', hasSession: true }));
   first.emit('close');
   pty.emitData('completed-while-disconnected');
   const second = createFakeSocket();
   handleShellConnection(second as never, dependencies);
-  second.emit('message', init);
+  second.emit('message', JSON.stringify({ type: 'init', projectPath,
+    sessionId: 'persistent-app-id', provider: 'codex', hasSession: true, persistent: true, forceRestart: true }));
   assert.equal(spawns, 1);
   assert.equal(pty.killed, false);
   assert.ok(second.frames.some((frame) => frame.includes('completed-while-disconnected')));
-  assert.ok(second.frames.some((frame) => frame.includes('attach-session')));
+  assert.ok(second.frames.some((frame) => JSON.parse(frame).attachCommand === expectedLaunch.attachCommand));
   pty.emitExit();
+});
+
+test('registered workspace agents use host arguments and keep independent terminal processes', (context) => {
+  if (os.platform() === 'win32') return;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-agent-test-'));
+  const config = path.join(directory, 'agents.json');
+  const previous = process.env.CLOUDCLI_WORKSPACE_AGENTS_FILE;
+  process.env.CLOUDCLI_WORKSPACE_AGENTS_FILE = config;
+  const children: ReturnType<typeof createFakePty>[] = [];
+  context.after(() => {
+    for (const child of children) child.emitExit();
+    if (previous === undefined) delete process.env.CLOUDCLI_WORKSPACE_AGENTS_FILE;
+    else process.env.CLOUDCLI_WORKSPACE_AGENTS_FILE = previous;
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  fs.writeFileSync(config, JSON.stringify([
+    { id: 'custom-a', label: 'Custom A', command: process.execPath, args: ['first argument'] },
+    { id: 'custom-b', label: 'Custom B', command: process.execPath, args: ['other argument'] },
+    { id: 'bad-id!', label: 'Hidden', command: process.execPath },
+  ]));
+  assert.deepEqual(listWorkspaceAgents().filter((agent) => agent.id.startsWith('custom')), [
+    { id: 'custom-a', label: 'Custom A' }, { id: 'custom-b', label: 'Custom B' },
+  ]);
+
+  const launches: string[][] = [];
+  const dependencies = {
+    resolveProviderSessionId: () => null,
+    spawnPty: (command: string, args: string | string[]) => {
+      assert.equal(command, 'tmux');
+      assert.ok(Array.isArray(args));
+      launches.push(args);
+      const child = createFakePty();
+      children.push(child);
+      return child as never;
+    },
+  };
+  const connect = (workspaceAgent: string, extra: Record<string, unknown> = {}) => {
+    const socket = createFakeSocket();
+    handleShellConnection(socket as never, dependencies);
+    socket.emit('message', JSON.stringify({ type: 'init', projectPath: directory, workspaceAgent, persistent: true, ...extra }));
+    return socket;
+  };
+  for (const socket of [connect('custom-a', { initialCommand: 'client supplied command' }), connect('unregistered-agent')]) {
+    assert.ok(socket.frames.some((frame) => JSON.parse(frame).type === 'error'));
+  }
+  assert.equal(launches.length, 0);
+
+  connect('custom-a').emit('close');
+  connect('custom-b');
+  connect('custom-a');
+  assert.equal(launches.length, 2);
+  assert.notEqual(launches[0][launches[0].indexOf('-s') + 1], launches[1][launches[1].indexOf('-s') + 1]);
+  assert.match(launches[0].at(-1)!, /first argument/);
+  assert.match(launches[1].at(-1)!, /other argument/);
+});
+
+test('a retained output cursor replays only missed bytes and an up-to-date reconnect sends no output', () => {
+  const pty = createFakePty();
+  let resizes = 0;
+  pty.resize = () => { resizes += 1; };
+  let spawns = 0;
+  const dependencies = { resolveProviderSessionId: () => null,
+    spawnPty: () => { spawns += 1; return pty as never; } };
+  const init = { type: 'init', projectPath: process.cwd(),
+    sessionId: 'incremental-output', provider: 'codex', persistent: true };
+  const first = createFakeSocket();
+  handleShellConnection(first as never, dependencies);
+  first.emit('message', JSON.stringify(init));
+  pty.emitData('already displayed');
+  const cursor = first.frames.map((frame) => JSON.parse(frame)).find((frame) => frame.seq === 1);
+  first.emit('close');
+  pty.emitData('OPEN_URL: https://example.com/offline');
+  const second = createFakeSocket();
+  handleShellConnection(second as never, dependencies);
+  second.emit('message', JSON.stringify({ ...init, streamId: cursor.streamId, lastSeq: cursor.seq }));
+  const replay = second.frames.map((frame) => JSON.parse(frame));
+  assert.deepEqual(replay.find((frame) => frame.type === 'terminal_replay'),
+    { type: 'terminal_replay', streamId: cursor.streamId, reset: false });
+  assert.deepEqual(replay.filter((frame) => frame.type === 'output').map((frame) => [frame.seq, frame.data]),
+    [[2, '[INFO] Opening in browser: https://example.com/offline']]);
+  second.emit('close');
+  const third = createFakeSocket();
+  handleShellConnection(third as never, dependencies);
+  third.emit('message', JSON.stringify({ ...init, streamId: cursor.streamId, lastSeq: 2 }));
+  assert.equal(third.frames.map((frame) => JSON.parse(frame)).filter((frame) => frame.type === 'output').length, 0);
+  assert.equal(spawns, 1);
+  assert.equal(resizes, 0);
+  assert.equal(pty.killed, false);
+  pty.emitExit();
+});
+
+test('expired, invalid and replaced stream cursors explicitly request a full retained replay', () => {
+  const pty = createFakePty();
+  const dependencies = { resolveProviderSessionId: () => null, spawnPty: () => pty as never };
+  const init = { type: 'init', projectPath: process.cwd(),
+    sessionId: 'expired-output', provider: 'codex', persistent: true };
+  const first = createFakeSocket();
+  handleShellConnection(first as never, dependencies);
+  first.emit('message', JSON.stringify(init));
+  const { streamId } = JSON.parse(first.frames[0]);
+  first.emit('close');
+  for (let seq = 1; seq <= 5001; seq += 1) pty.emitData(`chunk-${seq}`);
+  for (const cursor of [{ streamId, lastSeq: 0 }, { streamId, lastSeq: 9999 },
+    { streamId, lastSeq: -1 }, { streamId, lastSeq: 1.5 }, { streamId: 'other-process', lastSeq: 5001 }]) {
+    const socket = createFakeSocket();
+    handleShellConnection(socket as never, dependencies);
+    socket.emit('message', JSON.stringify({ ...init, ...cursor }));
+    const frames = socket.frames.map((frame) => JSON.parse(frame));
+    assert.equal(frames[0].reset, true);
+    const output = frames.filter((frame) => frame.type === 'output');
+    assert.equal(output.length, 5000);
+    assert.equal(output[0].seq, 2);
+    assert.equal(output.at(-1).seq, 5001);
+    socket.emit('close');
+  }
+  pty.emitExit();
+});
+
+test('a new persistent Codex CLI keeps its app originator without joining another client daemon', () => {
+  if (os.platform() === 'win32') return;
+  const processes: ReturnType<typeof createFakePty>[] = [];
+  const launches: string[] = [];
+  for (const nativeId of [null, 'existing-native-thread']) {
+    const dependencies = {
+      resolveProviderSessionId: () => nativeId,
+      spawnPty: (command: string, args: string | string[]) => {
+        assert.equal(command, 'tmux');
+        launches.push(Array.isArray(args) ? args.at(-1)! : args);
+        const process = createFakePty();
+        processes.push(process);
+        return process as never;
+      },
+    };
+    const socket = createFakeSocket();
+    handleShellConnection(socket as never, dependencies);
+    socket.emit('message', JSON.stringify({ type: 'init', projectPath: process.cwd(),
+      sessionId: `codex-daemon-regression-${nativeId ?? 'new'}`, hasSession: true,
+      provider: 'codex', persistent: true }));
+  }
+  assert.match(launches[0], /CODEX_INTERNAL_ORIGINATOR_OVERRIDE=cloudcli-terminal:codex-daemon-regression-new/);
+  assert.ok(launches[0].endsWith("bash -c 'codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=low'"));
+  assert.ok(launches[1].endsWith("bash -c 'codex --no-daemon resume \"existing-native-thread\"'"));
+  processes.forEach((process) => process.emitExit());
 });
 
 test('provider terminals and the plain command shell cannot collide', () => {

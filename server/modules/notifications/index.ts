@@ -22,3 +22,5 @@ export { handleDesktopNotificationsConnection } from '@/modules/notifications/we
 export { getPublicKey } from './vapid-keys.service.js';
 // configureWebPush: used by the server entrypoint during notification startup.
 export { configureWebPush } from './vapid-keys.service.js';
+// Used by provider watcher startup to receive explicit native CLI permission events.
+export { initializeTerminalNotificationHooks } from './services/terminal-hook-notifications.service.js';

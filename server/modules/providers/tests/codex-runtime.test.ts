@@ -5,12 +5,14 @@ import test from 'node:test';
 import { Codex } from '@openai/codex-sdk';
 import type { Thread, ThreadOptions } from '@openai/codex-sdk';
 
-import { codexRuntime } from '@/modules/providers/list/codex/codex-runtime.provider.js';
+import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import type { ProviderRuntimeContext } from '@/shared/index.js';
+
+const codexRuntime = providerRegistry.resolveProvider('codex').runtime;
 
 for (const resumed of [false, true]) {
   for (const permissionMode of [undefined, 'default', 'unknown', 'acceptEdits', 'bypassPermissions']) {
-    test(`Codex ${resumed ? 'resumes' : 'starts'} with supported permissions (${permissionMode ?? 'omitted'})`, async (t) => {
+    test(`Codex ${resumed ? 'resumes an existing thread' : 'rejects non-interactive creation'} (${permissionMode ?? 'omitted'})`, async (t) => {
       let capturedOptions: ThreadOptions | undefined;
       let capturedPrompt: unknown;
       const messages: unknown[] = [];
@@ -47,8 +49,13 @@ for (const resumed of [false, true]) {
         cwd: process.cwd(),
       }, { isWebSocketWriter: true, send: (message) => messages.push(message) }, context);
 
-      assert.equal(start.mock.callCount(), resumed ? 0 : 1);
+      assert.equal(start.mock.callCount(), 0);
       assert.equal(resume.mock.callCount(), resumed ? 1 : 0);
+      if (!resumed) {
+        assert.ok(messages.some((message: any) => message.kind === 'error' && message.content.includes('非交互新建已禁用')));
+        assert.ok(messages.some((message: any) => message.kind === 'complete' && message.exitCode === 1));
+        return;
+      }
       assert.equal(capturedPrompt, 'hey there');
       assert.equal(capturedOptions?.sandboxMode, permissionMode === 'bypassPermissions' ? 'danger-full-access' : 'workspace-write');
       assert.equal(capturedOptions?.approvalPolicy, permissionMode === 'acceptEdits' || permissionMode === 'bypassPermissions' ? 'never' : 'on-request');
@@ -72,9 +79,9 @@ for (const command of ['', '  \n\t']) {
       },
     } as unknown as Thread;
 
-    t.mock.method(Codex.prototype, 'startThread', () => thread);
+    t.mock.method(Codex.prototype, 'resumeThread', () => thread);
     const context: ProviderRuntimeContext = {
-      resolveProviderSessionId: () => null,
+      resolveProviderSessionId: () => 'native-thread',
       resolveResumeModel: async () => 'test-model',
       getProviderModels: async () => ({ OPTIONS: [], DEFAULT: 'test-model' }),
       normalizeMessage: () => [],
@@ -82,6 +89,7 @@ for (const command of ['', '  \n\t']) {
     };
 
     await codexRuntime.run(command, {
+      sessionId: 'existing-image-session',
       cwd: process.cwd(),
       images: [{ path: imagePath, mimeType: 'image/png' }],
     }, { isWebSocketWriter: true, send: () => {} }, context);

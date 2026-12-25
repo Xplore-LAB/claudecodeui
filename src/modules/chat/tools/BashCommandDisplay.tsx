@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useTranslation, useTranslation as useUiTranslation } from 'react-i18next';
+import { useTranslation } from 'react-i18next';
 import { ChevronRight, Copy, Check } from 'lucide-react';
 
 import { cn,copyTextToClipboard } from '@/shared/utils';
+import { getShellAction, getShellOutcome } from '@/modules/chat/tools/configs/toolConfigs';
 import { ToolStatusBadge } from '@/modules/chat/tools/ToolStatusBadge';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 import type { ToolStatus } from '@/shared/types';
@@ -34,12 +35,16 @@ export const BashCommandDisplay: React.FC<BashCommandDisplayProps> = ({
   status,
   defaultOpen = false,
 }) => {
-  const { t: tUi } = useUiTranslation('common');
-
   const { t } = useTranslation();
+  const action = t(`chat:toolActivity.${getShellAction(command)}`, { defaultValue: '' });
   const trimmedOutput = (output || '').replace(/\s+$/, '');
   const hasOutput = trimmedOutput.length > 0;
-  const outputLineCount = hasOutput ? trimmedOutput.split('\n').length : 0;
+  const canExpand = hasOutput || Boolean(action && command);
+  const outcome = getShellOutcome(trimmedOutput, status === undefined && !isError);
+  const outcomeLabel = outcome && t(`chat:toolActivity.${outcome.key}`, {
+    count: 'count' in outcome ? outcome.count : undefined,
+    defaultValue: 'count' in outcome ? `${outcome.count} tests passed` : 'Build succeeded',
+  });
   const isRunning = status === 'running';
   // `open` is raised by an effect once output arrives (below). A document is
   // rendered without effects, so it would show every command and no output.
@@ -62,7 +67,7 @@ export const BashCommandDisplay: React.FC<BashCommandDisplayProps> = ({
   }, [hasOutput, defaultOpen]);
 
   const toggle = () => {
-    if (hasOutput) {
+    if (canExpand) {
       setOpen((prev) => !prev);
     }
   };
@@ -80,32 +85,32 @@ export const BashCommandDisplay: React.FC<BashCommandDisplayProps> = ({
       className={cn(
         'group/cmd overflow-hidden rounded-lg border bg-muted/40 backdrop-blur-sm transition-all duration-200',
         isError ? 'border-red-500/30' : 'border-border/60',
-        hasOutput && !open && 'hover:border-border hover:bg-muted/60',
+        canExpand && !open && 'hover:border-border hover:bg-muted/60',
         open && 'bg-muted/50 shadow-sm',
       )}
     >
       {/* Command header — clickable when there is output to expand */}
       <div
-        role={hasOutput ? 'button' : undefined}
-        tabIndex={hasOutput ? 0 : undefined}
-        aria-expanded={hasOutput ? open : undefined}
+        role={canExpand ? 'button' : undefined}
+        tabIndex={canExpand ? 0 : undefined}
+        aria-expanded={canExpand ? open : undefined}
         onClick={toggle}
         onKeyDown={(event) => {
-          if (hasOutput && (event.key === 'Enter' || event.key === ' ')) {
+          if (canExpand && (event.key === 'Enter' || event.key === ' ')) {
             event.preventDefault();
             toggle();
           }
         }}
         className={cn(
           'flex items-center gap-2 px-2.5 py-1.5 outline-none',
-          hasOutput && 'cursor-pointer focus-visible:ring-1 focus-visible:ring-ring',
+          canExpand && 'cursor-pointer focus-visible:ring-1 focus-visible:ring-ring',
         )}
       >
         <ChevronRight
           className={cn(
             'h-3.5 w-3.5 flex-shrink-0 text-muted-foreground/70 transition-transform duration-200',
             open && 'rotate-90',
-            !hasOutput && 'opacity-0',
+            !canExpand && 'opacity-0',
           )}
         />
         <span className="flex-shrink-0 select-none font-mono text-xs font-semibold text-emerald-500 dark:text-emerald-400">
@@ -120,19 +125,13 @@ export const BashCommandDisplay: React.FC<BashCommandDisplayProps> = ({
             open ? 'whitespace-pre-wrap break-all' : 'truncate',
           )}
         >
-          {command}
+          {!open && (outcomeLabel || action) ? outcomeLabel || action : command}
         </span>
 
         {isRunning && (
           <span className="h-2.5 w-2.5 flex-shrink-0 animate-spin rounded-full border-[1.5px] border-muted-foreground/30 border-t-emerald-400" />
         )}
         {status && status !== 'running' && <ToolStatusBadge status={status} className="flex-shrink-0" />}
-        {!open && hasOutput && !isRunning && (
-          <span className="flex-shrink-0 text-[10px] tabular-nums text-muted-foreground/70 transition-opacity group-hover/cmd:opacity-0">
-            {outputLineCount} {outputLineCount === 1 ? tUi('interfaceText.line_264f3', { defaultValue: "line" }) : tUi('interfaceText.lines_8525a', { defaultValue: "lines" })}
-          </span>
-        )}
-
         <button
           onClick={handleCopy}
           onKeyDown={(event) => event.stopPropagation()}

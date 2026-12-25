@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 import ignore from 'ignore';
@@ -7,6 +8,7 @@ import type {
   FileTreeNode,
   FileTreeServiceDependencies,
   FileTreeServices,
+  FileTreeStats,
   FileTreeUploadedFile,
 } from '@/shared/types.js';
 import { AppError, FORBIDDEN_WORKSPACE_PATHS, normalizeProjectPath } from '@/shared/utils.js';
@@ -51,6 +53,21 @@ function includeEntryByFallbackDirectoryNames(entryPath: string, isDirectory: bo
 
 function createFileTreeError(message: string, statusCode: number, code: string): AppError {
   return new AppError(message, { statusCode, code });
+}
+
+// Ignore unknown units and multipart ranges. A valid single range outside the file is a 416.
+function requestedBytes(header: string | undefined, size: number) {
+  const match = header?.match(/^bytes=(\d*)-(\d*)$/i);
+  if (!match || (!match[1] && !match[2])) return undefined;
+  const suffix = !match[1];
+  const start = suffix ? Math.max(0, size - Number(match[2])) : Number(match[1]);
+  const end = suffix || !match[2] ? size - 1 : Math.min(size - 1, Number(match[2]));
+  if (!Number.isSafeInteger(start) || start > end) {
+    throw new AppError('Requested range is outside the file', {
+      code: 'FILE_RANGE_UNSATISFIABLE', statusCode: 416, details: size,
+    });
+  }
+  return { start, end };
 }
 
 function readErrorCode(error: unknown): string | null {
@@ -246,6 +263,7 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
     currentDepth = 0,
     includeEntry: FileTreeEntryFilter = includeEntryByFallbackDirectoryNames,
     remainingEntries = { value: MAXIMUM_FILE_TREE_ENTRIES },
+    expandedDirectories?: Set<string>,
   ): Promise<FileTreeNode[]> {
     const visibleEntries = await collectVisibleEntries(directoryPath, includeEntry, remainingEntries);
 
@@ -291,13 +309,15 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       // that make traversal from a broad root (e.g. "/") pathologically slow.
       const isForbiddenSystemDir = FORBIDDEN_WORKSPACE_PATHS.includes(normalizeProjectPath(itemPath));
 
-      if (entry.isDirectory() && currentDepth < maximumDepth && !isForbiddenSystemDir) {
+      if (entry.isDirectory() && !isForbiddenSystemDir
+        && (expandedDirectories ? expandedDirectories.has(itemPath) : currentDepth < maximumDepth)) {
         item.children = await buildFileTree(
           itemPath,
           maximumDepth,
           currentDepth + 1,
           includeEntry,
           remainingEntries,
+          expandedDirectories,
         );
       }
 
@@ -463,19 +483,23 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       }
     },
 
-    async openFile(projectId, filePath) {
+    async openFile(projectId, filePath, rangeHeader, ifRange) {
       const projectRoot = await resolveProjectRoot(projectId);
       const resolvedPath = await resolveReadablePath(projectRoot, filePath);
+      let stats: FileTreeStats;
       try {
-        await fileSystem.access(resolvedPath);
+        stats = await fileSystem.stat(resolvedPath);
       } catch {
         throw createFileTreeError('File not found', 404, 'FILE_NOT_FOUND');
       }
 
-      return {
-        contentType: dependencies.resolveMimeType(resolvedPath),
-        stream: fileSystem.createReadStream(resolvedPath),
-      };
+      const contentType = dependencies.resolveMimeType(resolvedPath);
+      const { size, dev, ino, ctimeMs, mtimeMs } = stats;
+      // Opaque revision validator, not a checksum. If-Range must fall back to a full response on replacement.
+      const revision = JSON.stringify([dev, ino, size, ctimeMs, mtimeMs ?? stats.mtime.getTime()]);
+      const etag = '"' + createHash('sha256').update(revision).digest('hex') + '"';
+      const range = !ifRange || ifRange === etag ? requestedBytes(rangeHeader, size) : undefined;
+      return { contentType, size, range, etag, stream: fileSystem.createReadStream(resolvedPath, range) };
     },
 
     async saveTextFile(projectId, filePath, content) {
@@ -513,7 +537,37 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
         }
       }
 
-      return buildFileTree(projectRoot, 10, 0, includeEntry);
+      if (options?.revealDirectory && path.resolve(projectRoot, options.revealDirectory) !== path.resolve(projectRoot)) {
+        const target = resolvePathInsideProject(projectRoot, options.revealDirectory);
+        const defaultFilter = includeEntry ?? includeEntryByFallbackDirectoryNames;
+        // Reveal an ignored branch only when a link explicitly names it.
+        if (!defaultFilter(target, true)) {
+          includeEntry = (entryPath, isDirectory) => includeEntryByHardExclusions(entryPath, isDirectory)
+            && (defaultFilter(entryPath, isDirectory)
+              || (isDirectory && (entryPath === target || target.startsWith(entryPath + path.sep)))
+              || entryPath.startsWith(target + path.sep));
+        }
+      }
+
+      let expandedDirectories: Set<string> | undefined;
+      if (options?.expandedDirectories) {
+        const root = path.resolve(projectRoot);
+        expandedDirectories = new Set();
+        for (const directory of options.expandedDirectories) {
+          if (path.resolve(root, directory) !== root) {
+            expandedDirectories.add(resolvePathInsideProject(root, directory));
+          }
+        }
+        if (options.revealDirectory && path.resolve(root, options.revealDirectory) !== root) {
+          let current = resolvePathInsideProject(root, options.revealDirectory);
+          while (current !== root) {
+            expandedDirectories.add(current);
+            current = path.dirname(current);
+          }
+        }
+      }
+
+      return buildFileTree(projectRoot, 10, 0, includeEntry, undefined, expandedDirectories);
     },
 
     async createEntry(input) {

@@ -45,6 +45,15 @@ test('snippet matching ignores case', () => {
   assert.equal(index, 2);
 });
 
+test('repeated snippets jump to the selected timestamp and normalize line breaks', () => {
+  const earlier = message('repeated detail for checking', '2024-01-01T10:00:00.000Z');
+  const later = message('repeated detail\nfor checking', '2024-01-01T10:02:00.000Z');
+  assert.equal(findSearchTargetIndex([earlier, later], {
+    snippet: 'repeated detail for checking',
+    timestamp: String(later.timestamp),
+  }), 1);
+});
+
 test('the sidebar ellipsis wrapper is stripped before matching', () => {
   const index = findSearchTargetIndex(transcript, { snippet: '...database indexing...' });
   assert.equal(index, 0);

@@ -50,7 +50,12 @@ does.
 8. **Completed runs are never replayed.** Once a run has finished, its transcript belongs
    to REST. Replaying it would duplicate what the history fetch already returned.
 9. **There is no send queue and no backoff.** A frame sent while the socket is closed is
-   logged and dropped; a dropped socket retries flat every 3 seconds, forever.
+   logged and dropped; a dropped socket retries every 3 seconds while online.
+   Handshakes expire after 15 seconds. Browser offline events retire the socket
+   and pause retries; online or visible-page events resume a missing connection
+   immediately. Concurrent resume events share one handshake, and retired sockets
+   cannot dispatch late frames. These rules apply to `/ws`; `/shell` owns its
+   separate reconnect lifecycle.
 
 A tenth thing that is not a rule but is worth holding: there are exactly **two fan-out
 mechanisms**, and confusing them is the most common bug in this area. `connectedClients` is
@@ -484,17 +489,26 @@ stateDiagram-v2
   Idle --> Idle: no token or an expired one, warn and stop
   Connecting --> Open: onopen fires
   Connecting --> WaitingRetry: onclose before the handshake finished
+  Connecting --> WaitingRetry: onerror or 15 second handshake timeout
   Open --> WaitingRetry: onclose and wsRef still points at this socket
-  WaitingRetry --> Connecting: after 3000 ms
+  WaitingRetry --> Connecting: after 3000 ms while online, or page becomes visible
+  Connecting --> Offline: browser reports offline
+  Open --> Offline: browser reports offline
+  WaitingRetry --> Offline: browser reports offline
+  Idle --> Offline: browser is offline
+  Offline --> Connecting: network returns and page is visible
   Open --> Detached: cleanup nulls the handlers and closes
   Connecting --> Detached: cleanup nulls the handlers and closes
   Detached --> Connecting: effect re-runs after a token refresh
   Detached --> [*]: the provider unmounts
 ```
 
-The retry is a flat 3 second timer with no backoff (`WebSocketContext.tsx:113-116`). On
-re-open, `websocket_reconnected` is dispatched only if this socket had connected at least
-once before (`:89-93`), so a first connection does not look like a recovery.
+The retry uses a flat 3 second timer while online. A stalled handshake is retired
+after 15 seconds, and constructor failures and socket errors also schedule retries.
+Returning to a visible page or regaining network immediately retries a missing socket;
+an existing open or connecting socket is preserved. Offline events retire the socket
+and pause retries. On re-open, `websocket_reconnected` is dispatched only if this
+provider had connected before, so a first connection does not look like a recovery.
 
 Four guards do real work here, and each of them exists because of a specific failure:
 
@@ -612,7 +626,7 @@ with 1008 (`:47-50`); the client then sends one `register` frame carrying `devic
 | Completed runs do not replay | The transcript comes from REST after a reload. "Messages missing after reload" is therefore a history-fetch bug, not a replay bug |
 | `replayEvents` ignores run status | The completed-run rule is enforced by `handleChatSubscribe`, not by the registry. Calling `replayEvents` from somewhere new re-opens the duplicate-message bug |
 | Two `chat.subscribe` frames per reconnect | One from the `ws`-identity effect, one from the reconnect handler after its REST refresh. Both carry the current `lastSeq`, so the second asks only for what the first missed |
-| No send queue, no backoff | A frame sent while closed is dropped with a warning, and a dead server is retried flat every 3 seconds forever |
+| No send queue, no backoff | A frame sent while closed is dropped with a warning; a dead server is retried every 3 seconds while the browser reports online |
 | An expired token produces no socket *and no retry* | `buildWebSocketUrl` returns `null` before a `WebSocket` exists, so there is no `onclose` to schedule anything. Recovery waits on the auth state changing |
 | Heartbeat detection takes two intervals | The tick that finds `isAlive === false` is the one *after* the unanswered ping — so up to ~60 s, not 30 |
 | Platform mode ignores tokens entirely | `verifyWebSocketClient:32`. The local `.env` here sets `VITE_IS_PLATFORM=true`, so auth in this working copy does not behave the way CI does |

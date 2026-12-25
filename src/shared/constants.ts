@@ -14,6 +14,26 @@ import type { ComponentType } from 'react';
 import type { FileStatusCode, LLMProvider, McpProvider, McpScope, McpTransport, SettingsMainTab } from '@/shared/types';
 import type { UserPreferenceKey } from '@/shared/userSettings';
 
+//----------------- CHAT ATTACHMENT LIMITS ------------
+
+/** Maximum files per chat submission, matching POST /api/assets/files. */
+export const MAX_ATTACHMENT_COUNT = 10;
+
+/** Inline UTF-8 budget, leaving room for attachment paths and terminal metadata within 32,000 bytes. */
+export const CHAT_INLINE_TEXT_BYTES = 24_000;
+
+/** UTF-8 limit for synced drafts and automatic text attachments, matching the draft service. */
+export const MAX_CHAT_DRAFT_BYTES = 1_000_000;
+
+// ---------------------------
+
+//----------------- CHAT LINK ACTIONS ------------
+
+/** Assistant Markdown fragment that opens the current server browser in the workspace. */
+export const SERVER_BROWSER_HANDOFF_HREF = '#server-browser';
+
+// ---------------------------
+
 /** The four buckets the git changes view sorts working-tree files into. */
 type GitStatusFileGroup = 'modified' | 'added' | 'deleted' | 'untracked';
 
@@ -212,7 +232,7 @@ export const CODE_EDITOR_DEFAULTS = {
  * writes it yet: without the entry the lookup would fall through to Claude's
  * key and OpenCode sessions would silently inherit Claude's `skipPermissions`.
  */
-export const PROVIDER_PERMISSION_PREFERENCE_KEYS: Record<LLMProvider, UserPreferenceKey> = {
+export const PROVIDER_PERMISSION_PREFERENCE_KEYS: Record<Exclude<LLMProvider, 'acp'>, UserPreferenceKey> = {
   claude: 'claudePermissions',
   cursor: 'cursorPermissions',
   codex: 'codexPermissions',

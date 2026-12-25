@@ -5,7 +5,48 @@ import type { NavigateFunction } from 'react-router-dom';
 //----------------- LLM PROVIDER MODEL CATALOG ------------
 
 /** Identifies which coding-agent CLI backs a session, project selection or model list. */
-export type LLMProvider = 'claude' | 'cursor' | 'codex' | 'opencode';
+export type LLMProvider = 'claude' | 'cursor' | 'codex' | 'opencode' | 'acp';
+
+//----------------- SHARED TERMINAL TURN ACTIVITY ------------
+
+/** Host account usage window shown in the sidebar and Codex account picker. */
+export type CodexQuotaWindow = {
+  durationMinutes: number | null;
+  remainingPercent: number;
+  resetsAt: number | null;
+};
+
+/** A CLI turn's observed lifecycle. Delivery, connection failure and AI execution remain distinct states. Timestamps are Unix milliseconds; missing evidence is null. */
+export type TerminalActivity = {
+  state: 'unknown' | 'awaiting' | 'unconfirmed' | 'running' | 'action_required' | 'completed' | 'interrupted' | 'failed' | 'stopped' | 'offline';
+  startedAt: number | null;
+  updatedAt: number | null;
+  submittedAt: number | null;
+  /** Optional duration measured by the CLI for a settled turn. */
+  durationMs?: number;
+  /** Model observed in the native transcript or confirmed by the terminal picker. */
+  modelSelection?: { model: string; effort?: string; observedAt: number };
+  /** Bounded preview of the latest native terminal command and output. */
+  outputPreview?: string[];
+  /** Response clock used to calculate elapsed time even when the phone's clock differs. */
+  serverTime?: number;
+  /** Client-only adjustment from phone time to server time, set when receiving a status response. */
+  clockOffsetMs?: number;
+};
+
+/** A single terminal submission's client-side display lifecycle; delivery confirms transport, not AI execution. */
+export type TerminalMessageUpdate = {
+  sessionId: string;
+  requestId: string;
+  content: string;
+  timestamp: number;
+  state: 'sending' | 'delivered' | 'failed';
+  /** Uploaded attachments shown immediately, then reconciled with CLI history. */
+  images?: ChatImage[];
+  files?: ChatAttachment[];
+};
+
+// ---------------------------
 
 /** One selectable model in a provider's model menu, including its optional reasoning-effort choices. */
 export type ProviderModelOption = {
@@ -69,7 +110,24 @@ export type ProviderModelActions = {
 //----------------- PROJECTS AND SESSIONS ------------
 
 /** Identifies the workspace pane the user is looking at; plugin panes are namespaced by plugin id. */
-export type AppTab = 'chat' | 'terminal' | 'files' | 'shell' | 'git' | 'tasks' | 'browser' | `plugin:${string}`;
+export type AppTab = 'overview' | 'chat' | 'papers' | 'terminal' | 'files' | 'shell' | 'git' | 'tasks' | 'browser' | `plugin:${string}`;
+
+/** A native agent attached to a project workspace independently of the selected chat conversation. */
+export type WorkspaceTerminalAgent = { id: string; label: string };
+
+/** An installed agent that can create a standard CloudCLI conversation. */
+export type WorkspaceConversationAgent = WorkspaceTerminalAgent & { provider: LLMProvider };
+
+/** Persisted goals and user-maintained task states in the project overview. Revision protects concurrent device edits. */
+export type ProjectPlan = {
+  goal: string;
+  notes: string;
+  tasks: Array<{ id: string; title: string; status: 'todo' | 'doing' | 'done' }>;
+  /** Project-relative files kept visible in the project's shared reference list. */
+  pinnedReferences?: Array<{ id: string; title: string; path: string }>;
+  revision: number;
+  updatedAt: string | null;
+};
 
 /** A message queued to be sent to a session at a future time. */
 export type ScheduledMessage = {
@@ -88,8 +146,11 @@ export type ScheduledMessage = {
 /** A single conversation inside a project, as returned by the sessions API and rendered in the sidebar and chat. */
 export type ProjectSession = {
   id: string;
+  agentId?: string;
   title?: string;
   summary?: string;
+  /** Local model's current sidebar description, separate from the conversation title. */
+  recentTopic?: string | null;
   name?: string;
   createdAt?: string;
   created_at?: string;
@@ -315,9 +376,9 @@ export type MemoryCitation = {
   note?: string;
 };
 
-/** One entry in a subagent's recorded timeline, normalized by the backend from either provider's transcript; `kind` decides whether the tool fields or `content` carry the entry, so read only the set that matches. */
+/** A subagent timeline entry. Tools use the tool fields; text, thinking and updates use `content` when available. An update without text still marks a delivered message. */
 export type SubagentActivity = {
-  kind: 'tool' | 'text' | 'thinking';
+  kind: 'tool' | 'text' | 'thinking' | 'update';
   timestamp?: string;
   toolId?: string;
   toolName?: string;
@@ -358,12 +419,20 @@ export type SubagentInfo = {
   activityCount?: number;
 };
 
+/** Short, timestamp-addressed prompt used by the session question outline. */
+export type SessionQuestionSummary = {
+  timestamp: string;
+  summary: string;
+};
+
 /** One rendered entry in a chat transcript — user turn, assistant turn, tool call and result, local command output, or subagent container — and the shape the chat message list and message components consume. */
 export type ChatMessage = {
   type: string;
   content?: string;
   displayText?: string;
   timestamp: string | number | Date;
+  /** Only local terminal echoes carry transport status; persisted CLI rows replace them. */
+  deliveryState?: 'sending' | 'delivered';
   images?: ChatImage[];
   files?: ChatAttachment[];
   reasoning?: string;
@@ -471,6 +540,7 @@ export type SessionNavigationOptions = {
 /** Context handed to the workspace when a chat run creates a session, naming the provider that created it, the owning project and the session summary, so the session can be selected and labelled. */
 export type SessionEstablishedContext = {
   provider: LLMProvider;
+  agentId?: string;
   project: Project;
   summary?: string | null;
 };
@@ -481,6 +551,7 @@ export type ToolResult = {
   isError?: boolean;
   timestamp?: string | number | Date;
   toolUseResult?: unknown;
+  toolResultMeta?: unknown;
   [key: string]: unknown;
 };
 
@@ -497,6 +568,12 @@ type QuestionOption = {
 /** A provider-agnostic transcript event as normalized by the backend adapters, with all kind-specific fields kept flat; it is the shape the session store holds and that chat converts into ChatMessage for rendering, so treat it as the wire contract rather than a view model. */
 export type NormalizedMessage = {
   id: string;
+  /** Local transcript identity carried from an assistant stream to its final row. */
+  streamRenderId?: string;
+  /** Local terminal echo status, kept separate from the assistant turn's activity. */
+  deliveryState?: 'sending' | 'delivered';
+  /** Server receipt time bounds matching of delayed terminal echoes, independent of the phone clock. */
+  terminalSubmittedAt?: number;
   /**
    * The provider's own id for the transcript row behind this message, when the
    * provider has stable per-row identity (today: Claude). Sent back as the
@@ -567,9 +644,10 @@ export type NormalizedMessage = {
   toolName?: string;
   toolInput?: unknown;
   toolId?: string;
-  toolResult?: { content: string; isError: boolean; toolUseResult?: unknown } | null;
+  toolResult?: { content: string; isError: boolean; toolUseResult?: unknown; toolResultMeta?: unknown } | null;
   /** A `tool_result` row's structured output — a launch acknowledgement's task id and metadata, a search's file list. */
   toolUseResult?: unknown;
+  toolResultMeta?: unknown;
   isError?: boolean;
   text?: string;
   tokens?: number;
@@ -771,6 +849,8 @@ export type CommandModalPayload = {
 /** A composer message queued while its session is still busy, holding the text, the in-memory and already-uploaded attachments and the send options snapshotted at queue time so it can be auto-sent unchanged once the session goes idle. */
 export type QueuedDraft = {
   content: string;
+  /** Text to restore when the queued message body was moved into a TXT attachment. */
+  originalDraft?: string;
   /** Browser files retained while this composer stays mounted, for editing. */
   attachments: File[];
   /** JSON-safe descriptors uploaded when the message is queued. */
@@ -919,7 +999,7 @@ export type CodeEditorGotoTarget = {
 };
 
 /** The category of browser-renderable media a file maps to, used by the code editor to decide whether to show an inline image, PDF, video or audio preview instead of a text buffer. */
-export type PreviewKind = 'image' | 'pdf' | 'video' | 'audio';
+export type PreviewKind = 'image' | 'pdf' | 'video' | 'audio' | 'spreadsheet' | 'word' | 'presentation';
 
 // ---------------------------
 
@@ -1141,7 +1221,7 @@ export type CommitGraphRow = {
 //----------------- MCP SERVERS ------------
 
 /** The LLM provider whose MCP server configuration is being read or written; use it to key provider-specific MCP capabilities such as supported scopes and transports. */
-export type McpProvider = LLMProvider;
+export type McpProvider = Exclude<LLMProvider, 'acp'>;
 
 /** Where an MCP server definition is stored - the user's global provider config, Claude's project-local config, or a project workspace config - and therefore which config file a read or write targets. */
 export type McpScope = 'user' | 'local' | 'project';
@@ -1346,6 +1426,7 @@ export type ProviderAuthStatusMap = Record<LLMProvider, ProviderAuthStatus>;
 export type PreferenceToggleKey =
   | 'showRawParameters'
   | 'showThinking'
+  | 'showToolActivity'
   | 'sendByCtrlEnter'
   | 'voiceEnabled';
 
@@ -1372,10 +1453,39 @@ export type AgentContext = {
 };
 
 /** Identifier of a top-level section in the settings dialog; use it whenever a tab is stored, compared or requested so deep links, the sidebar and the command palette all agree on the same set of names. */
-export type SettingsMainTab = 'agents' | 'appearance' | 'git' | 'api' | 'voice' | 'tasks' | 'browser' | 'notifications' | 'plugins' | 'about';
+export type SettingsMainTab = 'agents' | 'agent-models' | 'appearance' | 'git' | 'api' | 'voice' | 'tasks' | 'browser' | 'notifications' | 'plugins' | 'about';
+
+/** Native coding agents supported by the cross-Agent model settings tab. */
+export type ConfigurableModelAgent = 'claude' | 'openclaw' | 'dsh';
+
+/** A saved channel or built-in preset, without its secret credential. */
+export type AgentModelChannel = {
+  id: string;
+  name: string;
+  provider?: string;
+  presetId?: string;
+  model: string;
+  chatUrl?: string;
+  messagesUrl?: string;
+  hasKey: boolean;
+};
+
+/** Form for adding or editing a reusable channel on the selected host. */
+export type AgentModelChannelDraft = Omit<AgentModelChannel, 'id' | 'hasKey' | 'provider' | 'presetId'> & {
+  id?: string;
+  presetId?: string;
+  apiKey?: string;
+};
+
+/** Selection used to apply or test a saved channel or an official preset. */
+export type AgentModelChannelRequest = {
+  agents: ConfigurableModelAgent[];
+  channelId: string;
+  apiKey?: string;
+};
 
 /** The coding-agent CLI a settings screen is configuring, aliasing LLMProvider so agent-scoped settings read as being about an agent rather than a chat model. */
-export type AgentProvider = LLMProvider;
+export type AgentProvider = Exclude<LLMProvider, 'acp'>;
 
 /** One category of per-agent configuration in the agents settings tab (account, permissions, MCP servers or skills); use it to key which panel the tab renders. */
 export type AgentCategory = 'account' | 'permissions' | 'mcp' | 'skills';
@@ -1415,12 +1525,24 @@ export type NotificationPreferencesState = {
     webPush: boolean;
     desktop: boolean;
     sound: boolean;
+    /** Native Android devices have an independent channel from desktop apps and browser Web Push. */
+    android?: boolean;
   };
   events: {
     actionRequired: boolean;
     stop: boolean;
     error: boolean;
   };
+};
+
+/** Origin-checked Android notification bridge status; a pending permission request completes through a native browser event. */
+export type AndroidNotificationState = {
+  supported: boolean;
+  enabled: boolean;
+  permission: NotificationPermission;
+  deviceId: string;
+  pending?: boolean;
+  error?: string;
 };
 
 /** Cursor's persisted permission settings: the allowed and disallowed command patterns and whether permission prompts are skipped; read and written as one unit by the settings controller. */
@@ -1577,6 +1699,8 @@ export type SessionWithProvider = ProjectSession & {
 export type ArchivedSessionListItem = {
   sessionId: string;
   provider: LLMProvider;
+  /** Identifies the configured agent for ACP conversations. */
+  agentId?: string;
   projectId: string | null;
   projectPath: string | null;
   projectDisplayName: string;
@@ -1590,8 +1714,17 @@ export type ArchivedSessionListItem = {
 /** The subset of archived-session fields needed to render a recent-conversations row and reopen the session it points at. */
 export type RecentConversationListItem = Pick<
   ArchivedSessionListItem,
-  'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity'
->;
+  'sessionId' | 'provider' | 'agentId' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity'
+> & Pick<ProjectSession, 'recentTopic'>;
+
+/** Recent sessions in server activity order, used by the sidebar and startup session restore. */
+export type RecentConversationsApiPayload = {
+  data?: {
+    conversations?: RecentConversationListItem[];
+    total?: number;
+    hasMore?: boolean;
+  };
+};
 
 /**
  * The rename the sidebar currently has open, if any.
@@ -1655,6 +1788,8 @@ export type ConversationSearchResults = {
   titleResults: SessionTitleSearchResult[];
   totalMatches: number;
   query: string;
+  /** Results emitted before an error are usable, but the transcript scan is incomplete. */
+  failed?: boolean;
 };
 
 /** Progress of an in-flight conversation search, reported as the number of projects scanned out of the total so the UI can show how far the scan has got. */
@@ -1712,7 +1847,7 @@ type SnippetHighlight = {
 //----------------- PROVIDER SKILLS ------------
 
 /** The LLM provider whose skills are being listed, uploaded or deleted; use it to target the provider-specific skills endpoints. */
-export type SkillsProvider = LLMProvider;
+export type SkillsProvider = Exclude<LLMProvider, 'acp'>;
 
 /** Where a skill was discovered - the user's home directory, a project, a plugin, the repository, an admin location, or the built-in system set - used to group, order and label skills and to decide whether one can be deleted. */
 export type SkillsScope = 'user' | 'project' | 'plugin' | 'repo' | 'admin' | 'system';
@@ -1849,3 +1984,33 @@ type TaskStatus =
 
 /** A TaskMaster task's priority; high, medium and low are the known values and the string fallback tolerates anything else TaskMaster emits. */
 type TaskPriority = 'high' | 'medium' | 'low' | string;
+
+//----------------- PAPER READING EVIDENCE ------------
+
+/** Pinpoints a selection in one PDF edition using a physical page and a normalized page rectangle. */
+export type PaperEvidence = {
+  page: number;
+  quote?: string;
+  region?: string;
+};
+
+/** A user's interpretation linked to the original evidence in an identified PDF edition. */
+export type PaperEvidenceNote = PaperEvidence & {
+  id: string;
+  edition: string;
+  title: string;
+  category: 'question' | 'method' | 'result' | 'limitation' | 'idea';
+  comment: string;
+  savedAt: number;
+  review?: 'pending' | 'verified';
+  source?: PaperEvidenceSource;
+};
+
+/** Identifies the workspace copy that supports a saved evidence note. */
+export type PaperEvidenceSource = { projectId: string; path: string };
+
+/** A browser-library entry can hold local bytes or link to an existing workspace paper. */
+export type PaperLibraryEntry = { id: string; title: string; read: boolean; doi?: string } & (
+  | { file: File; reflow?: { markdown: string; images: Record<string, string> }; workspace?: never }
+  | { workspace: PaperEvidenceSource & { anchor: PaperEvidence }; file?: never; reflow?: never }
+);

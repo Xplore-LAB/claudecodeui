@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { Plus, Terminal } from 'lucide-react';
 import { useTranslation, useTranslation as useUiTranslation } from 'react-i18next';
 
 import { cn } from '@/shared/utils';
-import { Shell } from '@/modules/shell';
 import type { TaskMasterProject } from '@/shared/types';
+
+const Shell = lazy(() => import('@/modules/shell').then((module) => ({ default: module.Shell })));
 
 type TaskMasterSetupModalProps = {
   isOpen: boolean;
@@ -59,18 +60,20 @@ export default function TaskMasterSetupModal({ isOpen, project, onClose, onAfter
 
         <div className="flex-1 p-4">
           <div className="h-full overflow-hidden rounded-lg bg-black">
-            <Shell
-              selectedProject={project}
-              selectedSession={null}
-              initialCommand="npx task-master init"
-              isPlainShell
-              isActive
-              onProcessComplete={(exitCode) => {
-                if (exitCode === 0) {
-                  setIsTaskMasterComplete(true);
-                }
-              }}
-            />
+            <Suspense fallback={<div className="h-full" />}>
+              <Shell
+                selectedProject={project}
+                selectedSession={null}
+                initialCommand="npx task-master init"
+                isPlainShell
+                isActive
+                onProcessComplete={(exitCode) => {
+                  if (exitCode === 0) {
+                    setIsTaskMasterComplete(true);
+                  }
+                }}
+              />
+            </Suspense>
           </div>
         </div>
 

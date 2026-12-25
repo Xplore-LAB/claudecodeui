@@ -9,12 +9,14 @@ type ProjectsState = ReturnType<typeof useProjectsState>;
 
 type ProjectSidebarState = Pick<
   ProjectsState,
-  'sidebarOpen' | 'setSidebarOpen' | 'sidebarSharedProps'
+  'sidebarOpen' | 'setSidebarOpen' | 'sidebarSharedProps' | 'activeTab' | 'setActiveTab'
 >;
 
 type ProjectMainState = Pick<
   ProjectsState,
+  | 'projects'
   | 'selectedProject'
+  | 'overviewProject'
   | 'selectedSession'
   | 'activeTab'
   | 'setActiveTab'
@@ -25,6 +27,7 @@ type ProjectMainState = Pick<
   | 'newSessionTrigger'
   | 'registerOptimisticSession'
   | 'handleProjectSelect'
+  | 'handleSessionSelect'
   | 'refreshProjectsSilently'
   | 'renameSession'
 >;
@@ -46,6 +49,7 @@ type ProjectActiveSessionState = {
 type ProjectsStateProviderProps = {
   children: ReactNode;
   sessionId?: string;
+  lastSessionStorageKey: string;
   navigate: NavigateFunction;
   subscribe: (listener: (event: ServerEvent) => void) => () => void;
   isMobile: boolean;
@@ -62,6 +66,7 @@ const ProjectActiveSessionContext = createContext<ProjectActiveSessionState | nu
 export function ProjectsStateProvider({
   children,
   sessionId,
+  lastSessionStorageKey,
   navigate,
   subscribe,
   isMobile,
@@ -69,6 +74,7 @@ export function ProjectsStateProvider({
 }: ProjectsStateProviderProps) {
   const state = useProjectsState({
     sessionId,
+      lastSessionStorageKey,
     navigate,
     subscribe,
     isMobile,
@@ -80,13 +86,17 @@ export function ProjectsStateProvider({
       sidebarOpen: state.sidebarOpen,
       setSidebarOpen: state.setSidebarOpen,
       sidebarSharedProps: state.sidebarSharedProps,
+      activeTab: state.activeTab,
+      setActiveTab: state.setActiveTab,
     }),
-    [state.sidebarOpen, state.setSidebarOpen, state.sidebarSharedProps],
+    [state.sidebarOpen, state.setSidebarOpen, state.sidebarSharedProps, state.activeTab, state.setActiveTab],
   );
 
   const mainState = useMemo<ProjectMainState>(
     () => ({
+      projects: state.projects,
       selectedProject: state.selectedProject,
+      overviewProject: state.overviewProject,
       selectedSession: state.selectedSession,
       activeTab: state.activeTab,
       setActiveTab: state.setActiveTab,
@@ -97,16 +107,20 @@ export function ProjectsStateProvider({
       newSessionTrigger: state.newSessionTrigger,
       registerOptimisticSession: state.registerOptimisticSession,
       handleProjectSelect: state.handleProjectSelect,
+      handleSessionSelect: state.handleSessionSelect,
       refreshProjectsSilently: state.refreshProjectsSilently,
       renameSession: state.renameSession,
     }),
     [
       state.activeTab,
+      state.overviewProject,
       state.externalMessageUpdate,
       state.handleProjectSelect,
+      state.handleSessionSelect,
       state.isLoadingProjects,
       state.newSessionTrigger,
       state.openSettings,
+      state.projects,
       state.refreshProjectsSilently,
       state.registerOptimisticSession,
       state.renameSession,

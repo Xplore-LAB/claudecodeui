@@ -86,6 +86,14 @@ test('dollar amounts and $$ math keep the behaviour singleDollarTextMath was tur
   assert.equal(displayDollars.querySelectorAll('.katex-display').length, 1);
 });
 
+test('ACP single-dollar formulas render without changing prices or code', () => {
+  const content = '集合 $\\mathcal{A}$ 与 $x^2$。Prices $5 and $7, code: '+String.fromCharCode(96)+'$x^2$'+String.fromCharCode(96)+'.';
+  const { container } = render(<MarkdownBody allowSingleDollarMath>{content}</MarkdownBody>);
+  assert.equal(container.querySelectorAll('.katex').length, 2);
+  assert.ok(container.textContent?.includes('Prices $5 and $7'));
+  assert.equal(container.querySelector('code')?.textContent, '$x^2$');
+});
+
 test('an escaped backslash does not open math and an unmatched opener stays text', () => {
   assert.equal(normalizeLatexDelimiters(String.raw`a \\(b\) c`), String.raw`a \\(b\) c`);
   assert.equal(normalizeLatexDelimiters(String.raw`open at C:\(dir) only`), String.raw`open at C:\(dir) only`);

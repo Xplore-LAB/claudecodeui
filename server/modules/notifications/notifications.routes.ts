@@ -1,8 +1,40 @@
 import express from 'express';
 
 import { notificationChannelEndpointsDb, notificationPreferencesDb } from '@/modules/database/index.js';
+import { readLiveTaskStatus } from '@/modules/notifications/services/live-task-status.service.js';
+import { notificationFeedCursor, pollNotificationFeed } from '@/modules/notifications/services/notification-feed.service.js';
+import { createNotificationEvent, notifyUserIfEnabled } from '@/modules/notifications/services/notification-orchestrator.service.js';
+import { asyncHandler, AppError } from '@/shared/utils.js';
 
 const router = express.Router();
+
+router.get('/events', asyncHandler(async (req, res) => {
+  const userId = readUserId(req);
+  const deviceId = readText(req.query.deviceId);
+  const endpoint = notificationChannelEndpointsDb.getEndpoint(userId, 'android', deviceId);
+  if (!endpoint?.enabled || !notificationPreferencesDb.getPreferences(userId).channels.android) {
+    throw new AppError('Device notifications are disabled.', { statusCode: 403, code: 'NOTIFICATIONS_DISABLED' });
+  }
+  const after = req.query.after === undefined ? null : Number(req.query.after);
+  if (after !== null && (!Number.isSafeInteger(after) || after < 0)) throw new AppError('Invalid notification cursor.', { statusCode: 400 });
+  const controller = new AbortController();
+  const closed = () => controller.abort();
+  res.once('close', closed);
+  try {
+    const result = await pollNotificationFeed(userId, after, controller.signal);
+    const live = req.query.live === '1' && !controller.signal.aborted
+      ? await readLiveTaskStatus().catch(() => undefined)
+      : undefined;
+    if (!controller.signal.aborted) res.json(live ? { ...result, live } : result);
+  } finally { res.removeListener('close', closed); }
+}));
+
+router.post('/test', asyncHandler(async (req, res) => {
+  await notifyUserIfEnabled({ userId: readUserId(req), event: createNotificationEvent({
+    provider: 'system', code: 'notification.test', kind: 'info', dedupeKey: `test:${Date.now()}`,
+  }) });
+  res.json({ success: true });
+}));
 
 function readText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -77,7 +109,9 @@ router.post('/endpoints/current', (req, res) => {
     });
 
     const preferences = updateChannelPreference(userId, normalizedChannel);
-    return res.json({ success: true, endpoint: sanitizeEndpoint(endpoint), preferences });
+    return res.json({ success: true, endpoint: sanitizeEndpoint(endpoint), preferences,
+      ...(normalizedChannel === 'android' ? { cursor: notificationFeedCursor(userId) } : {}),
+    });
   } catch (error) {
     console.error('Error registering notification endpoint:', error);
     return res.status(500).json({ error: 'Failed to register notification endpoint' });

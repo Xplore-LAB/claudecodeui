@@ -43,6 +43,7 @@ test('getSessionDetailsById resolves the owning project for a disk-indexed sessi
     assert.equal(details.provider, 'claude');
     assert.equal(details.summary, 'My session');
     assert.equal(details.isArchived, false);
+    assert.equal(details.nativeSessionReady, true);
     assert.ok(details.project, 'project should be resolved');
     assert.equal(details.project?.projectId, projectRow?.project_id);
     // Paths are normalized to platform separators when stored.
@@ -69,5 +70,42 @@ test('getSessionDetailsById throws SESSION_NOT_FOUND for unknown ids', async () 
       () => sessionsService.getSessionDetailsById('does-not-exist'),
       (error: unknown) => error instanceof AppError && error.code === 'SESSION_NOT_FOUND',
     );
+  });
+});
+
+test('startup restore eligibility respects archive and workspace scope while details still resolve', async () => {
+  const previousScope = process.env.CLOUDCLI_SESSION_PROVIDER;
+  const previousRoot = process.env.CLOUDCLI_SESSION_ROOT;
+  process.env.CLOUDCLI_SESSION_PROVIDER = 'codex';
+  process.env.CLOUDCLI_SESSION_ROOT = '/home/user';
+  try {
+    await withIsolatedDatabase(() => {
+      const projectPath = '/home/user/example-project';
+      const active = sessionsDb.createSession('active', 'codex', projectPath);
+      const outOfScope = sessionsDb.createSession('other-provider', 'claude', projectPath);
+      assert.equal(sessionsService.getSessionDetailsById(active).canRestoreInWorkspace, true);
+      assert.equal(sessionsService.getSessionDetailsById(outOfScope).canRestoreInWorkspace, false);
+
+      sessionsDb.updateSessionIsArchived(active, true);
+      assert.equal(sessionsService.getSessionDetailsById(active).canRestoreInWorkspace, false);
+      sessionsDb.updateSessionIsArchived(active, false);
+      projectsDb.updateProjectIsArchived(projectPath, true);
+      assert.equal(sessionsService.getSessionDetailsById(active).canRestoreInWorkspace, false);
+      assert.equal(sessionsService.getSessionDetailsById(active).project?.isArchived, true);
+    });
+  } finally {
+    if (previousScope === undefined) delete process.env.CLOUDCLI_SESSION_PROVIDER;
+    else process.env.CLOUDCLI_SESSION_PROVIDER = previousScope;
+    if (previousRoot === undefined) delete process.env.CLOUDCLI_SESSION_ROOT;
+    else process.env.CLOUDCLI_SESSION_ROOT = previousRoot;
+  }
+});
+
+test('pending Codex sessions report that the native CLI must establish a record first', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('codex-pending', 'codex', '/tmp/native-codex');
+    assert.equal(sessionsService.getSessionDetailsById('codex-pending').nativeSessionReady, false);
+    sessionsDb.assignProviderSessionId('codex-pending', 'native-codex-id');
+    assert.equal(sessionsService.getSessionDetailsById('codex-pending').nativeSessionReady, true);
   });
 });

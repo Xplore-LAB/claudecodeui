@@ -182,6 +182,17 @@ async function writeClaudeSubagentSession(projectDirectory: string): Promise<str
   return parentPath;
 }
 
+test('Claude SDK partial messages stream only main assistant text', () => {
+  const provider = new ClaudeSessionsProvider();
+  const delta = { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'partial' } } };
+  const [text] = provider.normalizeMessage(delta, 'dsh-stream');
+  assert.equal(text?.kind, 'stream_delta');
+  assert.equal(text?.content, 'partial');
+  assert.deepEqual(provider.normalizeMessage({ ...delta, parent_tool_use_id: 'child' }, 'dsh-stream'), []);
+  const [stop] = provider.normalizeMessage({ type: 'stream_event', event: { type: 'content_block_stop' } }, 'dsh-stream');
+  assert.equal(stop?.kind, 'stream_end');
+});
+
 test('Claude history attaches a subagent transcript stored under the session directory', { concurrency: false }, async () => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'claude-subagent-'));
 

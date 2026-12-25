@@ -1,4 +1,6 @@
+import { remoteBrowserViewer } from './scripts/remote-browser-viewer.mjs'
 import { createRequire } from 'node:module'
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -9,9 +11,19 @@ import { getConnectableHost, normalizeLoopbackHost } from './shared/networkHosts
 // injecting it keeps the frontend free of imports that reach outside src/.
 const pkg = createRequire(import.meta.url)('./package.json')
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(async ({ mode, command }) => {
   // Load env file based on `mode` in the current working directory.
   const env = loadEnv(mode, process.cwd(), '')
+  const localSites = new URL('./config/sites.local.json', import.meta.url)
+  const hosts = existsSync(localSites) ? JSON.parse(readFileSync(localSites, 'utf8')).sites : undefined
+  // Pass only the public web hostnames to the client, never the Android distribution endpoint.
+  const siteHosts = {}
+  for (const name of ['workspace', 'tools', 'docs', 'comfy', 'process', 'sensor']) {
+    if (!hosts) break
+    const host = hosts[name]
+    if (typeof host !== 'string' || !/^[a-z0-9.-]+$/i.test(host)) throw new Error('Invalid site host: ' + name)
+    siteHosts[name] = host
+  }
 
   const configuredHost = env.HOST || '0.0.0.0'
   // if the host is not a loopback address, it should be used directly. 
@@ -26,9 +38,11 @@ export default defineConfig(({ mode }) => {
 
   return {
     base: env.VITE_BASE_PATH || '/',
-    plugins: [react()],
+    plugins: [react(), command === 'build' && env.CLOUDCLI_NOVNC_DIRECTORY
+      ? await remoteBrowserViewer(env.CLOUDCLI_NOVNC_DIRECTORY) : null],
     define: {
-      __APP_VERSION__: JSON.stringify(pkg.version)
+      __APP_VERSION__: JSON.stringify(pkg.version),
+      ...(hosts && { 'import.meta.env.VITE_CLOUDCLI_SITE_HOSTS': JSON.stringify(siteHosts) })
     },
     resolve: {
       alias: {

@@ -22,36 +22,38 @@ const isBrowserLoadableSrc = (src: string): boolean => /^(https?:|data:|blob:)/i
 // accepted as long as they stay inside it.
 const toWorkspacePath = (src: string): string => {
   let workspacePath = src.trim();
-  if (workspacePath.startsWith('file://')) {
-    workspacePath = workspacePath.slice('file://'.length);
-  }
   if (workspacePath.startsWith('./')) {
     workspacePath = workspacePath.slice(2);
   }
   try {
-    workspacePath = decodeURI(workspacePath);
+    workspacePath = decodeURIComponent(workspacePath);
   } catch {
     // Keep the raw value when it is not valid percent-encoding.
   }
   return workspacePath;
 };
 
-type LoadedImage = { key: string; url: string | null; failed: boolean };
+type ImageFailure = 'imageAccessDenied' | 'imageNotFound' | 'imageLoadFailed' | 'imageNeedsProject';
+type LoadedImage = { key: string; url: string | null; failure: ImageFailure | null };
 
 /**
  * Resolves a markdown image src to something an <img> can display. Web, data
  * and blob URLs pass through untouched; workspace paths are fetched as blobs
  * (a bare <img src> cannot carry the auth header) and exposed as object URLs.
  */
-function useMarkdownImageSrc(src: string, projectId: string | null): { src: string | null; failed: boolean } {
+function useMarkdownImageSrc(src: string, projectId: string | null, attempt: number): {
+  src: string | null;
+  failure: ImageFailure | null;
+} {
   const passthrough = isBrowserLoadableSrc(src);
   // Keyed by what was requested so a src change reads as "loading" until the
   // new fetch settles, without resetting state synchronously in the effect.
-  const key = `${projectId ?? ''}:${src}`;
+  const key = `${attempt}:${projectId ?? ''}:${src}`;
+  // Only display the result of the current project, source and load attempt.
   const [loaded, setLoaded] = useState<LoadedImage | null>(null);
 
   useEffect(() => {
-    if (passthrough || !projectId) {
+    if (!src || passthrough || !projectId) {
       return;
     }
 
@@ -61,18 +63,19 @@ function useMarkdownImageSrc(src: string, projectId: string | null): { src: stri
     const load = async () => {
       try {
         const response = await api.readFileBlob(projectId, toWorkspacePath(src), { signal: controller.signal });
+        if (controller.signal.aborted) return;
         if (!response.ok) {
-          setLoaded({ key, url: null, failed: true });
+          const failure = response.status === 403 ? 'imageAccessDenied'
+            : response.status === 404 ? 'imageNotFound' : 'imageLoadFailed';
+          setLoaded({ key, url: null, failure });
           return;
         }
         const blob = await response.blob();
+        if (controller.signal.aborted) return;
         objectUrl = URL.createObjectURL(blob);
-        setLoaded({ key, url: objectUrl, failed: false });
-      } catch (error) {
-        if (error instanceof Error && error.name === 'AbortError') {
-          return;
-        }
-        setLoaded({ key, url: null, failed: true });
+        setLoaded({ key, url: objectUrl, failure: null });
+      } catch {
+        if (!controller.signal.aborted) setLoaded({ key, url: null, failure: 'imageLoadFailed' });
       }
     };
 
@@ -87,13 +90,13 @@ function useMarkdownImageSrc(src: string, projectId: string | null): { src: stri
   }, [key, passthrough, projectId, src]);
 
   if (passthrough) {
-    return { src, failed: false };
+    return { src, failure: null };
   }
   if (!projectId) {
-    return { src: null, failed: true };
+    return { src: null, failure: 'imageNeedsProject' };
   }
   const current = loaded && loaded.key === key ? loaded : null;
-  return { src: current?.url ?? null, failed: current?.failed ?? false };
+  return { src: current?.url ?? null, failure: current?.failure ?? null };
 }
 
 /**
@@ -106,7 +109,10 @@ export function MarkdownImage({ node: _node, src, alt, title }: MarkdownImagePro
   const { t } = useTranslation();
   const projectId = useMarkdownWorkspaceProjectId();
   const source = src ?? '';
-  const { src: resolved, failed } = useMarkdownImageSrc(source, projectId);
+  // A manual retry re-reads a failed export without reloading the conversation.
+  const [attempt, setAttempt] = useState(0);
+  const { src: resolved, failure } = useMarkdownImageSrc(source, projectId, attempt);
+  // Keep the full-size viewer open until the user dismisses it.
   const [expanded, setExpanded] = useState(false);
 
   if (!source) {
@@ -115,14 +121,21 @@ export function MarkdownImage({ node: _node, src, alt, title }: MarkdownImagePro
 
   const label = alt || title || source;
 
-  if (failed) {
+  if (failure) {
     return (
       <span
-        className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/60 bg-muted px-2 py-1 text-xs text-muted-foreground"
+        className="my-1 inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border/60 bg-muted px-2 py-1 text-xs text-muted-foreground"
         title={source}
       >
         <ImageOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span className="truncate">{label}</span>
+        <span className="max-w-full truncate font-medium">{label}</span>
+        <span>{t(`chat:misc.${failure}`)}</span>
+        {projectId && (
+          <button type="button" className="py-1 font-medium text-primary underline"
+            onClick={() => setAttempt(value => value + 1)}>
+            {t('chat:misc.retryImage')}
+          </button>
+        )}
       </span>
     );
   }

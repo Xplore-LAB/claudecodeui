@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import '@xterm/xterm/css/xterm.css';
-import type { Project, ProjectSession } from '@/shared/types';
+import type { Project, ProjectSession, WorkspaceTerminalAgent } from '@/shared/types';
 import { useShellRuntime } from '@/modules/shell/hooks/useShellRuntime';
 import { sendSocketMessage } from '@/modules/shell/utils/socket';
 import { getSessionTitle } from '@/shared/utils';
@@ -35,6 +35,7 @@ type ShellProps = {
   minimal?: boolean;
   autoConnect?: boolean;
   persistent?: boolean;
+  workspaceAgent?: WorkspaceTerminalAgent;
   isActive?: boolean;
 };
 
@@ -48,6 +49,7 @@ export default function Shell({
   minimal = false,
   autoConnect = false,
   persistent = false,
+  workspaceAgent,
   isActive = true,
 }: ShellProps) {
   const { t } = useTranslation('chat');
@@ -83,6 +85,7 @@ export default function Shell({
     minimal,
     autoConnect,
     persistent,
+    workspaceAgent,
     isRestarting,
     onProcessComplete,
     onOutputRef,
@@ -223,7 +226,7 @@ export default function Shell({
 
   const shellProvider = isPlainShell
     ? 'plain-shell'
-    : selectedSession?.__provider || readSelectedProvider();
+    : workspaceAgent?.id ?? selectedSession?.__provider ?? readSelectedProvider();
 
   const handleToggleBypassPermissions = useCallback(() => {
     setBypassPermissions((enabled) => !enabled);
@@ -281,7 +284,7 @@ export default function Shell({
     );
   }
 
-  const readyDescription = isPlainShell
+  const readyDescription = workspaceAgent ? t('shell.openAgent', { agent: workspaceAgent.label, projectName: selectedProject.displayName }) : isPlainShell
     ? t('shell.runCommand', {
         command: initialCommand || t('shell.defaultCommand'),
         projectName: selectedProject.displayName,
@@ -290,7 +293,7 @@ export default function Shell({
       ? t('shell.resumeSession', { displayName: sessionDisplayNameLong })
       : t('shell.startSession');
 
-  const connectingDescription = isPlainShell
+  const connectingDescription = workspaceAgent ? readyDescription : isPlainShell
     ? t('shell.runCommand', {
         command: initialCommand || t('shell.defaultCommand'),
         projectName: selectedProject.displayName,
@@ -310,7 +313,7 @@ export default function Shell({
         sessionDisplayNameShort={sessionDisplayNameShort}
         onDisconnect={handleDisconnectShell}
         onRestart={handleRestartShell}
-        statusNewSessionText={t('shell.status.newSession')}
+        statusNewSessionText={workspaceAgent?.label ?? t('shell.status.newSession')}
         statusInitializingText={t('shell.status.initializing')}
         statusRestartingText={t('shell.status.restarting')}
         showThemeRestartHint={isClaudeThemeOutdated}
@@ -320,7 +323,7 @@ export default function Shell({
         restartLabel={t('shell.actions.restart')}
         restartTitle={t('shell.actions.restartTitle')}
         disableRestart={isRestarting || !isInitialized}
-        showBypassToggle={shellProvider === 'claude'}
+        showBypassToggle={!workspaceAgent && shellProvider === 'claude'}
         bypassEnabled={bypassPermissions}
         onToggleBypass={handleToggleBypassPermissions}
         bypassLabel={t('shell.actions.bypass')}

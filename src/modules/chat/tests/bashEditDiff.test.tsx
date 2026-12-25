@@ -1,13 +1,17 @@
 import React from 'react';
 import { fireEvent, render } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
-import '@/modules/i18n';
+import { i18n } from '@/modules/i18n';
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { ToolRenderer } from '@/modules/chat/tools/ToolRenderer';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
 import type { NormalizedMessage } from '@/shared/types';
+
+beforeAll(async () => {
+  await i18n.loadNamespaces(['chat']);
+});
 
 // `toolUseResult` values recorded by Claude Code 2.1.280 with
 // CLAUDE_CODE_BASH_EDIT_DIFF=1, copied from real transcript lines with the
@@ -107,7 +111,8 @@ const diffLineTexts = (container: HTMLElement) =>
 
 describe('what a Bash command changed', () => {
   it('lists one block per file with its change counts and unified hunks', () => {
-    const { container } = renderBash(TWO_FILES_CHANGED);
+    const { container, getByText } = renderBash(TWO_FILES_CHANGED);
+    fireEvent.click(getByText('Edit file'));
     const text = container.textContent ?? '';
 
     expect(text).toContain("sed -i 's/two/TWO/' g.txt");
@@ -415,14 +420,39 @@ describe('a live Bash result reaching the transcript', () => {
 
   it('shows the diff under the command row', () => {
     const [message] = normalizedToChatMessages(liveRows);
-    const { container } = render(
+    const { container, getByText } = render(
       <UiPreferencesProvider>
         <MessageComponent message={message} prevMessage={null} createDiff={() => []} provider="claude" />
       </UiPreferencesProvider>,
     );
 
+    fireEvent.click(getByText('Edit file'));
     expect(container.textContent).toContain("sed -i 's/two/TWO/' g.txt");
     expect(diffLineTexts(container)).toContain('+TWO');
     expect(container.querySelectorAll('[aria-label="1 lines added, 1 removed"]')).toHaveLength(1);
+  });
+
+  it('shows ACP command output in the existing card while the tool is running', () => {
+    const use: NormalizedMessage = {
+      ...liveRows[0],
+      provider: 'acp',
+      toolInput: { command: 'printf probe' },
+      status: 'in_progress',
+      toolResult: { content: 'prob', isError: false },
+    };
+    const messageView = (row: NormalizedMessage) => (
+      <UiPreferencesProvider>
+        <MessageComponent message={normalizedToChatMessages([row])[0]} prevMessage={null} createDiff={() => []} provider="acp" />
+      </UiPreferencesProvider>
+    );
+    const { container, getByRole, rerender } = render(messageView(use));
+    expect(container.querySelector('.animate-spin')).not.toBeNull();
+    fireEvent.click(getByRole('button', { expanded: false }));
+    expect(container.textContent).toContain('printf probe');
+    expect(container.querySelector('pre')?.textContent).toBe('prob');
+
+    rerender(messageView({ ...use, status: 'completed', toolResult: { content: 'probe', isError: false } }));
+    expect(container.querySelector('.animate-spin')).toBeNull();
+    expect(container.querySelector('pre')?.textContent).toBe('probe');
   });
 });

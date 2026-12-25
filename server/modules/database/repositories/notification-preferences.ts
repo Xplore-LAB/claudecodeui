@@ -62,6 +62,14 @@ function normalizeNotificationPreferences(value: unknown): NotificationPreferenc
 }
 
 export const notificationPreferencesDb = {
+  /** Notifications for shared local terminal sessions go only to active, explicitly opted-in users; this app's workspace/session namespace is shared. */
+  getEnabledUserIds(): number[] {
+    const rows = getConnection().prepare('SELECT p.user_id FROM user_notification_preferences p JOIN users u ON u.id=p.user_id WHERE u.is_active=1').all() as Array<{ user_id: number }>;
+    return rows.map((row) => row.user_id).filter((id) => {
+      const prefs = notificationPreferencesDb.getPreferences(id);
+      return prefs.channels.webPush || prefs.channels.desktop || prefs.channels.android;
+    });
+  },
   /** Returns the normalized preferences for a user, creating defaults on first read. */
   getNotificationPreferences(userId: number): NotificationPreferences {
     const db = getConnection();

@@ -70,13 +70,18 @@ const { WebSocketProvider, useWebSocket } = await import('@/shared/context/WebSo
 /** Every status the provider rendered, in order, so a one-render flash is caught too. */
 let seen: string[] = [];
 let isConnected: boolean | null = null;
+let receivedEvents: string[] = [];
 
 function RecordStatus() {
   const value = useWebSocket();
+  const { subscribe } = value;
   seen.push(String(value.connectionStatus));
   useEffect(() => {
     isConnected = value.isConnected;
   });
+  useEffect(() => subscribe((event) => {
+    if (event.kind) receivedEvents.push(event.kind);
+  }), [subscribe]);
   return null;
 }
 
@@ -89,8 +94,10 @@ beforeEach(() => {
   FakeWebSocket.instances = [];
   seen = [];
   isConnected = null;
+  receivedEvents = [];
   AUTH.current = { user: AUTH.user, token: 'token-1', isLoading: false };
   vi.stubGlobal('WebSocket', FakeWebSocket);
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 
@@ -203,4 +210,109 @@ test('signing out while connected stops reporting a live connection', () => {
   assert.equal(socket(0).readyState, FakeWebSocket.CLOSED, 'the socket was closed on sign-out');
   assert.equal(lastStatus(), 'connecting');
   assert.equal(isConnected, false, 'isConnected no longer reports the closed socket as live');
+});
+
+test('a stalled handshake expires and ignores late events from the retired socket', () => {
+  renderProvider();
+  const lateOpen = socket(0).onopen;
+  const lateMessage = socket(0).onmessage;
+  act(() => { vi.advanceTimersByTime(15000); });
+  assert.equal(socket(0).readyState, FakeWebSocket.CLOSED);
+  assert.equal(lastStatus(), 'disconnected');
+  act(() => { vi.advanceTimersByTime(3000); });
+  assert.equal(FakeWebSocket.instances.length, 2);
+  act(() => {
+    lateOpen?.();
+    lateMessage?.({ data: JSON.stringify({ kind: 'websocket_reconnected' }) });
+  });
+  assert.equal(lastStatus(), 'disconnected');
+  assert.deepEqual(receivedEvents, []);
+  act(() => socket(1).serverOpens());
+  assert.equal(lastStatus(), 'connected');
+  act(() => { vi.advanceTimersByTime(20000); });
+  assert.equal(FakeWebSocket.instances.length, 2, 'opening cancels the handshake deadline');
+});
+
+test('offline pauses retries; online reconnects immediately and resynchronizes once', () => {
+  renderProvider();
+  act(() => socket(0).serverOpens());
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  act(() => window.dispatchEvent(new Event('offline')));
+  assert.equal(lastStatus(), 'disconnected');
+  assert.equal(socket(0).readyState, FakeWebSocket.CLOSED);
+  act(() => { vi.advanceTimersByTime(30000); });
+  assert.equal(FakeWebSocket.instances.length, 1);
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+  act(() => {
+    window.dispatchEvent(new Event('online'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('online'));
+  });
+  assert.equal(FakeWebSocket.instances.length, 2, 'resume events share one handshake');
+  act(() => socket(1).serverOpens());
+  assert.deepEqual(receivedEvents, ['websocket_reconnected']);
+  act(() => { vi.advanceTimersByTime(20000); });
+  assert.equal(FakeWebSocket.instances.length, 2);
+});
+
+test('returning to the page bypasses a pending retry without creating another socket', () => {
+  renderProvider();
+  act(() => socket(0).serverDrops());
+  act(() => document.dispatchEvent(new Event('visibilitychange')));
+  assert.equal(FakeWebSocket.instances.length, 2);
+  act(() => { vi.advanceTimersByTime(3000); });
+  assert.equal(FakeWebSocket.instances.length, 2);
+});
+
+test('a constructor failure retries instead of leaving the initial connection stuck', () => {
+  vi.stubGlobal('WebSocket', class extends FakeWebSocket {
+    constructor(url: string) {
+      if (!FakeWebSocket.instances.length) {
+        // Switch back to a working constructor for the subsequent retry.
+        vi.stubGlobal('WebSocket', FakeWebSocket);
+        throw new Error('Network unavailable');
+      }
+      super(url);
+    }
+  });
+  renderProvider();
+  assert.equal(lastStatus(), 'disconnected');
+  act(() => { vi.advanceTimersByTime(3000); });
+  assert.equal(FakeWebSocket.instances.length, 1);
+  act(() => socket(0).serverOpens());
+  assert.equal(lastStatus(), 'connected');
+});
+
+test('unmount cancels handshake deadlines, retries and resume listeners', () => {
+  const view = renderProvider();
+  view.unmount();
+  act(() => {
+    window.dispatchEvent(new Event('online'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    vi.advanceTimersByTime(60000);
+  });
+  assert.equal(FakeWebSocket.instances.length, 1);
+  assert.equal(socket(0).readyState, FakeWebSocket.CLOSED);
+});
+
+test('an error without a close event retires the socket and schedules a retry', () => {
+  renderProvider();
+  act(() => socket(0).onerror?.(new Event('error')));
+  assert.equal(lastStatus(), 'disconnected');
+  assert.equal(socket(0).readyState, FakeWebSocket.CLOSED);
+  act(() => { vi.advanceTimersByTime(3000); });
+  assert.equal(FakeWebSocket.instances.length, 2);
+});
+
+test('opening the app offline waits for network recovery without starting handshakes', () => {
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  renderProvider();
+  assert.equal(lastStatus(), 'disconnected');
+  act(() => { vi.advanceTimersByTime(60000); });
+  assert.equal(FakeWebSocket.instances.length, 0);
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+  act(() => window.dispatchEvent(new Event('online')));
+  assert.equal(FakeWebSocket.instances.length, 1);
+  act(() => socket(0).serverOpens());
+  assert.equal(lastStatus(), 'connected');
 });

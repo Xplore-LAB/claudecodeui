@@ -64,3 +64,8 @@ export function formatUsageLimitText(text: string) {
     return text;
   }
 }
+
+/** Used by the reply toolbar and selection button to insert Markdown quotes. */
+export function formatTranscriptQuote(text: string) {
+  return text.split(/\r?\n/).map((line) => line ? `> ${line}` : '>').join('\n');
+}

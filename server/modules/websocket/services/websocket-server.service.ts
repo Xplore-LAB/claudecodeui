@@ -1,4 +1,5 @@
-import type { Server as HttpServer } from 'node:http';
+import type { IncomingMessage, Server as HttpServer } from 'node:http';
+import type { Duplex } from 'node:stream';
 
 import { WebSocket, WebSocketServer, type VerifyClientCallbackSync } from 'ws';
 
@@ -14,6 +15,7 @@ type WebSocketServerDependencies = {
   chat: Parameters<typeof handleChatConnection>[2];
   shell: Parameters<typeof handleShellConnection>[1];
   getPluginPort: Parameters<typeof handlePluginWsProxy>[2];
+  handleUpgrade?: (request: IncomingMessage, socket: Duplex, head: Buffer) => boolean;
 };
 
 /**
@@ -85,10 +87,14 @@ export function createWebSocketServer(
   dependencies: WebSocketServerDependencies
 ): WebSocketServer {
   const wss = new WebSocketServer({
-    server,
+    noServer: true,
     verifyClient: ((
       info: Parameters<VerifyClientCallbackSync<AuthenticatedWebSocketRequest>>[0]
     ) => verifyWebSocketClient(info, dependencies.verifyClient)),
+  });
+  server.on('upgrade', (request, socket, head) => {
+    if (dependencies.handleUpgrade?.(request, socket, head)) return;
+    wss.handleUpgrade(request, socket, head, websocket => wss.emit('connection', websocket, request));
   });
 
   wss.on('connection', (ws, request) => {

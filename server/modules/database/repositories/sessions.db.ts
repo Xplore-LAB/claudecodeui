@@ -1,14 +1,19 @@
 import { getConnection } from '@/modules/database/connection.js';
 import { projectsDb } from '@/modules/database/repositories/projects.db.js';
-import { normalizeProjectPath } from '@/shared/utils.js';
+import { getWorkspaceDisplayScope, normalizeProjectPath } from '@/shared/utils.js';
 
 type SessionRow = {
   session_id: string;
   provider: string;
   provider_session_id: string | null;
+  agent_id?: string | null;
   project_path: string | null;
   jsonl_path: string | null;
   custom_name: string | null;
+  /** Null for a legacy or provider-owned title. Pending Codex titles settle after two turns. */
+  title_origin: 'pending' | 'generated' | 'manual' | 'unbound' | null;
+  recent_topic: string | null;
+  recent_topic_source: string | null;
   /** Model this session runs with; NULL until the app records one for it. */
   model: string | null;
   /** Reasoning effort this session runs with; NULL until the app records one. */
@@ -26,7 +31,7 @@ type RecentSessionsPage = {
 };
 
 const SESSION_ROW_COLUMNS =
-  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, model, effort, forked_from_session_id, isArchived, created_at, updated_at';
+  'session_id, provider, provider_session_id, agent_id, project_path, jsonl_path, custom_name, title_origin, recent_topic, recent_topic_source, model, effort, forked_from_session_id, isArchived, created_at, updated_at';
 
 const SQLITE_UTC_TIMESTAMP_REGEX = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 
@@ -67,6 +72,20 @@ function normalizeSessionRows(rows: SessionRow[]): SessionRow[] {
 function normalizeProjectPathForProvider(provider: string, projectPath: string): string {
   void provider;
   return normalizeProjectPath(projectPath);
+}
+
+// Apply scope before pagination and counting, with bound values and exact path boundaries.
+function sessionDisplayFilter(): { sql: string; params: string[] } {
+  const { root, provider } = getWorkspaceDisplayScope();
+  const clauses: string[] = [];
+  const params: string[] = [];
+  if (provider) { clauses.push('(sessions.provider = ? OR sessions.agent_id IS NOT NULL)'); params.push(provider); }
+  if (root) {
+    const prefix = root.endsWith('/') ? root : `${root}/`;
+    clauses.push('(sessions.project_path = ? OR substr(sessions.project_path, 1, length(?)) = ?)');
+    params.push(root, prefix, prefix);
+  }
+  return { sql: clauses.length ? ` AND ${clauses.join(' AND ')}` : '', params };
 }
 
 export const sessionsDb = {
@@ -115,6 +134,7 @@ export const sessionsDb = {
            jsonl_path = ?,
            isArchived = CASE WHEN ? IS NULL OR julianday(?) > julianday(updated_at) THEN 0 ELSE isArchived END,
            custom_name = CASE
+             WHEN title_origin IN ('manual', 'generated', 'unbound') THEN custom_name
              WHEN session_id <> provider_session_id AND custom_name IS NOT NULL THEN custom_name
              ELSE COALESCE(?, custom_name)
            END
@@ -147,6 +167,7 @@ export const sessionsDb = {
          jsonl_path = excluded.jsonl_path,
          isArchived = CASE WHEN ? IS NULL OR julianday(excluded.updated_at) > julianday(sessions.updated_at) THEN 0 ELSE sessions.isArchived END,
          custom_name = CASE
+           WHEN sessions.title_origin IN ('manual', 'generated', 'unbound') THEN sessions.custom_name
            WHEN sessions.session_id <> sessions.provider_session_id AND sessions.custom_name IS NOT NULL
              THEN sessions.custom_name
            ELSE COALESCE(excluded.custom_name, sessions.custom_name)
@@ -180,6 +201,7 @@ export const sessionsDb = {
     provider: string,
     projectPath: string,
     customName?: string,
+    artifact?: { agentId: string; jsonlPath?: string },
   ): string {
     const db = getConnection();
     const normalizedProjectPath = normalizeProjectPathForProvider(provider, projectPath);
@@ -187,9 +209,9 @@ export const sessionsDb = {
     projectsDb.createProjectPath(normalizedProjectPath);
 
     db.prepare(
-      `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, project_path, jsonl_path, isArchived, created_at, updated_at)
-       VALUES (?, ?, NULL, ?, ?, NULL, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
-    ).run(sessionId, provider, customName ?? null, normalizedProjectPath);
+      `INSERT INTO sessions (session_id, provider, provider_session_id, agent_id, custom_name, title_origin, project_path, jsonl_path, isArchived, created_at, updated_at)
+       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+    ).run(sessionId, provider, artifact?.agentId ?? null, customName ?? null, provider === 'codex' ? 'pending' : null, normalizedProjectPath, artifact?.jsonlPath ?? null);
 
     return sessionId;
   },
@@ -271,10 +293,14 @@ export const sessionsDb = {
           `UPDATE sessions SET
              provider_session_id = ?,
              jsonl_path = COALESCE(jsonl_path, ?),
-             custom_name = COALESCE(custom_name, ?),
+             custom_name = CASE WHEN title_origin IN ('manual', 'unbound') OR ? IS NULL THEN COALESCE(custom_name, ?) ELSE ? END,
+             title_origin = CASE WHEN title_origin IN ('manual', 'unbound') THEN title_origin ELSE COALESCE(?, title_origin) END,
+             recent_topic = COALESCE(recent_topic, ?),
+             recent_topic_source = COALESCE(recent_topic_source, ?),
              updated_at = CURRENT_TIMESTAMP
            WHERE session_id = ?`
-        ).run(providerSessionId, duplicate.jsonl_path, duplicate.custom_name, sessionId);
+        ).run(providerSessionId, duplicate.jsonl_path, duplicate.title_origin, duplicate.custom_name, duplicate.custom_name,
+          duplicate.title_origin, duplicate.recent_topic, duplicate.recent_topic_source, sessionId);
         return;
       }
 
@@ -315,6 +341,8 @@ export const sessionsDb = {
         `UPDATE sessions SET
            provider_session_id = ?,
            jsonl_path = ?,
+           recent_topic = NULL,
+           recent_topic_source = NULL,
            updated_at = CURRENT_TIMESTAMP
          WHERE session_id = ?`
       ).run(input.providerSessionId, input.jsonlPath, sessionId);
@@ -334,6 +362,12 @@ export const sessionsDb = {
       `UPDATE sessions SET
          provider_session_id = NULL,
          jsonl_path = NULL,
+         title_origin = CASE
+           WHEN provider <> 'codex' THEN title_origin
+           WHEN title_origin IN ('manual', 'unbound') THEN 'unbound'
+           ELSE 'pending' END,
+         recent_topic = NULL,
+         recent_topic_source = NULL,
          updated_at = CURRENT_TIMESTAMP
        WHERE session_id = ?`
     ).run(sessionId);
@@ -439,13 +473,39 @@ export const sessionsDb = {
     ).run(effort, sessionId);
   },
 
-  updateSessionCustomName(sessionId: string, customName: string): void {
-    const db = getConnection();
-    db.prepare(
+  /** Preserve an explicit rename until the terminal creates its first native thread. */
+  finishDeferredRename(sessionId: string, nativeId: string, title: string): boolean {
+    return getConnection().prepare(
+      `UPDATE sessions SET title_origin = 'manual'
+       WHERE session_id = ? AND provider_session_id = ? AND custom_name = ? AND title_origin = 'unbound'`,
+    ).run(sessionId, nativeId, title).changes > 0;
+  },
+
+  /** Explicit renames on either side outrank initial prompt text and generated names. */
+  updateSessionCustomName(sessionId: string, customName: string, manual = false): boolean {
+    return getConnection().prepare(
       `UPDATE sessions
-       SET custom_name = ?
-       WHERE session_id = ?`
-    ).run(customName, sessionId);
+       SET custom_name = ?, title_origin = CASE WHEN ? AND provider = 'codex'
+         THEN CASE WHEN provider_session_id IS NULL THEN 'unbound' ELSE 'manual' END
+         ELSE title_origin END
+       WHERE session_id = ? AND (? OR COALESCE(title_origin, '') NOT IN ('manual', 'generated', 'unbound'))`
+    ).run(customName, Number(manual), sessionId, Number(manual)).changes > 0;
+  },
+
+  /** Stores a generated sidebar topic without changing conversation activity or sorting. */
+  updateSessionRecentTopic(sessionId: string, providerSessionId: string, topic: string, source: string, title?: string): boolean {
+    // A rename can arrive while the local model runs. Commit progress and check ownership atomically.
+    return getConnection().prepare(
+      `UPDATE sessions SET recent_topic = @topic, recent_topic_source = @source,
+         custom_name = CASE WHEN @title IS NOT NULL AND COALESCE(title_origin, '') NOT IN ('manual', 'unbound') THEN @title ELSE custom_name END,
+         title_origin = CASE WHEN @title IS NOT NULL AND COALESCE(title_origin, '') NOT IN ('manual', 'unbound') THEN 'generated' ELSE title_origin END
+       WHERE session_id = @sessionId AND provider_session_id = @providerSessionId AND NOT isArchived`,
+    ).run({ sessionId, providerSessionId, topic, source, title: title ?? null }).changes > 0;
+  },
+
+  /** Updates sidebar ordering after an ACP conversation turn touches its transcript. */
+  touchSession(sessionId: string): void {
+    getConnection().prepare('UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE session_id = ?').run(sessionId);
   },
 
   getSessionById(sessionId: string): SessionRow | null {
@@ -524,13 +584,14 @@ export const sessionsDb = {
 
   getAllSessions(): SessionRow[] {
     const db = getConnection();
+    const scope = sessionDisplayFilter();
     const rows = db
       .prepare(
         `SELECT ${SESSION_ROW_COLUMNS}
          FROM sessions
-         WHERE isArchived = 0`
+         WHERE isArchived = 0 ${scope.sql}`
       )
-      .all() as SessionRow[];
+      .all(...scope.params) as SessionRow[];
 
     return normalizeSessionRows(rows);
   },
@@ -545,9 +606,11 @@ export const sessionsDb = {
    */
   getRecentSessionsPage(limit: number, offset: number): RecentSessionsPage {
     const db = getConnection();
+    const scope = sessionDisplayFilter();
     const visibilityClause = `
       sessions.isArchived = 0
       AND (projects.isArchived IS NULL OR projects.isArchived = 0)
+      ${scope.sql}
     `;
     const rows = db
       .prepare(
@@ -559,7 +622,7 @@ export const sessionsDb = {
                   sessions.session_id DESC
          LIMIT ? OFFSET ?`
       )
-      .all(limit, offset) as SessionRow[];
+      .all(...scope.params, limit, offset) as SessionRow[];
     const countRow = db
       .prepare(
         `SELECT COUNT(*) AS count
@@ -567,7 +630,7 @@ export const sessionsDb = {
          LEFT JOIN projects ON projects.project_path = sessions.project_path
          WHERE ${visibilityClause}`
       )
-      .get() as { count: number } | undefined;
+      .get(...scope.params) as { count: number } | undefined;
 
     return {
       sessions: normalizeSessionRows(rows),
@@ -581,29 +644,31 @@ export const sessionsDb = {
    */
   getArchivedSessions(): SessionRow[] {
     const db = getConnection();
+    const scope = sessionDisplayFilter();
     const rows = db
       .prepare(
         `SELECT ${SESSION_ROW_COLUMNS}
          FROM sessions
-         WHERE isArchived = 1
+         WHERE isArchived = 1 ${scope.sql}
          ORDER BY datetime(COALESCE(updated_at, created_at)) DESC, session_id DESC`
       )
-      .all() as SessionRow[];
+      .all(...scope.params) as SessionRow[];
 
     return normalizeSessionRows(rows);
   },
 
   getSessionsByProjectPath(projectPath: string): SessionRow[] {
     const db = getConnection();
+    const scope = sessionDisplayFilter();
     const normalizedProjectPath = normalizeProjectPath(projectPath);
     const rows = db
       .prepare(
         `SELECT ${SESSION_ROW_COLUMNS}
          FROM sessions
          WHERE project_path = ?
-           AND isArchived = 0`
+           AND isArchived = 0 ${scope.sql}`
       )
-      .all(normalizedProjectPath) as SessionRow[];
+      .all(normalizedProjectPath, ...scope.params) as SessionRow[];
 
     return normalizeSessionRows(rows);
   },
@@ -628,32 +693,34 @@ export const sessionsDb = {
 
   getSessionsByProjectPathPage(projectPath: string, limit: number, offset: number): SessionRow[] {
     const db = getConnection();
+    const scope = sessionDisplayFilter();
     const normalizedProjectPath = normalizeProjectPath(projectPath);
     const rows = db
       .prepare(
         `SELECT ${SESSION_ROW_COLUMNS}
          FROM sessions
          WHERE project_path = ?
-           AND isArchived = 0
+           AND isArchived = 0 ${scope.sql}
          ORDER BY datetime(COALESCE(updated_at, created_at)) DESC, session_id DESC
          LIMIT ? OFFSET ?`
       )
-      .all(normalizedProjectPath, limit, offset) as SessionRow[];
+      .all(normalizedProjectPath, ...scope.params, limit, offset) as SessionRow[];
 
     return normalizeSessionRows(rows);
   },
 
   countSessionsByProjectPath(projectPath: string): number {
     const db = getConnection();
+    const scope = sessionDisplayFilter();
     const normalizedProjectPath = normalizeProjectPath(projectPath);
     const row = db
       .prepare(
         `SELECT COUNT(*) AS count
          FROM sessions
          WHERE project_path = ?
-           AND isArchived = 0`
+           AND isArchived = 0 ${scope.sql}`
       )
-      .get(normalizedProjectPath) as { count: number } | undefined;
+      .get(normalizedProjectPath, ...scope.params) as { count: number } | undefined;
 
     return Number(row?.count ?? 0);
   },

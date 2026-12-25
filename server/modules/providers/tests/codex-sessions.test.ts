@@ -1,12 +1,27 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import Database from 'better-sqlite3';
+
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { CodexSessionSynchronizer } from '@/modules/providers/list/codex/codex-session-synchronizer.provider.js';
 import { CodexSessionsProvider, parseCodexExecScript, readCodexMemoryCitations } from '@/modules/providers/list/codex/codex-sessions.provider.js';
+import { searchConversations } from '@/modules/providers/services/session-conversations-search.service.js';
+
+test('Codex normalization retains DSH Go tool view metadata', () => {
+  const provider = new CodexSessionsProvider();
+  const view = { type: 'text', text: 'Plugin result' };
+  const meta = { 'dsh-go/view': view, unrelated: true };
+  const live = provider.normalizeMessage({
+    type: 'item', itemType: 'mcp_tool_call', itemId: 'tool', status: 'completed',
+    result: { content: [], _meta: meta },
+  }, null);
+  const result = live.find(row => row.kind === 'tool_result');
+  assert.deepEqual(result?.toolResultMeta, { 'dsh-go/view': view });
+});
 
 const patchHomeDir = (nextHomeDir: string) => {
   const original = os.homedir;
@@ -64,6 +79,52 @@ const writeCodexTranscript = async (
   return filePath;
 };
 
+test('Codex history restores native tool views from result metadata, including after pagination', { concurrency: false }, async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'codex-native-tool-view-'));
+  const restoreHome = patchHomeDir(home);
+  try {
+    const workspace = path.join(home, 'workspace');
+    await mkdir(workspace);
+    const providerId = 'native-tool-view';
+    const rollout = await writeCodexTranscript(home, providerId, workspace, 'Verify the example tool');
+    const view = { type: 'metric', label: 'Verified', value: 17 };
+    const output = [
+      { type: 'function_call', call_id: 'plain', name: 'mcp__fixture__tool', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'plain', output: JSON.stringify({ _meta: { 'dsh-go/view': view } }) },
+    ].map(payload => JSON.stringify({ type: 'response_item', timestamp: '2026-07-07T12:00:00Z', payload }));
+    output.unshift(JSON.stringify({
+      type: 'event_msg', timestamp: '2026-07-07T12:00:00Z',
+      payload: {
+        type: 'item_completed',
+        item: {
+          type: 'McpToolCall', id: 'native', status: 'completed',
+          server: 'fixture', tool: 'tool', arguments: {},
+          result: { content: [{ type: 'text', text: 'Raw result' }], _meta: { 'dsh-go/view': view } },
+        },
+      },
+    }));
+    await writeFile(rollout, (await readFile(rollout, 'utf8')) + output.join('\n') + '\n');
+    await withIsolatedDatabase(async () => {
+      sessionsDb.createAppSession('app-native-view', 'codex', workspace);
+      sessionsDb.assignProviderSessionId('app-native-view', providerId);
+      await new CodexSessionSynchronizer().synchronize();
+      const provider = new CodexSessionsProvider();
+      const recent = await provider.fetchHistory('app-native-view', { limit: 2 });
+      const earlier = await provider.fetchHistory('app-native-view', { limit: 2, offset: 2 });
+      const native = earlier.messages.find(row => row.kind === 'tool_use' && row.toolId === 'native');
+      assert.ok(native);
+      assert.deepEqual(native?.toolResult?.toolResultMeta, { 'dsh-go/view': view });
+      assert.equal(native?.toolResult?.content, 'Raw result');
+      const plain = recent.messages.find(row => row.toolId === 'plain');
+      assert.ok(plain);
+      assert.equal(plain.toolResult?.toolResultMeta, undefined);
+    });
+  } finally {
+    restoreHome();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test('Codex synchronizer preserves the title assigned when CloudCLI creates a session', { concurrency: false }, async () => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-session-sync-app-'));
   const workspacePath = path.join(tempRoot, 'workspace');
@@ -85,6 +146,69 @@ test('Codex synchronizer preserves the title assigned when CloudCLI creates a se
     });
   } finally {
     restoreHomeDir();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('Codex native names override stale app titles and refresh without rollout changes', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-native-names-'));
+  const restoreHomeDir = patchHomeDir(tempRoot);
+  let nativeDb: Database.Database | undefined;
+  try {
+    const workspace = path.join(tempRoot, 'workspace');
+    const file = await writeCodexTranscript(tempRoot, 'native-named', workspace);
+    nativeDb = new Database(path.join(tempRoot, '.codex', 'state_5.sqlite'));
+    nativeDb.pragma('journal_mode = WAL');
+    nativeDb.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, title TEXT)');
+    const exactName = `原生名称  保留间距 ${'完整标题'.repeat(40)}`;
+    nativeDb.prepare('INSERT INTO threads VALUES (?, ?, ?)').run('native-named', exactName, 'Native prompt title');
+    await withIsolatedDatabase(async () => {
+      sessionsDb.createAppSession('app-native-name', 'codex', workspace, 'Untitled Codex Session');
+      sessionsDb.assignProviderSessionId('app-native-name', 'native-named');
+      const synchronizer = new CodexSessionSynchronizer();
+      await synchronizer.synchronizeFile(file);
+      assert.equal(sessionsDb.getSessionById('app-native-name')?.custom_name, exactName);
+      nativeDb!.prepare('UPDATE threads SET name = ? WHERE id = ?').run('Codex 重命名后的标题', 'native-named');
+      await synchronizer.synchronize(new Date('2100-01-01'));
+      assert.equal(sessionsDb.getSessionById('app-native-name')?.custom_name, 'Codex 重命名后的标题');
+      sessionsDb.updateSessionIsArchived('app-native-name', true);
+      nativeDb!.prepare('UPDATE threads SET name = ?').run('归档会话新名称');
+      await synchronizer.synchronize(new Date('2100-01-01'));
+      assert.equal(sessionsDb.getSessionById('app-native-name')?.custom_name, '归档会话新名称');
+    });
+  } finally {
+    nativeDb?.close(); restoreHomeDir();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('Codex uses native title fallback and the latest valid legacy rename, never an assistant answer', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-title-fallback-'));
+  const restoreHomeDir = patchHomeDir(tempRoot);
+  let nativeDb: Database.Database | undefined;
+  try {
+    const workspace = path.join(tempRoot, 'workspace');
+    const file = await writeCodexTranscript(tempRoot, 'native-fallback', workspace);
+    await writeFile(file, `${await readFile(file, 'utf8')}${JSON.stringify({
+      type: 'event_msg', payload: { type: 'task_complete', last_agent_message: 'Not a session title' },
+    })}\n`);
+    nativeDb = new Database(path.join(tempRoot, '.codex', 'state_5.sqlite'));
+    nativeDb.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT)');
+    nativeDb.prepare('INSERT INTO threads VALUES (?, ?)').run('native-fallback', 'Codex 原生默认标题');
+    await writeCodexTranscript(tempRoot, 'legacy-renamed', workspace);
+    await writeFile(path.join(tempRoot, '.codex', 'session_index.jsonl'), [
+      JSON.stringify({ id: 'legacy-renamed', thread_name: 'Old title' }),
+      'malformed line',
+      JSON.stringify({ id: 'legacy-renamed', thread_name: 'Latest Codex title' }),
+      '{"partial":',
+    ].join('\n'));
+    await withIsolatedDatabase(async () => {
+      await new CodexSessionSynchronizer().synchronize();
+      assert.equal(sessionsDb.getSessionById('native-fallback')?.custom_name, 'Codex 原生默认标题');
+      assert.equal(sessionsDb.getSessionById('legacy-renamed')?.custom_name, 'Latest Codex title');
+    });
+  } finally {
+    nativeDb?.close(); restoreHomeDir();
     await rm(tempRoot, { recursive: true, force: true });
   }
 });
@@ -460,6 +584,92 @@ test('Codex history attaches a spawned agent\'s own transcript to the Task row',
   }
 });
 
+test('paginated Codex history combines delivered agent messages and child tool output', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-agent-activity-'));
+  const workspacePath = path.join(tempRoot, 'workspace');
+  await mkdir(workspacePath, { recursive: true });
+  const restoreHomeDir = patchHomeDir(tempRoot);
+
+  const entry = (second: string, type: string, payload: Record<string, unknown>) => ({
+    timestamp: `2026-07-07T00:00:${second}.000Z`, type, payload,
+  });
+  const agentMessage = (second: string, name: string, messageType: string, text: string) => entry(second, 'response_item', {
+    type: 'agent_message', author: name,
+    content: [{ type: 'input_text', text: `Message Type: ${messageType}\nSender: ${name}\nPayload:\n${text}` }],
+  });
+
+  try {
+    const parentId = 'paginated-agent-parent';
+    const agentId = 'paginated-agent-child';
+    const name = '/root/verify_total';
+    const transcriptPath = await writeCodexTranscript(tempRoot, parentId, workspacePath);
+    const rows = [
+      entry('00', 'session_meta', { id: parentId, cwd: workspacePath }),
+      entry('01', 'response_item', {
+        type: 'function_call', name: 'spawn_agent', call_id: 'verify-spawn',
+        arguments: JSON.stringify({ task_name: 'verify_total', message: 'gAAAAA-opaque-payload' }),
+      }),
+      entry('02', 'event_msg', {
+        type: 'item_completed', item: {
+          type: 'SubAgentActivity', kind: 'started', id: 'verify-spawn', agent_thread_id: agentId, agent_path: name,
+          model: 'test-model',
+        },
+      }),
+      agentMessage('03', name, 'MESSAGE', 'Checking the sum.'),
+      entry('05', 'response_item', {
+        type: 'agent_message', author: name, content: [
+          { type: 'input_text', text: `Message Type: MESSAGE\nSender: ${name}\nPayload:\n` },
+          { type: 'encrypted_content', encrypted_content: 'gAAAAA-opaque-payload' },
+        ],
+      }),
+      agentMessage('06', name, 'FINAL_ANSWER', 'Verified: 1901.'),
+      agentMessage('07', '/root/resumed_agent', 'MESSAGE', 'Reports progress without a child file.'),
+    ];
+    await writeFile(transcriptPath, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8');
+
+    const childRows = [
+      entry('02', 'session_meta', { id: agentId, cwd: workspacePath, thread_source: 'subagent' }),
+      entry('03', 'response_item', {
+        type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: 'Checking the sum.' }],
+      }),
+      entry('03', 'response_item', { type: 'function_call', name: 'send_message', call_id: 'send', arguments: 'gAAAAA-opaque-payload' }),
+      entry('04', 'response_item', { type: 'custom_tool_call', name: 'exec', call_id: 'script', input: 'text(37 * 48 + 125);' }),
+      entry('05', 'response_item', { type: 'custom_tool_call_output', call_id: 'script', output: '1901' }),
+      entry('06', 'response_item', {
+        type: 'message', role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text: 'Verified: 1901.' }],
+      }),
+    ];
+    const childPath = path.join(path.dirname(transcriptPath), `rollout-2026-07-07T00-00-00-${agentId}.jsonl`);
+    await writeFile(childPath, `${childRows.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8');
+
+    await withIsolatedDatabase(async () => {
+      sessionsDb.createAppSession('app-paginated-agent', 'codex', workspacePath);
+      sessionsDb.assignProviderSessionId('app-paginated-agent', parentId);
+      await new CodexSessionSynchronizer().synchronize();
+
+      const history = await new CodexSessionsProvider().fetchHistory('app-paginated-agent');
+      const task = history.messages.find((message) => message.kind === 'tool_use' && message.toolId === 'verify-spawn');
+      assert.equal(task?.subagent?.id, agentId);
+      assert.equal(task?.subagent?.model, 'test-model');
+      assert.equal(task?.subagent?.status, 'completed');
+      assert.equal(task?.toolResult?.content, 'Verified: 1901.');
+      assert.equal(task?.subagent?.activityCount, 3);
+      assert.deepEqual(task?.subagentTools?.map((activity) => [activity.kind, activity.content ?? activity.toolName]), [
+        ['update', 'Checking the sum.'], ['tool', 'exec'], ['update', undefined],
+      ]);
+      assert.equal(task?.subagentTools?.[1].toolResult?.content, '1901');
+      assert.doesNotMatch(JSON.stringify(task), /gAAAAA-opaque-payload/);
+
+      const resumed = history.messages.find((message) => message.subagent?.name === 'resumed_agent');
+      assert.equal(resumed?.subagent?.status, 'running');
+      assert.equal(resumed?.subagentTools?.[0].content, 'Reports progress without a child file.');
+    });
+  } finally {
+    restoreHomeDir();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test('Codex memory citations are lifted out of the reply they trail', () => {
   const reply = [
     'Here is the answer.',
@@ -561,7 +771,7 @@ test('Codex history restores user prompts from typed item_completed rows', { con
 
   try {
     const providerSessionId = 'codex-typed-1';
-    const prompt = 'Typed prompt that must survive a refresh';
+    const prompt = '请定位石榴校验码“旧题”及其附件';
     const transcriptPath = path.join(tempRoot, '.codex', 'sessions', '2026', '07', '07', 'rollout-' + providerSessionId + '.jsonl');
     await mkdir(path.dirname(transcriptPath), { recursive: true });
     const lineEnd = String.fromCharCode(10);
@@ -604,6 +814,12 @@ test('Codex history restores user prompts from typed item_completed rows', { con
       assert.equal(users.length, 1, 'the wire user echo must not duplicate the typed prompt');
       assert.equal(users[0]?.content, prompt);
       assert.equal(images?.[0]?.path, '/tmp/prompt-picture.png');
+
+      const search = await searchConversations('石榴校验码“旧题”');
+      assert.equal(search.totalMatches, 1);
+      assert.equal(search.titleResults.length, 0);
+      assert.equal(search.results[0]?.sessions[0]?.sessionId, 'app-typed-1');
+      assert.equal(search.results[0]?.sessions[0]?.matches[0]?.timestamp, '2026-09-07T17:59:17.000Z');
     });
   } finally {
     restoreHomeDir();
@@ -615,6 +831,8 @@ test('Codex terminal originator maps its native transcript to the app session wi
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-terminal-sync-'));
   const workspacePath = path.join(tempRoot, 'workspace');
   await mkdir(workspacePath, { recursive: true });
+  const alias = path.join(tempRoot, 'workspace-alias');
+  await symlink(workspacePath, alias, 'dir');
   const restoreHomeDir = patchHomeDir(tempRoot);
   try {
     const transcript = await writeCodexTranscript(tempRoot, 'native-terminal-thread', workspacePath);
@@ -622,13 +840,59 @@ test('Codex terminal originator maps its native transcript to the app session wi
       id: 'native-terminal-thread', cwd: workspacePath, originator: 'cloudcli-terminal:terminal-app-id',
     } })}\n`);
     await withIsolatedDatabase(async () => {
-      sessionsDb.createAppSession('terminal-app-id', 'codex', workspacePath, 'Terminal session');
+      sessionsDb.createAppSession('terminal-app-id', 'codex', alias, 'Terminal session');
+      sessionsDb.assignProviderSessionId('terminal-app-id', 'terminal-app-id');
+      sessionsDb.createSession('native-terminal-thread', 'codex', workspacePath, 'Indexed transcript', undefined, undefined, transcript);
       await new CodexSessionSynchronizer().synchronize();
       assert.equal(sessionsDb.getSessionById('terminal-app-id')?.provider_session_id, 'native-terminal-thread');
       assert.equal(sessionsDb.getSessionById('native-terminal-thread'), null);
+      assert.equal(sessionsDb.getSessionById('terminal-app-id')?.project_path, alias);
+      assert.equal(sessionsDb.getSessionById('terminal-app-id')?.jsonl_path, transcript);
+      await new CodexSessionSynchronizer().synchronizeFile(transcript);
+      assert.equal(sessionsDb.getSessionById('terminal-app-id')?.project_path, alias);
     });
   } finally {
     restoreHomeDir();
     await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('Codex history recovers completion-only replies and displays native completion errors', { concurrency: false }, async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'codex-turn-completion-'));
+  const restoreHome = patchHomeDir(home);
+  try {
+    const workspace = path.join(home, 'workspace');
+    await mkdir(workspace);
+    const providerId = 'completion-rows';
+    const rollout = await writeCodexTranscript(home, providerId, workspace);
+    const events = [
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: 'one' } },
+      { type: 'event_msg', payload: { type: 'user_message', message: 'First request' } },
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: 'one', last_agent_message: 'Only in completion' } },
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: 'two' } },
+      { type: 'event_msg', payload: { type: 'user_message', message: 'Second request' } },
+      { type: 'response_item', payload: { type: 'message', role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text: 'Already recorded' }] } },
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: 'two', last_agent_message: 'Already recorded' } },
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: 'three' } },
+      { type: 'event_msg', payload: { type: 'user_message', message: 'Third request' } },
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: 'three', error: { message: 'Usage limit exceeded.' } } },
+    ];
+    const rows = events.map((event, index) => JSON.stringify({ ...event, timestamp: new Date(Date.UTC(2026, 6, 7, 12, 0, index)).toISOString() }));
+    await writeFile(rollout, (await readFile(rollout, 'utf8')) + rows.join('\n') + '\n');
+    await withIsolatedDatabase(async () => {
+      sessionsDb.createAppSession('completion-fixture', 'codex', workspace);
+      sessionsDb.assignProviderSessionId('completion-fixture', providerId);
+      await new CodexSessionSynchronizer().synchronize();
+      const history = await new CodexSessionsProvider().fetchHistory('completion-fixture');
+      assert.deepEqual(history.messages.filter(row => row.role === 'assistant' || row.kind === 'error')
+        .map(row => [row.kind, row.content]), [
+        ['text', 'Only in completion'],
+        ['text', 'Already recorded'],
+        ['error', 'Usage limit exceeded.'],
+      ]);
+    });
+  } finally {
+    restoreHome();
+    await rm(home, { recursive: true, force: true });
   }
 });

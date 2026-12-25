@@ -13,7 +13,7 @@ import { useFileTreeViewMode } from '@/modules/file-tree/hooks/useFileTreeViewMo
 import { useFileTreeUpload } from '@/modules/file-tree/hooks/useFileTreeUpload';
 import type { DirectoryRevealRequest, FileTreeImageSelection, FileTreeNode,Project } from '@/shared/types';
 import { formatFileSize, formatRelativeTime, isImageFile } from '@/modules/file-tree/utils/fileTreeUtils';
-import { directoryRevealPaths } from '@/modules/file-tree/utils/revealDirectory';
+import { directoryRevealPaths, relativeDirectoryReference } from '@/modules/file-tree/utils/revealDirectory';
 import { ScrollArea, Input } from '@/shared/ui';
 import FileTreeBody from '@/modules/file-tree/FileTreeBody';
 import FileTreeDetailedColumns from '@/modules/file-tree/FileTreeDetailedColumns';
@@ -22,6 +22,7 @@ import FileTreeLoadingState from '@/modules/file-tree/FileTreeLoadingState';
 import FileTreeUploadProgress from '@/modules/file-tree/FileTreeUploadProgress';
 import ImageViewer from '@/modules/file-tree/ImageViewer';
 
+import '@/modules/file-tree/FileTree.css';
 
 type FileTreeProps = {
   selectedProject: Project | null;
@@ -29,10 +30,11 @@ type FileTreeProps = {
   // Directory to reveal (from an in-chat `path/` reference): its ancestors are
   // expanded so the folder is visible without hunting through the tree.
   revealDirectory?: DirectoryRevealRequest | null;
+  onDirectoryRevealed?: (request: DirectoryRevealRequest) => void;
 };
 
 /** Exported through the file-tree barrel; the project-workspace module renders it as the Files sidebar tab. */
-export default function FileTree({ selectedProject, onFileOpen, revealDirectory }: FileTreeProps) {
+export default function FileTree({ selectedProject, onFileOpen, revealDirectory, onDirectoryRevealed }: FileTreeProps) {
   const { t: tUi } = useUiTranslation('common');
 
   const { t } = useTranslation();
@@ -54,33 +56,21 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
     }
   }, [toast]);
 
-  const { files, loading, error, refreshFiles } = useFileTreeData(selectedProject);
+  const { expandedDirs, linkedFolder, toggleDirectory, expandDirectories, collapseAll } = useExpandedDirectories(selectedProject?.projectId);
+  const projectRoot = selectedProject?.fullPath || selectedProject?.path;
+  const requestedDirectory = revealDirectory && projectRoot
+    ? relativeDirectoryReference(projectRoot, revealDirectory.path)
+    : null;
+  const { files, loading, error, refreshFiles, revealReady, partial } = useFileTreeData(
+    selectedProject?.projectId, requestedDirectory ?? linkedFolder, expandedDirs,
+  );
   const { viewMode, changeViewMode } = useFileTreeViewMode();
-  const { expandedDirs, toggleDirectory, expandDirectories, collapseAll } = useExpandedDirectories();
-  const { searchQuery, setSearchQuery, filteredFiles } = useFileTreeSearch({
-    files,
-    expandDirectories,
-  });
+  const { searchQuery, setSearchQuery, filteredFiles, isSearching, expandedSearchDirs,
+    toggleSearchDirectory, collapseSearchResults } = useFileTreeSearch(files);
 
   // The reveal request already served, so a later tree refresh does not fold
   // the folders open again over a collapse the user has since made.
   const revealedRef = useRef<DirectoryRevealRequest | null>(null);
-
-  // Expand every ancestor between the project root and the requested folder.
-  // A request that arrives before the tree finds nothing to expand and is
-  // retried when `files` lands.
-  useEffect(() => {
-    const projectRoot = selectedProject?.path || selectedProject?.fullPath;
-    if (!revealDirectory || !projectRoot || revealedRef.current === revealDirectory) {
-      return;
-    }
-    const paths = directoryRevealPaths(files, projectRoot, revealDirectory.path);
-    if (paths.length === 0) {
-      return;
-    }
-    revealedRef.current = revealDirectory;
-    expandDirectories(paths);
-  }, [revealDirectory, selectedProject?.path, selectedProject?.fullPath, expandDirectories, files]);
 
   // File operations
   const operations = useFileTreeOperations({
@@ -97,6 +87,32 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
     showToast,
   });
   const operationLoading = operations.operationLoading || upload.operationLoading;
+
+  useEffect(() => {
+    if (!revealDirectory || !projectRoot || !revealReady || revealedRef.current === revealDirectory) {
+      return;
+    }
+    const paths = directoryRevealPaths(files, projectRoot, revealDirectory.path);
+    const target = paths.at(-1);
+    revealedRef.current = revealDirectory;
+    if (!target) {
+      onDirectoryRevealed?.(revealDirectory);
+      return;
+    }
+
+    setSearchQuery('');
+    const targetDirectory = relativeDirectoryReference(projectRoot, target);
+    expandDirectories(paths, requestedDirectory === targetDirectory ? targetDirectory ?? undefined : undefined);
+    // Wait for the expanded rows to mount before scrolling to the target.
+    const frame = requestAnimationFrame(() => {
+      const rows = treeRef.current?.querySelectorAll<HTMLElement>('[data-folder-path]');
+      const row = rows && Array.from(rows).find((entry) => entry.dataset.folderPath === target);
+      row?.scrollIntoView?.({ block: 'start' });
+      onDirectoryRevealed?.(revealDirectory);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [expandDirectories, files, onDirectoryRevealed, projectRoot, requestedDirectory, revealDirectory,
+    revealReady, setSearchQuery, treeRef]);
 
   // Folder-targeted uploads (context menu / hover button) share one hidden
   // input; the target path is remembered until the user picks the files.
@@ -145,7 +161,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
   const handleItemClick = useCallback(
     (item: FileTreeNode) => {
       if (item.type === 'directory') {
-        toggleDirectory(item.path);
+        (isSearching ? toggleSearchDirectory : toggleDirectory)(item.path);
         return;
       }
 
@@ -163,7 +179,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
 
       onFileOpen?.(item.path);
     },
-    [onFileOpen, selectedProject, toggleDirectory],
+    [isSearching, onFileOpen, selectedProject, toggleDirectory, toggleSearchDirectory],
   );
 
   const formatRelativeTimeLabel = useCallback(
@@ -178,13 +194,13 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
   return (
     <div
       ref={treeRef}
-      className="relative flex h-full flex-col bg-background"
+      className="workspace-file-tree relative flex h-full min-w-0 flex-col bg-background"
       onDragEnter={upload.handleDragEnter}
       onDragOver={upload.handleDragOver}
       onDragLeave={upload.handleDragLeave}
       onDrop={upload.handleDrop}
     >
-      {/* Hidden input for folder-targeted uploads (context menu / hover button) */}
+      {/* Hidden input for folder-targeted uploads from the row menu. */}
       <input
         ref={folderUploadInputRef}
         type="file"
@@ -220,8 +236,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
         onNewFile={() => operations.handleStartCreate('', 'file')}
         onNewFolder={() => operations.handleStartCreate('', 'directory')}
         onRefresh={refreshFiles}
-        onCollapseAll={collapseAll}
-        loading={loading}
+        onCollapseAll={isSearching ? collapseSearchResults : collapseAll}
         operationLoading={operationLoading}
         isUploading={upload.uploadProgress?.status === 'uploading'}
         uploadProgress={upload.uploadProgress?.progress ?? null}
@@ -229,71 +244,77 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
 
       <FileTreeUploadProgress upload={upload.uploadProgress} />
 
-      {viewMode === 'detailed' && filteredFiles.length > 0 && <FileTreeDetailedColumns />}
+      <ScrollArea className="min-h-0 flex-1">
+        {viewMode === 'detailed' && filteredFiles.length > 0 && <FileTreeDetailedColumns />}
+        <div className="px-2 py-1">
+          {/* New item input */}
+          {operations.isCreating && (
+            <div
+              className="mb-1 flex items-center gap-1.5 py-[3px] pr-2"
+              style={{ paddingLeft: `${(operations.newItemParent.split('/').length - 1) * 16 + 4}px` }}
+            >
+              {operations.newItemType === 'directory' ? (
+                <Folder className={cn(ICON_SIZE_CLASS, 'text-blue-500')} />
+              ) : (
+                <span className="ml-[18px]">{renderFileIcon(operations.newItemName)}</span>
+              )}
+              <Input
+                ref={newItemInputRef}
+                type="text"
+                value={operations.newItemName}
+                onChange={(e) => operations.setNewItemName(e.target.value)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter') operations.handleConfirmCreate();
+                  if (e.key === 'Escape') operations.handleCancelCreate();
+                }}
+                onBlur={() => {
+                  setTimeout(() => {
+                    if (operations.isCreating) operations.handleConfirmCreate();
+                  }, 100);
+                }}
+                className="h-6 flex-1 text-sm"
+                disabled={operationLoading}
+              />
+            </div>
+          )}
 
-      <ScrollArea className="flex-1 px-2 py-1">
-        {/* New item input */}
-        {operations.isCreating && (
-          <div
-            className="mb-1 flex items-center gap-1.5 py-[3px] pr-2"
-            style={{ paddingLeft: `${(operations.newItemParent.split('/').length - 1) * 16 + 4}px` }}
-          >
-            {operations.newItemType === 'directory' ? (
-              <Folder className={cn(ICON_SIZE_CLASS, 'text-blue-500')} />
-            ) : (
-              <span className="ml-[18px]">{renderFileIcon(operations.newItemName)}</span>
-            )}
-            <Input
-              ref={newItemInputRef}
-              type="text"
-              value={operations.newItemName}
-              onChange={(e) => operations.setNewItemName(e.target.value)}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === 'Enter') operations.handleConfirmCreate();
-                if (e.key === 'Escape') operations.handleCancelCreate();
-              }}
-              onBlur={() => {
-                setTimeout(() => {
-                  if (operations.isCreating) operations.handleConfirmCreate();
-                }, 100);
-              }}
-              className="h-6 flex-1 text-sm"
-              disabled={operationLoading}
-            />
-          </div>
-        )}
-
-        <FileTreeBody
-          files={files}
-          filteredFiles={filteredFiles}
-          error={error}
-          searchQuery={searchQuery}
-          viewMode={viewMode}
-          expandedDirs={expandedDirs}
-          onItemClick={handleItemClick}
-          renderFileIcon={renderFileIcon}
-          formatFileSize={formatFileSize}
-          formatRelativeTime={formatRelativeTimeLabel}
-          onRename={operations.handleStartRename}
-          onDelete={operations.handleStartDelete}
-          onNewFile={(path) => operations.handleStartCreate(path, 'file')}
-          onNewFolder={(path) => operations.handleStartCreate(path, 'directory')}
-          onCopyPath={operations.handleCopyPath}
-          onDownload={operations.handleDownload}
-          onUpload={handleUploadToFolder}
-          onRefresh={refreshFiles}
-          dropTarget={upload.dropTarget}
-          onItemDragOver={upload.handleItemDragOver}
-          // Pass rename state and handlers for inline editing
-          renamingItem={operations.renamingItem}
-          renameValue={operations.renameValue}
-          setRenameValue={operations.setRenameValue}
-          handleConfirmRename={operations.handleConfirmRename}
-          handleCancelRename={operations.handleCancelRename}
-          renameInputRef={renameInputRef}
-          operationLoading={operationLoading}
-        />
+          {partial && files.length > 0 && (
+            <p className="px-2 py-1 text-xs text-muted-foreground">
+              {error ?? t('fileTree.partialTree', 'Large project. Folders load as you open them. Search covers loaded files.')}
+            </p>
+          )}
+          <FileTreeBody
+            files={files}
+            filteredFiles={filteredFiles}
+            error={files.length ? null : error}
+            searchQuery={searchQuery}
+            viewMode={viewMode}
+            expandedDirs={isSearching ? expandedSearchDirs : expandedDirs}
+            onItemClick={handleItemClick}
+            renderFileIcon={renderFileIcon}
+            formatFileSize={formatFileSize}
+            formatRelativeTime={formatRelativeTimeLabel}
+            onRename={operations.handleStartRename}
+            onDelete={operations.handleStartDelete}
+            onNewFile={(path) => operations.handleStartCreate(path, 'file')}
+            onNewFolder={(path) => operations.handleStartCreate(path, 'directory')}
+            onCopyPath={operations.handleCopyPath}
+            onDownload={operations.handleDownload}
+            onUpload={handleUploadToFolder}
+            onRefresh={refreshFiles}
+            dropTarget={upload.dropTarget}
+            onItemDragOver={upload.handleItemDragOver}
+            // Pass rename state and handlers for inline editing
+            renamingItem={operations.renamingItem}
+            renameValue={operations.renameValue}
+            setRenameValue={operations.setRenameValue}
+            handleConfirmRename={operations.handleConfirmRename}
+            handleCancelRename={operations.handleCancelRename}
+            renameInputRef={renameInputRef}
+            operationLoading={operationLoading}
+          />
+        </div>
       </ScrollArea>
 
       {selectedImage && (

@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
 
 import React from 'react';
-import { render } from '@testing-library/react';
-import { describe, expect, it, test } from 'vitest';
+import { fireEvent, render } from '@testing-library/react';
+import { beforeAll, describe, expect, it, test } from 'vitest';
 
-import '@/modules/i18n';
+import { i18n } from '@/modules/i18n';
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
+import { IntelligentReplyDraftContext } from '@/modules/chat/context/IntelligentReplyDraftContext';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { formatAnsweringModelLabel } from '@/modules/chat/utils/modelLabel';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
 import type { ChatMessage, NormalizedMessage } from '@/shared/types';
+
+beforeAll(async () => { await i18n.loadNamespaces(['chat']); });
 
 // The model ids that actually appear on assistant rows in real Claude Code
 // transcripts, taken from a ~86k-row sample of this machine's `~/.claude`.
@@ -103,4 +106,18 @@ describe('the model label in the message footer', () => {
 
     assert.equal(container.querySelector('[title^="Answered by"]'), null);
   });
+});
+
+test('the reply toolbar quotes every line into the active draft', () => {
+  let draft = '';
+  const { getByRole } = render(
+    <UiPreferencesProvider>
+      <IntelligentReplyDraftContext.Provider value={text => { draft = text; return true; }}>
+        <MessageComponent message={{ type: 'assistant', timestamp: 123, content: 'One\n\nTwo' }}
+          prevMessage={null} createDiff={() => []} provider="codex" />
+      </IntelligentReplyDraftContext.Provider>
+    </UiPreferencesProvider>,
+  );
+  fireEvent.click(getByRole('button', { name: 'Quote reply' }));
+  expect(draft).toBe('> One\n>\n> Two\n\n');
 });

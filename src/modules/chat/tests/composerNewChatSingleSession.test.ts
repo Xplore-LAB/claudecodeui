@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, test, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, test, vi } from 'vitest';
 
-import '@/modules/i18n';
+import { i18n } from '@/modules/i18n';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import type { PermissionMode, Project, ProjectSession } from '@/shared/types';
 
@@ -82,6 +82,11 @@ let pendingUploads: PendingCreate[] = [];
 
 const uploadRequests = () => fetchMock.mock.calls
   .filter(([url, init]) => String(url) === '/api/assets/files' && (init as RequestInit | undefined)?.method === 'POST');
+
+beforeAll(async () => {
+  await i18n.changeLanguage('en');
+  await i18n.loadNamespaces(['common', 'chat']);
+});
 
 beforeEach(() => {
   pendingCreates = [];
@@ -166,7 +171,7 @@ test('submitting again while an attachment uploads sends the message once', asyn
   });
   await act(async () => {
     for (const pending of pendingUploads) {
-      pending.resolve(jsonResponse({ attachments: [{ name: 'shot.png', mimeType: 'image/png' }] }));
+      pending.resolve(jsonResponse({ attachments: [{ path: '/home/test/.cloudcli/assets/shot.png', name: 'shot.png', mimeType: 'image/png' }] }));
     }
     await new Promise((resolve) => setTimeout(resolve, 0));
   });

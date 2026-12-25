@@ -224,3 +224,78 @@ describe('truncateAt', () => {
     );
   });
 });
+
+it('updates a progressive tool row in place so its native result is not folded as a duplicate', async () => {
+  const { result } = await loadedStore();
+  const started: NormalizedMessage = {
+    ...row('5', ''),
+    kind: 'tool_use', provider: 'codex', toolId: 'result-bearing-call', status: 'in_progress', seq: 1,
+  };
+  act(() => {
+    result.current.appendRealtime('session-1', started);
+    result.current.appendRealtime('session-1', { ...started, status: 'completed', seq: 2 });
+    result.current.appendRealtime('session-1', started);
+  });
+  const tools = result.current.getMessages('session-1').filter(message => message.toolId === started.toolId);
+  assert.equal(tools.length, 1);
+  assert.equal(tools[0].status, 'completed');
+});
+
+
+it('does not duplicate a persisted tool when the realtime replay uses a different message id', async () => {
+  const tool: NormalizedMessage = {
+    ...row('5', ''),
+    kind: 'tool_use', provider: 'codex', toolId: 'same-tool',
+    toolResult: { content: 'done', isError: false },
+  };
+  sessionMessages.mockResolvedValueOnce({
+    ok: true, json: async () => ({ data: { messages: [...HISTORY, tool], total: HISTORY.length + 1, hasMore: false } }),
+  });
+  const { result } = await loadedStore();
+  act(() => {
+    result.current.appendRealtime('session-1', { ...tool, id: 'live-tool-row', toolResult: null });
+    result.current.appendRealtime('session-1', { ...tool, id: 'live-tool-result', kind: 'tool_result', content: 'done' });
+  });
+  const tools = result.current.getMessages('session-1').filter(message => message.toolId === tool.toolId);
+  assert.deepEqual(tools.map(message => message.id), ['5']);
+});
+
+it('replaces live ACP thought updates in place and ignores stale replay frames', async () => {
+  const { result } = await loadedStore();
+  const thought: NormalizedMessage = {
+    ...row('thought', 'Checking'),
+    timestamp: '2026-01-01T00:00:05.000Z',
+    kind: 'thinking',
+    provider: 'acp',
+    status: 'in_progress',
+    seq: 4,
+  };
+
+  act(() => {
+    result.current.appendRealtime('session-1', thought);
+    result.current.appendRealtime('session-1', { ...row('tool-status', 'Another row'), timestamp: '2026-01-01T00:00:06.000Z' });
+    result.current.appendRealtime('session-1', { ...thought, seq: 6, content: 'Checking files', status: 'completed' });
+    result.current.appendRealtime('session-1', { ...thought, seq: 5, content: 'Checking f' });
+  });
+
+  const tail = result.current.getMessages('session-1').slice(-2);
+  assert.deepEqual(tail.map(message => message.id), ['thought', 'tool-status']);
+  assert.equal(tail[0].content, 'Checking files');
+  assert.equal(tail[0].status, 'completed');
+});
+
+it('shows the authoritative tail when the cached history cannot overlap after a replacement', async () => {
+  const { result } = await loadedStore();
+  const latest = [row('5', 'revised prompt', 'u3'), row('6', 'latest reply')].map(message => ({
+    ...message, timestamp: '2026-01-01T00:00:02.000Z',
+  }));
+  sessionMessages.mockResolvedValue({
+    ok: true,
+    json: async () => ({ data: { messages: latest, total: 8, hasMore: true } }),
+  });
+  await act(async () => { await result.current.refreshLatestFromServer('session-1', { limit: 2 }); });
+  assert.deepEqual(result.current.getMessages('session-1').map(message => message.content), ['revised prompt', 'latest reply']);
+  const slot = result.current.getSessionSlot('session-1');
+  assert.equal(slot?.offset, 2);
+  assert.equal(slot?.hasMore, true);
+});

@@ -90,6 +90,9 @@ test('rebuilds a tool-use UI message when its separately received result changes
   assert.notStrictEqual(afterResultChange[0], afterUnrelatedUpdate[0]);
   assert.strictEqual(afterResultChange[1], afterUnrelatedUpdate[1]);
   assert.equal(afterResultChange[0]?.toolResult?.content, 'updated file contents');
+  const toolResultMeta = { 'dsh-go/view': { type: 'text', text: 'Preview' } };
+  const nativeResult = normalizedToChatMessages([toolUse, { ...toolResult, toolResultMeta }]);
+  assert.deepEqual(nativeResult[0]?.toolResult?.toolResultMeta, toolResultMeta);
 });
 
 test('preserves existing UI objects when an older message is prepended', () => {
@@ -105,6 +108,29 @@ test('preserves existing UI objects when an older message is prepended', () => {
 
   assert.strictEqual(withOlderHistory[1], initial[0]);
   assert.strictEqual(withOlderHistory[2], initial[1]);
+});
+
+test('folds an ACP result whose output and error flag are inside toolResult', () => {
+  const toolUse = message('agy-tool-use', {
+    provider: 'acp',
+    kind: 'tool_use',
+    toolId: 'acp-tool-1',
+    toolName: 'Read',
+    content: undefined,
+  });
+  const toolResult = message('agy-tool-result', {
+    provider: 'acp',
+    kind: 'tool_result',
+    toolId: 'acp-tool-1',
+    content: undefined,
+    toolResult: { content: 'file unavailable', isError: true },
+  });
+
+  const rows = normalizedToChatMessages([toolUse, toolResult]);
+
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.toolResult?.content, 'file unavailable');
+  assert.equal(rows[0]?.toolResult?.isError, true);
 });
 
 test('preserves both UI objects produced by an unchanged task notification', () => {
@@ -270,4 +296,20 @@ test('an updated event finds a call launched before this page loaded through its
 
   const [row] = normalizedToChatMessages([workflowCall, launchAck, killed]);
   assert.equal(row?.taskStatus?.status, 'stopped');
+});
+
+test('a growing assistant stream retains its transcript row id', () => {
+  const delta = message('assistant-stream', { kind: 'stream_delta', content: 'first' });
+  const [first] = normalizedToChatMessages([delta]);
+  const [second] = normalizedToChatMessages([{ ...delta, timestamp: '2026-11-29T00:01:00.000Z', content: 'first and second' }]);
+  assert.equal(first?.id, 'assistant-stream');
+  assert.equal(second?.id, first?.id);
+  assert.equal(second?.isStreaming, true);
+  const [rendered] = normalizedToChatMessages([{ ...delta, streamRenderId: 'stable-row' }]);
+  const [completed] = normalizedToChatMessages([{
+    ...delta, id: 'persisted-row', kind: 'text', role: 'assistant', streamRenderId: 'stable-row',
+  }]);
+  assert.equal(rendered?.id, completed?.id);
+  assert.equal(completed?.isStreaming, undefined);
+
 });

@@ -4,6 +4,7 @@ import { beforeEach, test } from 'vitest';
 
 import {
   readStoredUiPreferences,
+  shouldRequestVisualReply,
   uiPreferencesReducer,
 } from '@/shared/uiPreferences';
 import type { UiPreferences } from '@/shared/uiPreferences';
@@ -34,10 +35,21 @@ test('a fresh install gets the documented defaults', () => {
   assert.deepEqual(readStoredUiPreferences(), {
     showRawParameters: false,
     showThinking: true,
+    showToolActivity: true,
+    autoVisualReplies: true,
     sendByCtrlEnter: false,
     sidebarVisible: true,
     voiceEnabled: false,
   });
+});
+
+test('automatic visual replies default on and can be disabled without disabling /ui', () => {
+  assert.equal(shouldRequestVisualReply('Compare A and B.'), true);
+  storeUiPreferences({ autoVisualReplies: false });
+  assert.equal(shouldRequestVisualReply('Compare A and B.'), false);
+  assert.equal(shouldRequestVisualReply('/ui Compare A and B.'), true);
+  assert.equal(shouldRequestVisualReply('/ui'), false);
+  assert.equal(shouldRequestVisualReply('/uikit Compare A and B.'), false);
 });
 
 test('the stored blob is read back', () => {

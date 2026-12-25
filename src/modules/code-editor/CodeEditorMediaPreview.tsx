@@ -1,8 +1,19 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 
+import { Columns2, ScrollText } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+
+import { WorkspacePaperPreview } from '@/modules/paper-library';
 import { api } from '@/shared/api';
-import type { CodeEditorFile,PreviewKind } from '@/shared/types';
+import { CodeEditorContinuousPdf } from '@/modules/code-editor/CodeEditorContinuousPdf';
+import { WorkspaceFileRefreshButton } from '@/shared/ui/WorkspaceFileRefreshButton';
+import type { CodeEditorFile, PreviewKind } from '@/shared/types';
+import { WorkspaceFileDownloadButton } from '@/shared/ui/WorkspaceFileDownloadButton';
+import CodeEditorSpreadsheetPreview from '@/modules/code-editor/CodeEditorSpreadsheetPreview';
+import CodeEditorWordPreview from '@/modules/code-editor/CodeEditorWordPreview';
 import { getPreviewMimeType } from '@/modules/code-editor/utils/previewableFile';
+
+const CodeEditorPresentationPreview = lazy(() => import('@/modules/code-editor/CodeEditorPresentationPreview'));
 
 type CodeEditorMediaPreviewProps = {
   file: CodeEditorFile;
@@ -12,6 +23,7 @@ type CodeEditorMediaPreviewProps = {
   projectId?: string;
   isSidebar: boolean;
   isFullscreen: boolean;
+  onRefresh: () => void;
   onClose: () => void;
   onToggleFullscreen: () => void;
   labels: {
@@ -34,13 +46,14 @@ const looksLikePdf = async (blob: Blob): Promise<boolean> => {
   return new TextDecoder('latin1').decode(header).includes('%PDF-');
 };
 
-/** Rendered by CodeEditor inside the code-editor module to preview image and PDF files instead of opening them as text. */
+/** Rendered by CodeEditor inside the code-editor module to provide the file preview and its header actions. */
 export default function CodeEditorMediaPreview({
   file,
   kind,
   projectId,
   isSidebar,
   isFullscreen,
+  onRefresh,
   onClose,
   onToggleFullscreen,
   labels,
@@ -52,9 +65,17 @@ export default function CodeEditorMediaPreview({
   // this so a blob from a previously-opened file can never show under the new
   // file (the editor reuses this component instance across files).
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const { t } = useTranslation();
+  // Keep the citation tools available as an alternate mode for the selected file.
+  const [readingPanelFile, setReadingPanelFile] = useState<string>();
   const sourceKey = `${projectId ?? ''}:${file.path}:${kind}`;
 
+  // Mobile browsers and Android WebView can lack a built-in PDF viewer.
+  const useRenderedPdfPages = kind === 'pdf' && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+
   useEffect(() => {
+    if (kind === 'spreadsheet' || kind === 'word' || kind === 'presentation' || useRenderedPdfPages) return;
+
     if (!projectId) {
       setUrl(null);
       setLoadedKey(null);
@@ -136,7 +157,7 @@ export default function CodeEditorMediaPreview({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [file.path, file.name, projectId, kind, sourceKey, labels.error]);
+  }, [file.path, file.name, projectId, kind, sourceKey, labels.error, useRenderedPdfPages]);
 
   // Only expose the blob once it matches the file currently being shown, so a
   // stale URL from the previous file is never rendered during a switch.
@@ -186,7 +207,19 @@ export default function CodeEditorMediaPreview({
     }
   };
 
-  const previewBody = (
+  const previewBody = kind === 'presentation' && projectId ? (
+    <Suspense fallback={<p role="status" className="p-3 text-sm">{labels.loading}</p>}>
+      <CodeEditorPresentationPreview key={sourceKey} projectId={projectId} filePath={file.path} />
+    </Suspense>
+  ) : useRenderedPdfPages && projectId ? (
+    readingPanelFile === sourceKey
+      ? <WorkspacePaperPreview key={sourceKey} projectId={projectId} path={file.path} page={1} />
+      : <CodeEditorContinuousPdf key={sourceKey} projectId={projectId} path={file.path} />
+  ) : kind === 'spreadsheet' ? (
+    <CodeEditorSpreadsheetPreview key={sourceKey} projectId={projectId} filePath={file.path} />
+  ) : kind === 'word' ? (
+    <CodeEditorWordPreview key={sourceKey} projectId={projectId} file={file} />
+  ) : (
     <div className="relative flex h-full w-full flex-col items-center justify-center bg-muted/30 p-2">
       {loading && (
         <div className="text-sm text-muted-foreground">{labels.loading}</div>
@@ -205,6 +238,15 @@ export default function CodeEditorMediaPreview({
 
   const headerActions = (
     <div className="flex shrink-0 items-center gap-0.5">
+      {useRenderedPdfPages && projectId && <button type="button"
+        className="grid size-9 place-items-center rounded-md hover:bg-muted"
+        title={t(readingPanelFile === sourceKey ? 'papers.continuousScroll' : 'papers.readingPanel')}
+        aria-label={t(readingPanelFile === sourceKey ? 'papers.continuousScroll' : 'papers.readingPanel')}
+        onClick={() => setReadingPanelFile(readingPanelFile === sourceKey ? undefined : sourceKey)}>
+        {readingPanelFile === sourceKey ? <ScrollText size={17} /> : <Columns2 size={17} />}
+      </button>}
+      {projectId && !file.diffInfo && !useRenderedPdfPages && <WorkspaceFileRefreshButton onRefresh={onRefresh} />}
+      {projectId && <WorkspaceFileDownloadButton key={sourceKey} projectId={projectId} filePath={file.path} />}
       {canOpenInNewTab && currentUrl && (
         <a
           href={currentUrl}

@@ -1,5 +1,5 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { AppTab, Project, ProjectSession } from '@/shared/types';
@@ -8,31 +8,43 @@ import MobileMenuButton from '@/modules/project-workspace/MobileMenuButton';
 import WorkspaceConnectionStatus from '@/modules/project-workspace/WorkspaceConnectionStatus';
 import WorkspaceTabs from '@/modules/project-workspace/WorkspaceTabs';
 import WorkspaceTitle from '@/modules/project-workspace/WorkspaceTitle';
+import PinnedReferencesMenu from '@/modules/project-workspace/PinnedReferencesMenu';
 
 type WorkspaceHeaderProps = {
   activeTab: AppTab;
+  workspaceAgentLabel?: string;
+  workspaceAction?: ReactNode;
+  hideLiveTerminal?: boolean;
   setActiveTab: Dispatch<SetStateAction<AppTab>>;
+  shellOpen?: boolean;
   selectedProject: Project;
   selectedSession: ProjectSession | null;
   shouldShowTasksTab: boolean;
-  shouldShowBrowserTab: boolean;
   isMobile: boolean;
+  mobileHeaderAction?: ReactNode;
   onMenuClick: () => void;
   /** Persists a new title for a session; resolves false when the backend refuses it. */
   onRenameSession: (sessionId: string, summary: string) => Promise<boolean>;
+  /** Opens a project-pinned reference in the workspace editor without leaving chat. */
+  onOpenFile: (path: string) => void;
 };
 
 /** Rendered by WorkspaceMain to show the workspace title and chat connection status alongside the scrollable tab bar. */
 export default function WorkspaceHeader({
   activeTab,
+  workspaceAgentLabel,
+  workspaceAction,
+  hideLiveTerminal,
   setActiveTab,
+  shellOpen = false,
   selectedProject,
   selectedSession,
   shouldShowTasksTab,
-  shouldShowBrowserTab,
   isMobile,
+  mobileHeaderAction,
   onMenuClick,
   onRenameSession,
+  onOpenFile,
 }: WorkspaceHeaderProps) {
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -57,7 +69,7 @@ export default function WorkspaceHeader({
     if (el.firstElementChild) observer.observe(el.firstElementChild);
 
     return () => observer.disconnect();
-  }, [updateScrollState]);
+  }, [isMobile, updateScrollState]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -77,7 +89,7 @@ export default function WorkspaceHeader({
 
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
-  }, []);
+  }, [isMobile]);
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
@@ -95,13 +107,41 @@ export default function WorkspaceHeader({
     el.scrollBy({ left: direction * Math.max(180, el.clientWidth * 0.65), behavior: 'smooth' });
   };
 
+  if (isMobile) {
+    return (
+      <header className="pwa-header-safe relative z-30 flex shrink-0 items-center gap-2 border-b border-border/60 bg-background px-3 py-1.5">
+        <MobileMenuButton onMenuClick={onMenuClick} />
+        <WorkspaceTitle activeTab={activeTab} workspaceAgentLabel={workspaceAgentLabel} selectedProject={selectedProject}
+          selectedSession={selectedSession} shouldShowTasksTab={shouldShowTasksTab}
+          onRenameSession={onRenameSession} />
+        <WorkspaceConnectionStatus />
+        <PinnedReferencesMenu projectId={selectedProject.projectId} onOpenFile={onOpenFile} />
+        {workspaceAction}
+        {mobileHeaderAction}
+        <details className="group shrink-0" key={`${activeTab}:${shellOpen ? '1' : '0'}`}>
+          <summary aria-label={t('tabs.views', { defaultValue: 'Workspace views' })}
+            className="flex h-9 w-9 cursor-pointer list-none items-center justify-center rounded-md hover:bg-muted [&::-webkit-details-marker]:hidden">
+            <MoreHorizontal className="h-5 w-5" aria-hidden />
+          </summary>
+          <div className="absolute left-2 right-2 top-full mt-1 overflow-x-auto rounded-xl border border-border bg-background p-2 shadow-lg">
+            <WorkspaceTabs placement="workspace" activeTab={activeTab} setActiveTab={setActiveTab}
+              shouldShowTasksTab={shouldShowTasksTab}
+              hideLiveTerminal={hideLiveTerminal}
+              showLabels />
+          </div>
+        </details>
+      </header>
+    );
+  }
+
   return (
-    <header className="pwa-header-safe flex-shrink-0 border-b border-border/60 bg-background/95 px-3 py-1.5 backdrop-blur-sm sm:px-4 sm:py-2">
+    <header className="desktop-workspace-header pwa-header-safe flex-shrink-0 border-b border-border/60 bg-background/95 px-3 py-1.5 backdrop-blur-sm sm:px-4 sm:py-2">
       <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
         <div className="flex min-w-0 items-center gap-2 sm:max-w-[min(34%,24rem)] sm:flex-[1_1_18rem]">
           {isMobile && <MobileMenuButton onMenuClick={onMenuClick} />}
           <WorkspaceTitle
             activeTab={activeTab}
+            workspaceAgentLabel={workspaceAgentLabel}
             selectedProject={selectedProject}
             selectedSession={selectedSession}
             shouldShowTasksTab={shouldShowTasksTab}
@@ -109,6 +149,8 @@ export default function WorkspaceHeader({
           />
           <WorkspaceConnectionStatus />
         </div>
+        <PinnedReferencesMenu projectId={selectedProject.projectId} onOpenFile={onOpenFile} />
+        {workspaceAction}
 
         <div className="-mx-3 min-w-0 sm:mx-0 sm:flex-1">
           <div className="relative ml-auto w-fit max-w-full">
@@ -124,10 +166,11 @@ export default function WorkspaceHeader({
               )}
             >
               <WorkspaceTabs
+                placement="workspace"
                 activeTab={activeTab}
                 setActiveTab={setActiveTab}
                 shouldShowTasksTab={shouldShowTasksTab}
-                shouldShowBrowserTab={shouldShowBrowserTab}
+                hideLiveTerminal={hideLiveTerminal}
               />
             </div>
             {canScrollRight && (

@@ -1,13 +1,16 @@
 import { useMemo } from 'react';
 
 import { MarkdownBody } from '@/modules/chat/transcript/Markdown';
+import { mayContainBareDshView, useDshGoBareViews } from '@/modules/chat/utils/dshGoBareViews';
 import { splitStreamingMarkdown } from '@/modules/chat/utils/streamingMarkdown';
+import { SERVER_BROWSER_HANDOFF_HREF } from '@/shared/constants';
 
 type StreamingMarkdownProps = {
   content: string;
   /** False once the reply is complete, which stops the splitting. */
   isStreaming: boolean;
   className?: string;
+  allowSingleDollarMath?: boolean;
 };
 
 /**
@@ -48,16 +51,22 @@ export default function StreamingMarkdown({
   content,
   isStreaming,
   className,
+  allowSingleDollarMath = false,
 }: StreamingMarkdownProps) {
+  const bareCandidate = useMemo(() => mayContainBareDshView(content), [content]);
+  const markdown = useDshGoBareViews(content, bareCandidate);
+  // Moving the card or browser link from pending to settled would remount its iframe.
+  const containsNativeFence = /^ {0,3}(?:`{3,}|~{3,})dsh-ui(?:[ \t]|$)/m.test(markdown);
+  const keepWholeReply = containsNativeFence || markdown.includes(`](${SERVER_BROWSER_HANDOFF_HREF})`);
   const { settled, pending } = useMemo(
-    () => (isStreaming ? splitStreamingMarkdown(content) : { settled: content, pending: '' }),
-    [content, isStreaming],
+    () => (isStreaming && !keepWholeReply && !bareCandidate ? splitStreamingMarkdown(markdown) : { settled: markdown, pending: '' }),
+    [markdown, isStreaming, keepWholeReply, bareCandidate],
   );
 
   return (
     <div className={className}>
-      {settled && <MarkdownBody>{settled}</MarkdownBody>}
-      {pending && <MarkdownBody>{pending}</MarkdownBody>}
+      {settled && <MarkdownBody allowSingleDollarMath={allowSingleDollarMath} allowIntelligentUi streamIntelligentUi={isStreaming && containsNativeFence}>{settled}</MarkdownBody>}
+      {pending && <MarkdownBody allowSingleDollarMath={allowSingleDollarMath} allowIntelligentUi streamIntelligentUi>{pending}</MarkdownBody>}
     </div>
   );
 }

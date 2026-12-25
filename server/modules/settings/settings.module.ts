@@ -3,15 +3,18 @@ import {
   credentialsDb,
   notificationPreferencesDb,
   pushSubscriptionsDb,
+  userDb,
 } from '@/modules/database/index.js';
 import {
   createNotificationEvent,
   getPublicKey,
   notifyUserIfEnabled,
 } from '@/modules/notifications/index.js';
+import type { DeviceNotificationEvent } from '@/shared/types.js';
 
 import { createSettingsRouter } from './settings.routes.js';
 import { createSettingsService } from './settings.service.js';
+import { createAgentModelsService } from './services/agent-models.service.js';
 
 const settingsService = createSettingsService({
   apiKeys: {
@@ -36,15 +39,18 @@ const settingsService = createSettingsService({
       provider: 'system', kind: 'info', code: 'push.enabled',
       meta: { message: 'Push notifications are now enabled!' }, severity: 'info',
     }),
-    notifyUser: (userId, event) => notifyUserIfEnabled({ userId, event }),
+    notifyUser: (userId, event) => notifyUserIfEnabled({ userId, event: event as DeviceNotificationEvent }),
   },
   pushSubscriptions: {
     save: (userId, endpoint, p256dh, auth) =>
       pushSubscriptionsDb.saveSubscription(userId, endpoint, p256dh, auth),
     remove: (endpoint) => pushSubscriptionsDb.removeSubscription(endpoint),
+    count: (userId) => pushSubscriptionsDb.getSubscriptions(userId).length,
   },
   getVapidPublicKey: getPublicKey,
 });
 
 /** Settings router assembled for the authenticated server mount. */
-export const settingsRoutes = createSettingsRouter(settingsService);
+export const settingsRoutes = createSettingsRouter(
+  settingsService, createAgentModelsService(), () => userDb.getFirstUser()?.id,
+);

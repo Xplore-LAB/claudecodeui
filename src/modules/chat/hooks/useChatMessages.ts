@@ -6,12 +6,6 @@
 import type { ChatMessage, LiveTaskStatus, NormalizedMessage, SubagentActivity } from '@/shared/types';
 import { formatUsageLimitText } from '@/modules/chat/utils/chatFormatting';
 
-function formatToolResultContent(content: unknown): string {
-  const text = typeof content === 'string' ? content : JSON.stringify(content);
-  const toolUseErrorMatch = /^<tool_use_error>([\s\S]*)<\/tool_use_error>$/.exec(text.trim());
-  return toolUseErrorMatch ? toolUseErrorMatch[1] : text;
-}
-
 type ParsedTaskNotification = {
   status: string;
   summary: string;
@@ -19,6 +13,21 @@ type ParsedTaskNotification = {
 };
 
 type ToolResultSource = NormalizedMessage['toolResult'] | NormalizedMessage | null;
+
+function readToolResult(source: NonNullable<ToolResultSource>) {
+  // ACP can put the payload inside a standalone tool_result record.
+  const nested = 'kind' in source ? source.toolResult : undefined;
+  const content = nested?.content ?? source.content;
+  const text = typeof content === 'string' ? content : JSON.stringify(content) ?? '';
+  const toolUseErrorMatch = /^<tool_use_error>([\s\S]*)<\/tool_use_error>$/.exec(text.trim());
+  const toolResultMeta = nested?.toolResultMeta ?? source.toolResultMeta;
+  return {
+    content: toolUseErrorMatch ? toolUseErrorMatch[1] : text,
+    isError: Boolean(nested?.isError ?? source.isError),
+    toolUseResult: nested?.toolUseResult ?? source.toolUseResult,
+    ...(toolResultMeta !== undefined ? { toolResultMeta } : {}),
+  };
+}
 
 type CachedMessageProjection = {
   /** A tool-use row also depends on a separately received tool-result row. */
@@ -286,10 +295,8 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
         case 'tool_result': {
           const tool = msg.toolId ? liveSubagentToolsById.get(msg.toolId) : undefined;
           if (tool) {
-            tool.toolResult = {
-              content: formatToolResultContent(msg.content ?? ''),
-              isError: Boolean(msg.isError),
-            };
+            const { content, isError } = readToolResult(msg);
+            tool.toolResult = { content, isError };
             lastSubagentSourceByParent.set(parentId, msg);
           }
           break;
@@ -429,6 +436,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
               type: 'user',
               content,
               timestamp: msg.timestamp,
+              ...(msg.deliveryState ? { deliveryState: msg.deliveryState } : {}),
               images,
               files,
               ...sharedMetadata,
@@ -437,6 +445,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
         } else {
           const text = formatUsageLimitText(content);
           converted.push({
+            ...(msg.streamRenderId ? { id: msg.streamRenderId } : {}),
             type: 'assistant',
             content: text,
             timestamp: msg.timestamp,
@@ -457,13 +466,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
           || msg.toolName === 'Task'
           || msg.toolName === 'Agent';
 
-        const toolResult = tr
-          ? {
-              content: formatToolResultContent(tr.content),
-              isError: Boolean(tr.isError),
-              toolUseResult: tr.toolUseResult,
-            }
-          : null;
+        const toolResult = tr ? readToolResult(tr) : null;
 
         // The server-indexed timeline arrives on a history load; the live fold
         // covers the run in progress. A mid-run refresh can attach a partial
@@ -499,6 +502,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
       case 'thinking':
         if (msg.content?.trim()) {
           converted.push({
+            ...(msg.provider === 'acp' ? { id: msg.id, isStreaming: msg.status === 'in_progress' } : {}),
             type: 'assistant',
             content: msg.content,
             timestamp: msg.timestamp,
@@ -531,6 +535,9 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
       case 'stream_delta':
         if (msg.content) {
           converted.push({
+            // The normalized stream row keeps its id across updates. Its
+            // timestamp and text change, so neither is safe as a React key.
+            id: msg.streamRenderId ?? msg.id,
             type: 'assistant',
             content: msg.content,
             timestamp: msg.timestamp,
@@ -544,7 +551,16 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
       // are control events — not rendered as messages
       case 'stream_end':
       case 'complete':
+        break;
       case 'status':
+        if (msg.provider === 'acp' && msg.status && ['acp_turn_completed', 'acp_turn_interrupted', 'acp_turn_failed'].includes(msg.status)) {
+          converted.push({
+            type: 'acp-turn-status',
+            timestamp: msg.timestamp,
+            taskNotificationStatus: msg.status,
+          });
+        }
+        break;
       case 'permission_request':
       case 'permission_resolved':
       case 'permission_cancelled':
@@ -571,13 +587,13 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
           break;
         }
 
-        const content = formatToolResultContent(msg.content || '');
+        const { content, isError } = readToolResult(msg);
         if (!content.trim()) {
           break;
         }
 
         converted.push({
-          type: msg.isError ? 'error' : 'assistant',
+          type: isError ? 'error' : 'assistant',
           content,
           timestamp: msg.timestamp,
           toolId: msg.toolId,

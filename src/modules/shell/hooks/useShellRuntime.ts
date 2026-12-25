@@ -4,7 +4,7 @@ import type { FitAddon } from '@xterm/addon-fit';
 import type { Terminal } from '@xterm/xterm';
 
 import { useTheme } from '@/shared/context/ThemeContext';
-import type { Project, ProjectSession } from '@/shared/types';
+import type { Project, ProjectSession, WorkspaceTerminalAgent } from '@/shared/types';
 import { useShellConnection } from '@/modules/shell/hooks/useShellConnection';
 import { useShellTerminal } from '@/modules/shell/hooks/useShellTerminal';
 
@@ -17,6 +17,7 @@ type UseShellRuntimeOptions = {
   minimal: boolean;
   autoConnect: boolean;
   persistent?: boolean;
+  workspaceAgent?: WorkspaceTerminalAgent;
   isRestarting: boolean;
   onProcessComplete?: ((exitCode: number) => void) | null;
   onOutputRef?: MutableRefObject<(() => void) | null>;
@@ -46,6 +47,7 @@ export function useShellRuntime({
   minimal,
   autoConnect,
   persistent = false,
+  workspaceAgent,
   isRestarting,
   onProcessComplete,
   onOutputRef,
@@ -124,6 +126,7 @@ export function useShellRuntime({
     isInitialized,
     autoConnect,
     persistent,
+    workspaceAgent,
     closeSocket,
     clearTerminalScreen,
     onOutputRef,

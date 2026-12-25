@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,8 +9,11 @@ import test from 'node:test';
 import express, { type NextFunction, type Request, type Response } from 'express';
 
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
+import { codexAppServer } from '@/modules/providers/list/codex/codex-app-server.client.js';
+import { agyQuotaService } from '@/modules/providers/services/agy-quota.service.js';
 import providerRouter from '@/modules/providers/provider.routes.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
+import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import type { IProvider } from '@/shared/interfaces.js';
 import type { BackgroundTaskSummary, WorkflowAgentActivity } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
@@ -57,6 +60,163 @@ async function withProviderServer(
   }
 }
 
+test('viewer history reads new rows from the original native transcript', async () => {
+  await withProviderServer(async (baseUrl, workspacePath) => {
+    const transcript = path.join(path.dirname(workspacePath), 'viewer-rollout.jsonl');
+    const id = '01a2a701-7360-7000-8000-000000000001';
+    const stamp = '2026-12-24T00:00:00.000Z';
+    const meta = { type: 'session_meta', timestamp: stamp, payload: { id, cwd: workspacePath, source: 'cli' } };
+    const user = { type: 'event_msg', timestamp: stamp, payload: { type: 'user_message', message: 'Read from native Codex' } };
+    const original = [meta, user].map(row => JSON.stringify(row)).join('\n') + '\n';
+    await writeFile(transcript, original);
+    sessionsDb.createSession(id, 'codex', workspacePath, 'Viewer test', stamp, stamp, transcript);
+
+    const getHistory = async () => {
+      const response = await fetch(`${baseUrl}/api/providers/sessions/${id}/messages?limit=48&offset=0&viewOnly=1`);
+      assert.equal(response.status, 200);
+      const payload = await response.json() as { data: { messages: { content: string }[] } };
+      return payload.data.messages.map(message => message.content);
+    };
+
+    assert.deepEqual(await getHistory(), ['Read from native Codex']);
+    assert.equal(await readFile(transcript, 'utf8'), original);
+    const reply = { type: 'response_item', timestamp: '2026-12-24T00:00:01.000Z', payload: {
+      type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Native Codex output' }],
+    } };
+    await appendFile(transcript, JSON.stringify(reply) + '\n');
+    assert.deepEqual(await getHistory(), ['Read from native Codex', 'Native Codex output']);
+  });
+});
+
+test('Codex quota route retries after an upstream failure and shares a fresh read between callers', async (t) => {
+  await withProviderServer(async (baseUrl) => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const weekly = { usedPercent: 25, windowDurationMins: 10_080, resetsAt: 1_800_000_000 };
+    const hourly = { usedPercent: 100, windowDurationMins: 300, resetsAt: null };
+    const upstream = t.mock.method(codexAppServer, 'readAccountRateLimits');
+    upstream.mock.mockImplementation(async () => ({ rateLimits: { secondary: weekly } }));
+    upstream.mock.mockImplementationOnce(async () => { throw new Error('upstream details'); });
+
+    const getQuota = () => fetch(baseUrl + '/api/providers/codex/quota');
+    const failed = await getQuota();
+    assert.equal(failed.status, 503);
+    assert.deepEqual(await failed.json(), {
+      success: false,
+      error: { code: 'CODEX_QUOTA_UNAVAILABLE', message: 'Codex quota is currently unavailable.' },
+    });
+
+    upstream.mock.mockImplementationOnce(async () => ({
+      rateLimitResetCredits: {
+        availableCount: 2,
+        credits: [
+          { status: 'available', expiresAt: null },
+          { status: 'redeemed', expiresAt: 1_900_000_000 },
+          { status: 'available', expiresAt: 1_900_000_000 },
+          { status: 'available', expiresAt: 1 },
+        ],
+      },
+      rateLimitsByLimitId: {
+        codex: { primary: hourly, secondary: weekly },
+        model_specific: { primary: { ...hourly, usedPercent: 0 } },
+      },
+    }));
+    const results = await Promise.all([getQuota(), getQuota()]);
+    for (const result of results) {
+      assert.equal(result.status, 200);
+      assert.equal(result.headers.get('cache-control'), 'private, no-store');
+      assert.deepEqual(await result.json(), {
+        success: true,
+        data: { windows: [
+          { durationMinutes: 300, remainingPercent: 0, resetsAt: null },
+          { durationMinutes: 10_080, remainingPercent: 75, resetsAt: weekly.resetsAt },
+        ], resetCards: { availableCount: 2, expirations: [1_900_000_000, null] } },
+      });
+    }
+    assert.equal(upstream.mock.callCount(), 2);
+
+    now += 15_001;
+    assert.deepEqual(await (await getQuota()).json(), {
+      success: true,
+      data: { windows: [{ durationMinutes: 10_080, remainingPercent: 75, resetsAt: weekly.resetsAt }] },
+    });
+    assert.equal(upstream.mock.callCount(), 3);
+  });
+});
+
+test('AGY quota route parses groups, ignores epoch resets, and shares a cached read', async (t) => {
+  await withProviderServer(async (baseUrl) => {
+    let now = Date.now() + 30_000;
+    t.mock.method(Date, 'now', () => now);
+    const upstream = t.mock.method(agyQuotaService, 'readRawUsage');
+    upstream.mock.mockImplementationOnce(async () => { throw new Error('cli failed'); });
+
+    const getQuota = () => fetch(baseUrl + '/api/providers/agy/quota');
+    const failed = await getQuota();
+    assert.equal(failed.status, 503);
+    assert.deepEqual(await failed.json(), {
+      success: false,
+      error: { code: 'AGY_QUOTA_UNAVAILABLE', message: 'AGY quota is currently unavailable.' },
+    });
+
+    upstream.mock.mockImplementation(async () => ({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.076, reset_time: '2026-12-15T16:14:21Z' },
+                { id: 'gemini-5h', window: '5h', remaining_fraction: 0.878, reset_time: '2026-12-13T19:59:40Z' },
+              ],
+            },
+            {
+              name: 'Claude and GPT models',
+              buckets: [
+                { id: '3p-5h', window: '5h', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
+              ],
+            },
+          ],
+        },
+      },
+    }));
+
+    const results = await Promise.all([getQuota(), getQuota()]);
+    const expected = {
+      success: true,
+      data: {
+        groups: [
+          {
+            name: 'Gemini Models',
+            buckets: [
+              { id: 'gemini-5h', window: '5h', durationMinutes: 300, remainingPercent: 88, resetsAt: 1_797_191_980 },
+              { id: 'gemini-weekly', window: 'weekly', durationMinutes: 10_080, remainingPercent: 8, resetsAt: 1_797_351_261 },
+            ],
+          },
+          {
+            name: 'Claude and GPT models',
+            buckets: [
+              { id: '3p-5h', window: '5h', durationMinutes: 300, remainingPercent: 100, resetsAt: null },
+            ],
+          },
+        ],
+      },
+    };
+    for (const result of results) {
+      assert.equal(result.status, 200);
+      assert.equal(result.headers.get('cache-control'), 'private, no-store');
+      assert.deepEqual(await result.json(), expected);
+    }
+    assert.equal(upstream.mock.callCount(), 2);
+
+    now += 15_001;
+    assert.equal((await getQuota()).status, 200);
+    assert.equal(upstream.mock.callCount(), 3);
+  });
+});
+
 test('session creation route names a CloudCLI session from the initial message', async () => {
   await withProviderServer(async (baseUrl, workspacePath) => {
     const response = await fetch(`${baseUrl}/api/providers/sessions`, {
@@ -78,6 +238,94 @@ test('session creation route names a CloudCLI session from the initial message',
       sessionsDb.getSessionById(payload.data.sessionId)?.custom_name,
       'abcd efg hij klm',
     );
+  });
+});
+
+test('terminal chat route validates text and confirms delivery only after the existing session accepts it', async () => {
+  const original = sessionsService.sendTerminalMessage;
+  const calls: unknown[][] = [];
+  sessionsService.sendTerminalMessage = async (...args) => { calls.push(args); return { submittedAt: 123 }; };
+  try {
+    await withProviderServer(async (baseUrl) => {
+      const send = (body: unknown) => fetch(`${baseUrl}/api/providers/sessions/original/terminal-messages`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const invalid = await send({ message: 123, requestId: 'r1' });
+      assert.equal(invalid.status, 400);
+      assert.equal(calls.length, 0);
+      const response = await send({ message: '继续研究\n先核对机制', requestId: 'r1' });
+      assert.equal(response.status, 200);
+      assert.deepEqual(calls, [['original', '继续研究\n先核对机制', 'r1']]);
+      assert.deepEqual((await response.json() as { data: unknown }).data, { delivered: true, requestId: 'r1', submittedAt: 123 });
+      const attachments = [{ path: '/home/test/.cloudcli/assets/paper.pdf', name: 'paper.pdf' }];
+      assert.equal((await send({ message: '', requestId: 'attachment-1', attachments })).status, 200);
+      assert.deepEqual(calls[1], ['original', '', 'attachment-1', attachments]);
+      assert.equal((await send({ message: 'hello', requestId: 'invalid-files', attachments: 'bad' })).status, 400);
+      assert.equal((await send({ message: 'hello', requestId: 'too-many', attachments: Array(11).fill(attachments[0]) })).status, 400);
+      assert.equal(calls.length, 2);
+      sessionsService.sendTerminalMessage = async () => {
+        throw new AppError('Terminal unavailable', { code: 'TERMINAL_INPUT_FAILED', statusCode: 409 });
+      };
+      const refused = await send({ message: '继续', requestId: 'r2' });
+      assert.equal(refused.status, 409);
+      assert.equal((await refused.json() as { success: boolean }).success, false);
+    });
+  } finally {
+    sessionsService.sendTerminalMessage = original;
+  }
+});
+
+test('terminal activity route reports lifecycle separately from the delivery endpoint', async () => {
+  const original = sessionsService.getTerminalActivity;
+  const calls: string[] = [];
+  sessionsService.getTerminalActivity = async (sessionId) => {
+    calls.push(sessionId);
+    return { state: 'running', startedAt: 100, updatedAt: 200, submittedAt: null, serverTime: 300 };
+  };
+  try {
+    await withProviderServer(async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/api/providers/sessions/original/terminal-activity`);
+      assert.equal(response.status, 200);
+      assert.deepEqual(calls, ['original']);
+      assert.equal((await response.json() as { data: { state: string } }).data.state, 'running');
+    });
+  } finally { sessionsService.getTerminalActivity = original; }
+});
+
+test('the terminal model route forwards the model and reports a runtime refusal', async (t) => {
+  const switchModel = t.mock.method(sessionsService, 'setTerminalModel', async (_id: string, model: string, effort?: string) => ({ model, effort }));
+  await withProviderServer(async (baseUrl) => {
+    const pick = (body: unknown) => fetch(`${baseUrl}/api/providers/sessions/original/terminal-model`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    assert.equal((await pick({ model: '' })).status, 400);
+    assert.equal((await pick({ model: 'gpt-6.2-sol', effort: '' })).status, 400);
+    assert.equal(switchModel.mock.callCount(), 0);
+    const confirmed = await pick({ model: 'gpt-6.2-sol', effort: 'high' });
+    assert.equal(confirmed.status, 200);
+    assert.deepEqual(switchModel.mock.calls[0].arguments, ['original', 'gpt-6.2-sol', 'high']);
+    assert.deepEqual(await confirmed.json(), { success: true, data: { model: 'gpt-6.2-sol', effort: 'high' } });
+    switchModel.mock.mockImplementationOnce(async () => {
+      throw new AppError('No confirmation', { code: 'TERMINAL_MODEL_NOT_CONFIRMED', statusCode: 409 });
+    });
+    assert.equal((await pick({ model: 'gpt-6-astra' })).status, 409);
+  });
+});
+
+test('the terminal model catalog uses Codex options for the session workspace', async (t) => {
+  const models = [{ value: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', effort: { default: 'low', values: [{ value: 'low' }, { value: 'high' }] } }];
+  const listModels = t.mock.method(codexAppServer, 'listTerminalModels', async () => models);
+  await withProviderServer(async (baseUrl, workspacePath) => {
+    sessionsDb.createAppSession('catalog-session', 'codex', workspacePath);
+    const response = await fetch(`${baseUrl}/api/providers/sessions/catalog-session/terminal-model`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { success: true, data: { models } });
+    assert.deepEqual(listModels.mock.calls[0].arguments, [workspacePath]);
+    const rejected = await fetch(`${baseUrl}/api/providers/sessions/catalog-session/terminal-model`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'gpt-6.2-sol', effort: 'ultra' }),
+    });
+    assert.equal(rejected.status, 409);
+    assert.equal((await rejected.json() as { error: { code: string } }).error.code, 'TERMINAL_EFFORT_UNAVAILABLE');
   });
 });
 
@@ -432,9 +680,10 @@ test('the running-sessions route reports a session held open for background work
   try {
     await withProviderServer(async (baseUrl) => {
       const response = await fetch(`${baseUrl}/api/providers/sessions/running`);
-      const payload = await response.json() as { data: { sessions: unknown[] } };
+      const payload = await response.json() as { data: { sessions: unknown[]; terminalSessionIds: unknown[] } };
 
       assert.equal(response.status, 200);
+      assert.ok(Array.isArray(payload.data.terminalSessionIds));
       assert.deepEqual(payload.data.sessions, [{
         sessionId: 'held-session',
         provider: 'claude',
@@ -538,5 +787,22 @@ test('the workflow agent route reads an agent\'s timeline and status from its ru
     const missing = await missingResponse.json() as { error: { code: string } };
     assert.equal(missingResponse.status, 404);
     assert.equal(missing.error.code, 'WORKFLOW_AGENT_NOT_FOUND');
+  });
+});
+
+test('session account switching validates the slot and addresses only the selected session', async (t) => {
+  const connect = t.mock.method(sessionsService, 'switchTerminalAccount', async (_sessionId: string, slot: string) => ({
+    activeSlot: slot, activeEmail: null, accounts: [],
+  }));
+  await withProviderServer(async (baseUrl) => {
+    const pick = (body: unknown) => fetch(`${baseUrl}/api/providers/sessions/original/terminal-account`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    assert.equal((await pick({ slot: '' })).status, 400);
+    assert.equal(connect.mock.callCount(), 0);
+    const response = await pick({ slot: 'second' });
+    assert.equal(response.status, 200);
+    assert.deepEqual(connect.mock.calls[0].arguments, ['original', 'second']);
+    assert.equal((await response.json() as { data: { activeSlot: string } }).data.activeSlot, 'second');
   });
 });

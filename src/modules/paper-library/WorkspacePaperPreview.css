@@ -1,0 +1,24 @@
+.workspace-pdf {
+  container: workspace-pdf / inline-size;
+}
+
+.workspace-pdf-canvas {
+  container-type: inline-size;
+}
+
+.workspace-pdf-sheet {
+  width: min(calc(100cqw * var(--pdf-zoom)), calc(760px * var(--pdf-zoom)));
+}
+
+@container workspace-pdf (min-width: 55rem) {
+  .workspace-pdf-content {
+    flex-direction: row;
+  }
+
+  .workspace-pdf-sidebar {
+    width: 21rem;
+    height: auto;
+    border-top: 0;
+    border-inline-start: 1px solid hsl(var(--border));
+  }
+}

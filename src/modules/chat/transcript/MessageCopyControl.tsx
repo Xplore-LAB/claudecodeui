@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { Loader2 } from 'lucide-react';
 
 import { copyTextToClipboard } from '@/shared/utils';
 
@@ -43,24 +44,27 @@ const convertMarkdownToPlainText = (markdown: string): string => {
  * Rendered by chat's MessageComponent to copy a turn to the clipboard, with a
  * markdown/plain-text format picker on assistant turns.
  */
-const MessageCopyControl = ({
+export default function MessageCopyControl({
   content,
   messageType,
 }: {
   content: string;
   messageType: 'user' | 'assistant';
-}) => {
+}) {
   const { t } = useTranslation('chat');
   const canSelectCopyFormat = messageType === 'assistant';
   const defaultFormat: CopyFormat = canSelectCopyFormat ? 'markdown' : 'text';
   const [selectedFormat, setSelectedFormat] = useState<CopyFormat>(defaultFormat);
-  const [copied, setCopied] = useState(false);
+  // Make pending, successful and failed clipboard writes observable without moving focus.
+  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'error'>('idle');
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const copyFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyAttemptRef = useRef(0);
+  const copyingRef = useRef(false);
 
   // The dropdown is rendered in a portal so it escapes the chat message's
   // `contain: paint` box (which would otherwise clip it). Anchor it to the
@@ -139,24 +143,37 @@ const MessageCopyControl = ({
   }, [isDropdownOpen]);
 
   useEffect(() => {
+    setCopyState('idle');
+    copyingRef.current = false;
     return () => {
+      // Ignore clipboard results belonging to previous content, format, or an unmounted turn.
+      copyAttemptRef.current += 1;
       if (copyFeedbackTimerRef.current) {
         clearTimeout(copyFeedbackTimerRef.current);
       }
     };
-  }, []);
+  }, [copyPayload]);
 
   const handleCopyClick = async () => {
-    if (!copyPayload.trim()) return;
-    const didCopy = await copyTextToClipboard(copyPayload);
-    if (!didCopy) return;
-
-    setCopied(true);
+    if (!copyPayload.trim() || copyingRef.current) return;
+    copyingRef.current = true;
+    const attempt = ++copyAttemptRef.current;
+    setCopyState('copying');
     if (copyFeedbackTimerRef.current) {
       clearTimeout(copyFeedbackTimerRef.current);
     }
+    let didCopy = false;
+    try {
+      didCopy = await copyTextToClipboard(copyPayload);
+    } catch {
+      // Browser clipboard and legacy fallback failures both need a retryable UI.
+    }
+    if (attempt !== copyAttemptRef.current) return;
+    copyingRef.current = false;
+    setCopyState(didCopy ? 'copied' : 'error');
+    if (!didCopy) return;
     copyFeedbackTimerRef.current = setTimeout(() => {
-      setCopied(false);
+      setCopyState('idle');
     }, COPY_SUCCESS_TIMEOUT_MS);
   };
 
@@ -165,12 +182,12 @@ const MessageCopyControl = ({
     setIsDropdownOpen(false);
   };
 
-  const toneClass = messageType === 'user'
-    ? 'text-muted-foreground hover:text-foreground'
-    : 'text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300';
-  const copyTitle = copied ? t('copyMessage.copied') : t('copyMessage.copy');
+  const toneClass = 'text-muted-foreground hover:bg-accent hover:text-foreground';
+  const copyTitle = copyState === 'copying' ? t('copyMessage.copying')
+    : copyState === 'copied' ? t('copyMessage.copied')
+      : copyState === 'error' ? t('copyMessage.failed') : t('copyMessage.copy');
   const rootClassName = canSelectCopyFormat
-    ? 'relative flex min-w-0 flex-1 items-center gap-0.5 sm:min-w-max sm:flex-none sm:w-auto'
+    ? 'relative flex shrink-0 items-center rounded-lg bg-muted/40'
     : 'relative flex items-center gap-0.5';
 
   return (
@@ -180,10 +197,12 @@ const MessageCopyControl = ({
         onClick={handleCopyClick}
         title={copyTitle}
         aria-label={copyTitle}
-        className={`inline-flex items-center gap-1 rounded px-1 py-0.5 transition-colors ${toneClass}`}
+        aria-busy={copyState === 'copying'}
+        disabled={copyState === 'copying' || !copyPayload.trim()}
+        className={`cloudcli-button inline-flex min-h-9 items-center gap-1 rounded-lg px-2 sm:min-h-8 transition-colors disabled:opacity-60 ${toneClass}`}
       >
-        {copied ? (
-          <svg className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor">
+        {copyState === 'copying' ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> : copyState === 'copied' ? (
+          <svg className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden>
             <path
               fillRule="evenodd"
               d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
@@ -199,6 +218,7 @@ const MessageCopyControl = ({
             strokeWidth="2"
             strokeLinecap="round"
             strokeLinejoin="round"
+            aria-hidden
           >
             <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
             <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
@@ -206,6 +226,9 @@ const MessageCopyControl = ({
         )}
         <span className="text-[10px] font-semibold uppercase tracking-wide">{selectedFormatTag}</span>
       </button>
+      <span role="status" aria-atomic="true" className={copyState === 'error' ? 'text-xs text-destructive' : 'sr-only'}>
+        {copyState === 'idle' ? '' : copyTitle}
+      </span>
 
       {canSelectCopyFormat && (
         <>
@@ -213,7 +236,7 @@ const MessageCopyControl = ({
             ref={triggerRef}
             type="button"
             onClick={() => (isDropdownOpen ? setIsDropdownOpen(false) : openDropdown())}
-            className={`rounded px-1 py-0.5 transition-colors ${toneClass}`}
+            className={`min-h-9 rounded-lg px-2 transition-colors sm:min-h-8 ${toneClass}`}
             aria-label={t('copyMessage.selectFormat', { defaultValue: 'Select copy format' })}
             title={t('copyMessage.selectFormat', { defaultValue: 'Select copy format' })}
           >
@@ -256,6 +279,4 @@ const MessageCopyControl = ({
       )}
     </div>
   );
-};
-
-export default MessageCopyControl;
+}

@@ -105,7 +105,55 @@
       "openPanel": "開啟快速鍵面板"
     }
   },
+  "agentModels": {
+    "channel": "模型渠道",
+    "savedChannels": "我的渠道",
+    "presets": "官方預設",
+    "addChannel": "新增渠道",
+    "editChannel": "編輯渠道",
+    "saveChannel": "儲存渠道",
+    "savePreset": "儲存到我的渠道",
+    "deleteChannel": "刪除渠道",
+    "cancel": "取消",
+    "channelName": "渠道名稱",
+    "modelId": "模型 ID",
+    "chatUrl": "Chat Completions 基本 URL",
+    "messagesUrl": "Anthropic Messages 基本 URL",
+    "urlHint": "填寫供應商支援的介面位址，支援兩種協定時可同時填寫。Claude Code 需要 Anthropic Messages 介面。",
+    "confirmDelete": "從渠道庫刪除「{{channel}}」？已套用的設定可個別還原。",
+    "host": "目前主機 · {{hostname}}",
+    "loading": "正在偵測此主機的 Agent…",
+    "model": "DeepSeek 模型",
+    "key": "API 金鑰",
+    "reuseKey": "留空以使用主機已儲存的金鑰",
+    "enterKey": "輸入 API 金鑰",
+    "agents": "套用至",
+    "unconfigured": "使用原有設定",
+    "effect": "套用後會變更所選 Agent 在此主機帳戶下的預設設定。重新開啟 Agent 即可使用，也可以在此還原原設定。",
+    "test": "測試連線",
+    "testing": "正在測試…",
+    "apply": "套用至所選 Agent",
+    "applying": "正在套用…",
+    "restore": "還原原設定",
+    "restoreAgent": "還原 {{agent}} 的原設定",
+    "requestFailed": "無法連線至目前主機。",
+    "result": {
+      "protocol_unavailable": "此渠道缺少相容介面",
+      "test": "連線驗證成功",
+      "apply": "已套用預設設定",
+      "restore": "已還原原設定",
+      "upstream_http": "供應商傳回 HTTP {{status}}",
+      "upstream_response": "供應商傳回非預期的回應",
+      "upstream_unreachable": "無法連線至供應商",
+      "not_installed": "未偵測到 CLI",
+      "config_invalid": "無法讀取原生設定檔",
+      "config_changed": "原生設定已在 CloudCLI 以外變更",
+      "write_failed": "無法寫入設定檔",
+      "no_backup": "沒有可還原的設定"
+    }
+  },
   "mainTabs": {
+    "agentModels": "模型設定",
     "label": "設定",
     "agents": "智慧代理",
     "appearance": "外觀",
@@ -118,9 +166,12 @@
     "about": "關於"
   },
   "notifications": {
+    "android": {"denied": "Android 通知權限已關閉，請在系統通知設定中允許。", "openSettings": "開啟系統通知設定", "title": "提醒這台 Android 裝置", "description": "透過常駐背景連線接收任務結束和待確認提醒。可在此處或常駐通知中關閉；省電設定可能限制提醒。"},
+    "test": {"button": "傳送測試通知", "sent": "已請求傳送，請查看系統通知欄。", "failed": "測試通知傳送失敗。"},
     "title": "通知",
     "description": "控制你希望接收的通知事件。",
     "webPush": {
+      "deviceHint": "每個瀏覽器需分別開啟並允許通知。點選通知可回到對應對話。",
       "title": "Web 推播通知",
       "enable": "啟用推播通知",
       "disable": "關閉推播通知",
@@ -143,6 +194,10 @@
     }
   },
   "appearanceSettings": {
+    "visualReplies": {
+      "label": "自動視覺化回覆",
+      "description": "允許模型在適合時自動產生面板。關閉後仍可用 /ui 主動請求。"
+    },
     "darkMode": {
       "label": "深色模式",
       "description": "切換淺色和深色佈景主題"

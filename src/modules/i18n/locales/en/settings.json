@@ -75,6 +75,7 @@
     "darkMode": "Dark Mode",
     "showRawParameters": "Show raw parameters",
     "showThinking": "Show thinking",
+    "showToolActivity": "Show tool activity",
     "sendByCtrlEnter": "Send by Ctrl+Enter",
     "voiceEnabled": "Voice (mic + read aloud)",
     "sendByCtrlEnterDescription": "When enabled, pressing Ctrl+Enter will send the message instead of just Enter. This is useful for IME users to avoid accidental sends.",
@@ -123,7 +124,55 @@
     },
     "paste": "Paste"
   },
+  "agentModels": {
+    "channel": "Model channel",
+    "savedChannels": "Saved channels",
+    "presets": "Official presets",
+    "addChannel": "Add channel",
+    "editChannel": "Edit channel",
+    "saveChannel": "Save channel",
+    "savePreset": "Save to my channels",
+    "deleteChannel": "Delete channel",
+    "cancel": "Cancel",
+    "channelName": "Channel name",
+    "modelId": "Model ID",
+    "chatUrl": "Chat Completions base URL",
+    "messagesUrl": "Anthropic Messages base URL",
+    "urlHint": "Enter either API base URL, or both if the provider supports both protocols. Claude Code requires an Anthropic Messages endpoint.",
+    "confirmDelete": "Delete “{{channel}}” from the channel library? Applied settings can still be restored separately.",
+    "host": "Current host · {{hostname}}",
+    "loading": "Checking the Agents on this host…",
+    "model": "DeepSeek model",
+    "key": "API key",
+    "reuseKey": "Leave blank to reuse the saved key",
+    "enterKey": "Enter an API key",
+    "agents": "Apply to",
+    "unconfigured": "Existing configuration",
+    "effect": "Applying changes the selected Agents’ defaults for this host account. Reopen the Agent to pick up the change. You can restore its previous configuration here.",
+    "test": "Test connection",
+    "testing": "Testing…",
+    "apply": "Apply to selected Agents",
+    "applying": "Applying…",
+    "restore": "Restore previous configuration",
+    "restoreAgent": "Restore previous configuration for {{agent}}",
+    "requestFailed": "Could not reach this host.",
+    "result": {
+      "protocol_unavailable": "The selected channel has no compatible endpoint",
+      "test": "Connection verified",
+      "apply": "Default configuration applied",
+      "restore": "Previous configuration restored",
+      "upstream_http": "Provider returned HTTP {{status}}",
+      "upstream_response": "Unexpected response from provider",
+      "upstream_unreachable": "Could not reach provider",
+      "not_installed": "CLI not detected",
+      "config_invalid": "Cannot read the native settings file",
+      "config_changed": "Native settings changed outside CloudCLI",
+      "write_failed": "Could not write the settings file",
+      "no_backup": "No saved configuration to restore"
+    }
+  },
   "mainTabs": {
+    "agentModels": "Agent Models",
     "label": "Settings",
     "agents": "Agents",
     "appearance": "Appearance",
@@ -137,9 +186,12 @@
     "about": "About"
   },
   "notifications": {
+    "android": {"denied": "Android notifications are blocked. Allow them in the system notification settings.", "openSettings": "Open system notification settings", "title": "Notify this Android device", "description": "Keep a visible background connection to receive task completion and confirmation reminders. You can turn it off here or from the status notification; Android power settings may limit delivery."},
+    "test": {"button": "Send test notification", "sent": "Test requested. Check your system notifications.", "failed": "Test notification failed."},
     "title": "Notifications",
     "description": "Control which notification events you receive.",
     "webPush": {
+      "deviceHint": "Enable separately in each browser. Allow notifications when asked. Notifications open the relevant conversation.",
       "title": "Notify this browser",
       "enable": "Enable notifications",
       "disable": "Disable notifications",
@@ -169,6 +221,10 @@
     }
   },
   "appearanceSettings": {
+    "visualReplies": {
+      "label": "Automatic visual replies",
+      "description": "Let the model use panels when appropriate. You can still request a panel with /ui."
+    },
     "darkMode": {
       "label": "Dark Mode",
       "description": "Toggle between light and dark themes"

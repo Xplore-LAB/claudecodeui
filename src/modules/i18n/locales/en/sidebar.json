@@ -58,7 +58,7 @@
     "openCommandPalette": "Open command palette",
     "attentionRequiredIndicator": "Session needs attention",
     "backgroundWorkIndicator": "Background work running",
-    "processingSessionIndicator": "Processing session"
+    "processingSessionIndicator": "AI is responding"
   },
   "navigation": {
     "chat": "Chat",
@@ -68,6 +68,15 @@
     "tasks": "Tasks"
   },
   "actions": {
+    "remoteBrowser": "Server browser",
+    "remoteBrowserConnecting": "Connecting to the server browser…",
+    "remoteBrowserUnavailable": "Server browser unavailable for this workspace or account.",
+    "switchServer": "Switch server",
+    "currentWebServer": "Current server",
+    "loadingWebServers": "Loading servers…",
+    "webServersError": "Unable to load the server list.",
+    "noWebServers": "No other server has been configured.",
+    "serverPickerUnavailable": "Use Android Back to open the server list.",
     "refresh": "Refresh",
     "settings": "Settings",
     "collapseAll": "Collapse All",
@@ -78,7 +87,62 @@
     "rename": "Rename",
     "joinCommunity": "Join Community",
     "reportIssue": "Report Issue",
-    "starOnGithub": "Star on GitHub"
+    "starOnGithub": "Star on GitHub",
+    "more": "More"
+  },
+  "agyQuota": {
+    "title": "AGY quota",
+    "unavailable": "AGY quota unavailable",
+    "retry": "Retry fetching AGY quota"
+  },
+  "codexQuota": {
+    "apiBalance": "API balance",
+    "staleBalance": "Last reading",
+    "resetCards_one": "Reset cards · {{count}} left",
+    "resetCards_other": "Reset cards · {{count}} left",
+    "resetCardsCompact_one": "{{count}} reset card",
+    "resetCardsCompact_other": "{{count}} reset cards",
+    "cardExpiresAt": "Expires {{time}}",
+    "cardNeverExpires": "No expiration",
+    "cardExpiryUnavailable": "Some expiration dates are unavailable",
+
+    "title": "Codex quota",
+    "unavailable": "Codex quota unavailable",
+    "unavailableShort": "Unavailable",
+    "refreshQuota": "Refresh quota",
+    "window": "Quota window",
+    "days_one": "{{count}} day",
+    "days_other": "{{count}} days",
+    "hours_one": "{{count}} hr",
+    "hours_other": "{{count}} hrs",
+    "minutes_one": "{{count}} min",
+    "minutes_other": "{{count}} min",
+    "remaining": "{{percent}} left",
+    "resetsAt": "Resets {{time}}",
+    "switchNext": "Switch to next Codex account",
+    "switching": "Switching account...",
+    "accountsTitle": "Codex accounts",
+    "currentAccount": "Active",
+    "addAccount": "Add account",
+    "removeAccount": "Remove account {{slot}}",
+    "switchFailed": "Failed to switch account",
+    "switchTerminalBusy": "The active Codex terminal is busy or has unsubmitted input. Force restart to switch now.",
+    "switchNativeRequired": "This conversation has no resumable Codex history. The account was not switched.",
+    "switchReconnectFailed": "The server account changed, but this conversation could not reconnect. Retry to resume this conversation.",
+    "reconnectSwitchRetry": "Reconnect conversation",
+    "forceSwitchRetry": "Force restart terminal and switch",
+    "deleteFailed": "Failed to remove account",
+    "deviceLoginTitle": "Sign in to a new account",
+    "deviceLoginHint": "Opening the browser automatically. If it did not open, tap below and paste the code:",
+    "deviceLoginAutoCopiedHint": "Code copied and browser opened — paste the code on the login page to finish:",
+    "deviceLoginOpen": "Open login page again",
+    "deviceLoginCopy": "Copy code",
+    "deviceLoginCopied": "Copied",
+    "deviceLoginWaiting": "Waiting for browser authorization...",
+    "deviceLoginCancel": "Cancel",
+    "deviceLoginSaved": "Saved account {{slot}} — click to switch",
+    "deviceLoginFailed": "Login failed. Please try again.",
+    "onlyOneAccountHint": "Add a second account for one-click quota switching"
   },
   "branding": {
     "openSource": "Open Source"
@@ -131,6 +195,7 @@
     "restartRequired": "Update installed — restart the server to apply"
   },
   "search": {
+    "failed": "Conversation search failed. Clear the search and try again.",
     "modeProjects": "Projects",
     "modeConversations": "Conversations",
     "modeMore": "More",
@@ -149,8 +214,31 @@
     "runningTooltip": "Running sessions",
     "archiveOnlyTooltip": "Archive only"
   },
+  "workbench": {
+    "title": "Session workbench",
+    "close": "Close session workbench",
+    "conversation": "Conversation",
+    "project": "Project",
+    "category": "Category",
+    "updated": "Updated",
+    "status": "Status",
+    "running": "Running",
+    "updatedActivity": "New activity",
+    "attention": "Needs attention",
+    "action_required": "Waiting for input",
+    "completed": "Turn finished",
+    "interrupted": "Interrupted",
+    "failed": "Turn failed",
+    "idle": "Idle"
+  },
   "recent": {
     "title": "Recent conversations",
+    "untitled": "Untitled conversation",
+    "categoryTasks": "Tasks",
+    "categoryResearch": "Research",
+    "categoryOperations": "Operations",
+    "categoryDevelopment": "Development",
+    "categoryGeneral": "General",
     "emptyTitle": "No conversations yet",
     "emptyDescription": "Your most recently updated conversations will appear here.",
     "loadFailed": "Could not load recent conversations",

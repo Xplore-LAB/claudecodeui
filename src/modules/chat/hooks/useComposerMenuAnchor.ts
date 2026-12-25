@@ -11,8 +11,8 @@ const MENU_GAP = 8;
  *
  * Anchoring with `right`/`bottom` rather than `left`/`top` lets the menu grow
  * upward and leftward without measuring itself first, so it never paints in the
- * wrong spot for a frame. The same anchor works on phones because `maxWidth`
- * shrinks the menu instead of letting it run off the left edge.
+ * wrong spot for a frame. Near the left edge, shift the right anchor to
+ * preserve the menu width within the viewport.
  */
 export function useComposerMenuAnchor(
   isOpen: boolean,
@@ -29,12 +29,14 @@ export function useComposerMenuAnchor(
       return;
     }
 
-    const right = Math.max(VIEWPORT_MARGIN, window.innerWidth - rect.right);
+    const maxWidth = Math.min(preferredWidth, window.innerWidth - 2 * VIEWPORT_MARGIN);
+    const right = Math.min(window.innerWidth - maxWidth - VIEWPORT_MARGIN,
+      Math.max(VIEWPORT_MARGIN, window.innerWidth - rect.right));
     setAnchor({
       right,
       bottom: window.innerHeight - rect.top + MENU_GAP,
       maxHeight: Math.max(160, rect.top - MENU_GAP - VIEWPORT_MARGIN),
-      maxWidth: Math.max(200, Math.min(preferredWidth, window.innerWidth - right - VIEWPORT_MARGIN)),
+      maxWidth,
     });
   }, [preferredWidth]);
 

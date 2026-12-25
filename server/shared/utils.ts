@@ -40,6 +40,12 @@ import type {
  */
 export const IS_PLATFORM = process.env.VITE_IS_PLATFORM === 'true';
 
+/** Used by server startup and chat prompt preparation to detect the shared browser gateway. */
+export function getRemoteBrowserDirectory(): string | undefined {
+  const directory = process.env.CLOUDCLI_NOVNC_DIRECTORY;
+  return !IS_PLATFORM && directory && path.isAbsolute(directory) ? directory : undefined;
+}
+
 // ---------------------------
 //----------------- NORMALIZED MESSAGE HELPER INPUT TYPES ------------
 /**
@@ -109,6 +115,34 @@ export class AppError extends Error {
     this.statusCode = options.statusCode ?? 500;
     this.details = options.details;
   }
+}
+
+//----------------- UPLOAD FILENAME ENCODING ------------
+/** Used by asset response builders and attachment descriptor normalization to recover browser UTF-8 multipart
+ * filenames that the multipart parser interpreted as Latin-1. Decode only valid UTF-8 byte sequences whose
+ * input fits Latin-1; already-correct Unicode and actual Latin-1 names remain unchanged. This also repairs
+ * cached descriptors from uploads made before the server fix, without changing stored file paths. */
+export function normalizeUploadedFilename(filename: string): string {
+  if (Array.from(filename).some((character) => character.codePointAt(0)! > 255)) return filename;
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(filename, 'latin1'));
+  } catch {
+    return filename;
+  }
+}
+
+// ---------------------------
+/** Byte limit for retained-terminal input, including generated prompt metadata. */
+export const MAX_TERMINAL_MESSAGE_BYTES = 32_000;
+
+/** Normalize a plain-text shared-terminal submission before any durable intent or terminal I/O. Reject control sequences and oversized prompts; request IDs bind retries to the same message. */
+export function normalizeTerminalMessage(message: string, requestId: string): string {
+  const normalized = message.replace(/\r\n/g, '\n').trim();
+  if (!normalized || Buffer.byteLength(normalized, 'utf8') > MAX_TERMINAL_MESSAGE_BYTES || /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(normalized)
+    || !/^[a-zA-Z0-9-]{1,80}$/.test(requestId)) {
+    throw new AppError('Invalid terminal message or request id.', { code: 'INVALID_TERMINAL_MESSAGE', statusCode: 400 });
+  }
+  return normalized;
 }
 
 /**
@@ -429,6 +463,159 @@ export function generateMessageId(prefix = 'msg'): string {
   return `${prefix}_${randomUUID()}`;
 }
 
+//----------------- CLOUDCLI CHAT PRESENTATION ------------
+const INTELLIGENT_UI_HINT = [
+  '<cloudcli-presentation-v1>',
+  'Presentation preference: use normal Markdown for simple answers. When a card, chart, or compact set of panels would improve comprehension, optionally emit a standalone fenced cloudcli-ui block with strict JSON, plus a concise plain-text takeaway. Use only supported panels and data available from the user or tools. Clearly label illustrative data. Use the reply language for labels.',
+  'The format is {"version":1,"panels":[...]}. Panel examples:',
+  '{"type":"metrics","title":"Summary","items":[{"label":"Total","value":42}]}',
+  '{"type":"bar","title":"Comparison","unit":"kg","items":[{"label":"A","value":12},{"label":"B","value":8}]}',
+  '{"type":"table","title":"Results","columns":["Name","Value"],"rows":[["A",12],["B",8]]}',
+  '{"type":"details","title":"Method","text":"Plain text explanation."}',
+  '{"type":"form","title":"Preferences","fields":[{"name":"mode","label":"Mode","type":"select","options":["Quick","Detailed"],"required":true}]}',
+  'Forms support text, textarea, number and select fields, with up to eight uniquely named fields. Answers are added to a draft for review. Never request credentials or secrets in a form.',
+  'Keep blocks small, use at most eight panels per block, and do not repeat the same information in Markdown.',
+  '</cloudcli-presentation-v1>',
+].join(' ');
+
+const PREVIOUS_AUTOMATIC_UI_ROUTING = 'Use plain Markdown for greetings, short factual answers, explanations, and code. Prefer panels when they make data comparisons or choices easier to inspect. Use forms when you need the user to provide structured input.';
+const LEGACY_HIGH_UI_ROUTING = 'High intelligent UI preference. Include a cloudcli-ui panel whenever the answer contains comparable values, multiple options, a multi-day forecast, a schedule, a multi-step plan, structured results, or input that a form can collect. Use a table for comparisons across several items, a chart for meaningful numeric comparisons, and a form for structured choices. Use plain Markdown for greetings, very short answers, code-only answers, or when the user requests text only. Base panels on available facts and omit panels that would repeat prose or require invented data.';
+const AUTOMATIC_UI_ROUTING = 'High intelligent UI preference. Choose what the user should be able to do with the answer. For adjustable scenarios use a calculator. For an ordered series such as a multi-day forecast use a trend. For independent categories use a bar chart or a sortable table. For input required to continue use a form; for a few distinct follow-up choices use actions. Use Markdown for simple answers and when the user requests text only. Render only panels that add useful interaction or improve comprehension, using values supported by the conversation or clearly labeled illustrative inputs.';
+const FORCED_UI_ROUTING = 'The user explicitly requested an intelligent interface with /ui. Include at least one valid cloudcli-ui panel suited to the request. If data is missing, use a form or a details panel to identify the missing input. Never fabricate data.';
+
+const PIE_UI_GUIDANCE = ' For parts of a meaningful whole, an interactive pie is available: {"type":"pie","title":"Breakdown","items":[{"label":"A","value":3},{"label":"B","value":1}]}. Use non-negative values with at least one positive value.';
+
+const DIAGRAM_UI_GUIDANCE = ' Use {"type":"mermaid","title":"Diagram","code":"flowchart TD\\nA --> B"} for a Mermaid preview with SVG and source export. For editable Visio export, use {"type":"visio","title":"Flow","nodes":[{"id":"a","label":"Start"},{"id":"b","label":"Finish"}],"edges":[{"from":"a","to":"b"}]}. Use unique node IDs, at most 20 nodes and 40 edges, and no self-edges.';
+const CALCULATOR_UI_GUIDANCE = ' For what-if questions or user-adjustable estimates, prefer an interactive calculator over a static table or a form. Example: {"type":"calculator","title":"Monthly energy (illustrative inputs)","inputs":[{"id":"watts","label":"Power","value":35,"min":1,"max":200,"step":1,"unit":"W"}],"outputs":[{"label":"Monthly energy (30 days)","unit":"kWh","formula":["watts",24,"*",30,"*",1000,"/"]}]}. Formulas use postfix notation with numeric literals, input IDs, and binary operators + - * / ^. Use at most 8 inputs, 8 outputs and 32 tokens per formula. Supply meaningful range limits and state assumptions. Adjusting inputs recalculates locally.';
+const ACTIONS_UI_GUIDANCE = ' When distinct next steps are useful, use {"type":"actions","title":"Explore further","items":[{"label":"Check assumptions","prompt":"Review the assumptions used above."}]}. Actions only put text in the composer draft. Use at most six actions. Do not use actions for background tasks or tool execution.';
+const PREVIOUS_EXTENDED_UI_GUIDANCE = PIE_UI_GUIDANCE + DIAGRAM_UI_GUIDANCE;
+const TREND_UI_GUIDANCE = ' For ordered numeric observations, use {"type":"trend","title":"Trend","unit":"kg","items":[{"x":0,"label":"Day 1","value":12},{"x":3,"label":"Day 4","value":8}]}. Use actual elapsed offsets or numeric coordinates for x, strictly increasing; include 2 to 60 points. Use a bar for independent categories.';
+const DSH_UI_GUIDANCE = ' For composable summaries and step-by-step flows, you can also emit a standalone fenced dsh-ui block with a JSON component tree. Example: {"type":"stack","title":"Review","children":[{"type":"row","children":[{"type":"metric","label":"Checked","value":3}]},{"type":"steps","items":[{"label":"Review sources","status":"done"},{"label":"Resolve mismatches","status":"current"}]},{"type":"options","id":"next","options":[{"label":"Inspect mismatches"}]}]}. Native types are stack, row, text, metric, chart, compare, steps, callout, options and confirm. Choice and confirmation use the composer draft. Limit cards to 40 nodes and 6 nested levels. For /ui use either cloudcli-ui or dsh-ui, whichever suits the request.';
+const PRE_DSH_UI_GUIDANCE = PREVIOUS_EXTENDED_UI_GUIDANCE + CALCULATOR_UI_GUIDANCE + ACTIONS_UI_GUIDANCE + TREND_UI_GUIDANCE;
+const EXTENDED_UI_GUIDANCE = PRE_DSH_UI_GUIDANCE + DSH_UI_GUIDANCE;
+
+// DSH Go 2068c27ec3b9022d18f08adbba4abf9564d905a4, Android GuestSetup.DSH_UI_SECTION (MIT).
+const DSH_GO_AUTOMATIC_UI_HINT = [
+  "",
+  "## 可视化回复（dsh-ui）",
+  "",
+  "- 这个 App 能把带 ```dsh-ui 标记的代码块画成原生的图表和卡片。只在比文字更清楚时用：比较数值或看趋势用 chart，几个关键数字用 metric，方案对比用 compare，步骤和进度用 steps，需要用户点选时用 options 或 confirm。闲聊、单个数字、普通列表都不用。",
+  "- 先用一两句话给出结论，再放视图。同一份数据不要用文字、表格、图表各写一遍。一条回复最多两个视图。",
+  "- 必须写成围栏代码块：第一行单独写 ```dsh-ui，下一行开始是 JSON，最后一行单独写 ```。直接把 JSON 裸着写进正文是纯文本，画不出来。",
+  "- 围栏里只放一个 JSON 对象，不写注释和尾逗号，不超过 4 KB。数据必须真实；示例或估算的数字在 caption 里说明。",
+  "- 组件：stack / row {children}；text {text}；metric {label, value, tone?: good|warn|bad, caption?}；chart {kind: bar|hbar|line|donut, categories, series: [{name?, values}], unit?, caption?}（values 与 categories 一一对应，最多 6 组、每组 60 个点；donut 只放一组）；compare {items: [{title, badge?, rows: [[名称, 值]]}]}（2–4 项）；steps {items: [{label, status: done|current|todo|failed, detail?}]}；callout {text, tone?: info|good|warn|bad}；options {id, options: [{label, description?}], multi?, freetext?}（最多 8 个）；confirm {id, confirmLabel?, cancelLabel?}。根节点可以带 title。",
+  "- options 想允许「选项以外」的回答时加 `freetext: true`（也可以写成一句提示词，如 `freetext: \"自己写一个\"`）：选项下面会出现输入框，用户填的内容会以「其他：…」跟选择一起回传。",
+  "- 例：",
+  "```dsh-ui",
+  "{\"type\":\"stack\",\"title\":\"近 6 个月支出\",\"children\":[{\"type\":\"metric\",\"label\":\"月均\",\"value\":\"¥4,180\"},{\"type\":\"chart\",\"kind\":\"bar\",\"categories\":[\"5月\",\"6月\"],\"series\":[{\"values\":[3800,4100]}],\"unit\":\"元\"}]}",
+  "```",
+  "- 含 options 或 confirm 的视图放在回复最后，然后结束这一轮；用户的选择会以一条 \"[dsh-ui reply]\" 开头的消息发回来（如「选择：方案 A」「确认：开始」；自己填的另起一行「其他：…」）。只问一个简单问题时用 ask_user_question。",
+  "- 不要用视图收集密码、密钥或验证码。",
+  "",
+].join('\n');
+
+// English settings select GuestSetup.DSH_UI_SECTION_EN from the same pinned revision.
+const DSH_GO_AUTOMATIC_UI_HINT_EN = [
+  "",
+  "## Visual replies (dsh-ui)",
+  "",
+  "- This App can render code blocks marked with ```dsh-ui as native charts and cards. Use them only when they are clearer than text: chart for comparing values or viewing trends, metric for a few key numbers, compare for comparing alternatives, steps for steps and progress, and options or confirm when the user needs to make a selection. Do not use them for casual conversation, a single number, or an ordinary list.",
+  "- Start with the conclusion in one or two sentences, then include the view. Do not repeat the same data in prose, a table, and a chart. Use at most two views in one reply.",
+  "- Use a fenced code block: put ```dsh-ui alone on the first line, start the JSON on the next line, and put ``` alone on the final line. JSON written directly in the reply is plain text and will not render.",
+  "- Put only one JSON object inside the fence, with no comments or trailing commas, and keep it within 4 KB. The data must be real; identify example or estimated numbers in caption.",
+  "- Components: stack / row {children}; text {text}; metric {label, value, tone?: good|warn|bad, caption?}; chart {kind: bar|hbar|line|donut, categories, series: [{name?, values}], unit?, caption?} (values correspond one-to-one with categories; at most 6 series with 60 points each; donut has only one series); compare {items: [{title, badge?, rows: [[name, value]]}]} (2–4 items); steps {items: [{label, status: done|current|todo|failed, detail?}]}; callout {text, tone?: info|good|warn|bad}; options {id, options: [{label, description?}], multi?, freetext?} (at most 8 options); confirm {id, confirmLabel?, cancelLabel?}. The root node can have title.",
+  "- To let users answer outside the listed options, add `freetext: true` to options (or use a prompt string, such as `freetext: \"Write your own\"`): an input field appears below the options, and the user's text is returned together with the selection as \"Other: …\".",
+  "- Example:",
+  "```dsh-ui",
+  "{\"type\":\"stack\",\"title\":\"Spending over the last 6 months\",\"children\":[{\"type\":\"metric\",\"label\":\"Monthly average\",\"value\":\"¥4,180\"},{\"type\":\"chart\",\"kind\":\"bar\",\"categories\":[\"May\",\"June\"],\"series\":[{\"values\":[3800,4100]}],\"unit\":\"yuan\"}]}",
+  "```",
+  "- Place a view containing options or confirm at the end of the reply, then end this turn. The user's selection will come back as a message starting with \"[dsh-ui reply]\" (for example, \"Select: Option A\" or \"Confirm: Start\"; free text appears on a new line as \"Other: …\"). Use ask_user_question when asking a single simple question.",
+  "- Do not use views to collect passwords, secret keys, or verification codes.",
+  "",
+].join('\n');
+
+function dshGoAutomaticUiContext(hint: string) {
+  return `<cloudcli-dsh-go-automatic-v1>${hint}</cloudcli-dsh-go-automatic-v1>`;
+}
+
+const DSH_GO_AUTOMATIC_UI_CONTEXTS = [DSH_GO_AUTOMATIC_UI_HINT, DSH_GO_AUTOMATIC_UI_HINT_EN].map(dshGoAutomaticUiContext);
+
+const REMOTE_BROWSER_HANDOFF_CONTEXTS = [
+  '服务器 Chrome 里的登录、扫码、确认等操作需要用户亲自完成时，把共享桌面上的对应 Chrome 窗口和标签页切到前台，核对前台页面。在回复中写 [打开服务器浏览器](#server-browser)，说明要在页面上做什么，并请用户完成后在对话中告诉你。',
+  'When the user needs to sign in, scan a QR code, or confirm something in the shared server Chrome, bring the relevant Chrome window and tab to the foreground of the shared desktop and verify the visible page. Reply with [Open server browser](#server-browser), explain what to do in the page, and ask the user to tell you in chat when done.',
+].map(hint => `<cloudcli-server-browser-v1>${hint}</cloudcli-server-browser-v1>\n\n`);
+
+/**
+ * Returns the request text for CloudCLI's explicit /ui command.
+ * Requires an argument and leaves similarly named provider commands alone.
+ */
+export function getExplicitIntelligentUiRequest(command: string): string | undefined {
+  return /^\s*\/ui\s+(\S[\s\S]*)$/.exec(command)?.[1];
+}
+
+/**
+ * Adds browser handoff guidance and presentation guidance for explicit CloudCLI /ui requests.
+ * CloudCLI consumes /ui with an argument; other CLI commands pass through.
+ */
+export function withIntelligentUiHint(command: string, enabled: boolean, locale?: unknown): string {
+  const trimmed = command.trimStart();
+  const explicit = enabled ? getExplicitIntelligentUiRequest(command) : undefined;
+  if (!trimmed || (explicit === undefined && /^[!/]/.test(trimmed))) return command;
+  const language = typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale) ? 1 : 0;
+  const browserContext = getRemoteBrowserDirectory() ? REMOTE_BROWSER_HANDOFF_CONTEXTS[language] : '';
+  if (explicit !== undefined) return `${browserContext}${explicit}\n\n${INTELLIGENT_UI_HINT} ${FORCED_UI_ROUTING}${EXTENDED_UI_GUIDANCE}`;
+  return `${browserContext}${command}`;
+}
+
+function restoreIntelligentUiHistory(content: string): string {
+  // The reserved single-line envelope also covers earlier handoff wording in stored turns.
+  content = content.replace(/^<cloudcli-server-browser-v1>[^\r\n]*<\/cloudcli-server-browser-v1>\n\n/, '');
+  for (const context of DSH_GO_AUTOMATIC_UI_CONTEXTS) {
+    const prefix = `${context}\n\n`;
+    if (content.startsWith(prefix)) return content.slice(prefix.length);
+    const suffix = `\n\n${context}`;
+    if (content.includes(suffix)) return content.replace(suffix, '');
+  }
+  const marker = `\n\n${INTELLIGENT_UI_HINT}`;
+  const forced = `${marker} ${FORCED_UI_ROUTING}`;
+  if (content.includes(forced)) {
+    return `/ui ${content.replace(`${forced}${EXTENDED_UI_GUIDANCE}`, '').replace(`${forced}${PRE_DSH_UI_GUIDANCE}`, '').replace(`${forced}${PREVIOUS_EXTENDED_UI_GUIDANCE}`, '').replace(`${forced}${PIE_UI_GUIDANCE}`, '').replace(forced, '')}`;
+  }
+  return content
+    .replace(`${marker} ${AUTOMATIC_UI_ROUTING}${EXTENDED_UI_GUIDANCE}`, '')
+    .replace(`${marker} ${AUTOMATIC_UI_ROUTING}${PRE_DSH_UI_GUIDANCE}`, '')
+    .replace(`${marker} ${AUTOMATIC_UI_ROUTING}${PREVIOUS_EXTENDED_UI_GUIDANCE}`, '')
+    .replace(`${marker} ${AUTOMATIC_UI_ROUTING}${PIE_UI_GUIDANCE}`, '')
+    .replace(`${marker} ${AUTOMATIC_UI_ROUTING}`, '')
+    .replace(`${marker} ${LEGACY_HIGH_UI_ROUTING}${PREVIOUS_EXTENDED_UI_GUIDANCE}`, '')
+    .replace(`${marker} ${LEGACY_HIGH_UI_ROUTING}${PIE_UI_GUIDANCE}`, '')
+    .replace(`${marker} ${LEGACY_HIGH_UI_ROUTING}`, '')
+    .replace(`${marker} ${PREVIOUS_AUTOMATIC_UI_ROUTING}`, '')
+    .replace(marker, '');
+}
+
+/**
+ * Detects technical placeholders in native Codex metadata. The title synchronizer
+ * and the local progress worker use this to protect meaningful native names.
+ */
+export function isCodexPlaceholderTitle(name: string | null | undefined): boolean {
+  const value = name?.trim();
+  return !value || /^<cloudcli-/i.test(value)
+    || /^(?:untitled (?:codex )?session|new conversation|new session)$/i.test(value)
+    || /^(?:配置|遵循|使用|启用|应用|configure|follow|enable|use)\s*(?:the\s+)?dsh[- ]ui(?:\s*(?:可视化(?:回复|规范|说明)?|visual replies(?: guidelines)?))?[。.!]?$/i.test(value)
+    || /^(?:切换服务器\s*(?:chrome|浏览器)(?:\s*并?请用户操作)?|open (?:the )?server browser)[。.!]?$/i.test(value);
+}
+
+/** Returns conversation text for titles and topic summaries. */
+export function stripCloudCliMetadataContext(content: string): string {
+  return restoreIntelligentUiHistory(content).replace(
+    /<(cloudcli-(?:dsh-go-automatic|server-browser|presentation)-v1|images_input|files_input|environment_context)\b[^>]*>[\s\S]*?<\/\1>/gi,
+    '',
+  ).trim();
+}
+
+// ---------------------------
+
 /**
  * Creates a normalized provider message and fills the shared envelope fields.
  *
@@ -439,6 +626,9 @@ export function generateMessageId(prefix = 'msg'): string {
 export function createNormalizedMessage(fields: NormalizedMessageInput): NormalizedMessage {
   return {
     ...fields,
+    ...(fields.kind === 'text' && fields.role === 'user' && typeof fields.content === 'string'
+      ? { content: restoreIntelligentUiHistory(fields.content) }
+      : {}),
     id: fields.id || generateMessageId(fields.kind),
     sessionId: fields.sessionId || '',
     timestamp: fields.timestamp || new Date().toISOString(),
@@ -1334,4 +1524,31 @@ export function findApplicationRoot(startDirectory: string): string {
   return path.basename(parentDirectory) === 'dist-server'
     ? path.dirname(parentDirectory)
     : parentDirectory;
+}
+
+//----------------- WORKSPACE DISPLAY SCOPE ------------
+/** Used by database listings and websocket/project views. Optional deployment settings narrow displayed history;
+ * they do not delete records, rewrite native paths, or act as filesystem authorization. */
+export function getWorkspaceDisplayScope(): { root: string; provider: string } {
+  return {
+    root: normalizeProjectPath(process.env.CLOUDCLI_SESSION_ROOT || ''),
+    provider: (process.env.CLOUDCLI_SESSION_PROVIDER || '').trim(),
+  };
+}
+
+/** Used by project lists and session visibility checks. Includes the root itself and complete child path segments,
+ * so /home/researcher-other does not match /home/researcher. Uses recorded cwd, without following symlinks. */
+export function isWorkspaceProjectVisible(projectPath: string | null | undefined): boolean {
+  const { root } = getWorkspaceDisplayScope();
+  if (!root) return true;
+  if (!projectPath || !path.isAbsolute(projectPath)) return false;
+  const candidate = normalizeProjectPath(projectPath);
+  const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+  return candidate === root || candidate.startsWith(prefix);
+}
+
+/** Applies the project scope and the historical-provider filter. Explicit agent conversations are visible within the project scope. */
+export function isWorkspaceSessionVisible(provider: string, projectPath: string | null | undefined, agentId?: string | null): boolean {
+  const scope = getWorkspaceDisplayScope();
+  return (Boolean(agentId) || !scope.provider || provider === scope.provider) && isWorkspaceProjectVisible(projectPath);
 }

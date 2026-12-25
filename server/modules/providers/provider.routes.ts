@@ -1,7 +1,13 @@
+import { promisify } from 'node:util';
+import { constants, gzip } from 'node:zlib';
+
 import express, { type Request, type Response } from 'express';
 
 import { providerAuthService } from '@/modules/providers/services/provider-auth.service.js';
 import { claudeSettingsPermissionsService } from '@/modules/providers/services/claude-settings-permissions.service.js';
+import { agyQuotaService } from '@/modules/providers/services/agy-quota.service.js';
+import { codexAccountsService } from '@/modules/providers/services/codex-accounts.service.js';
+import { codexQuotaService } from '@/modules/providers/services/codex-quota.service.js';
 import { providerCapabilitiesService } from '@/modules/providers/services/provider-capabilities.service.js';
 import { providerMcpService } from '@/modules/providers/services/mcp.service.js';
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
@@ -9,6 +15,8 @@ import { providerTokenUsageService } from '@/modules/providers/services/provider
 import { providerSkillsService } from '@/modules/providers/services/skills.service.js';
 import { sessionConversationsSearchService } from '@/modules/providers/services/session-conversations-search.service.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
+import { queueSessionRecentTopic } from '@/modules/providers/services/session-recent-topic.service.js';
+import { listConversationAgents } from '@/modules/websocket/index.js';
 import type {
   CustomProviderModelEffort,
   CustomProviderModelInput,
@@ -22,6 +30,11 @@ import type {
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 
 const router = express.Router();
+const gzipHistory = promisify(gzip);
+
+router.get('/workspace-agents', (_req, res) => {
+  res.json(createApiSuccessResponse(listConversationAgents()));
+});
 
 const readPathParam = (value: unknown, name: string): string => {
   if (typeof value === 'string') {
@@ -318,6 +331,7 @@ const parseProvider = (value: unknown): LLMProvider => {
     || normalized === 'codex'
     || normalized === 'cursor'
     || normalized === 'opencode'
+    || normalized === 'acp'
   ) {
     return normalized;
   }
@@ -633,6 +647,89 @@ router.get(
 );
 
 router.get(
+  '/codex/quota',
+  asyncHandler(async (_req: Request, res: Response) => {
+    res.set('Cache-Control', 'private, no-store');
+    res.json(createApiSuccessResponse(await codexQuotaService.getQuota()));
+  }),
+);
+
+router.get(
+  '/codex/accounts',
+  asyncHandler(async (_req: Request, res: Response) => {
+    res.set('Cache-Control', 'private, no-store');
+    res.json(createApiSuccessResponse(await codexAccountsService.listAccounts()));
+  }),
+);
+
+router.post(
+  '/codex/accounts/switch',
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
+    const slot = body.slot;
+    if (slot !== undefined && typeof slot !== 'string') {
+      throw new AppError('slot must be a string when provided.', {
+        code: 'INVALID_CODEX_ACCOUNT_SLOT',
+        statusCode: 400,
+      });
+    }
+    res.set('Cache-Control', 'private, no-store');
+    res.json(createApiSuccessResponse(await codexAccountsService.switchAccount(slot)));
+  }),
+);
+
+router.post(
+  '/codex/accounts/login',
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
+    const name = body.name;
+    if (name !== undefined && typeof name !== 'string') {
+      throw new AppError('name must be a string when provided.', {
+        code: 'INVALID_CODEX_ACCOUNT_SLOT',
+        statusCode: 400,
+      });
+    }
+    res.set('Cache-Control', 'private, no-store');
+    res.status(201).json(createApiSuccessResponse(await codexAccountsService.startDeviceLogin(name)));
+  }),
+);
+
+router.get(
+  '/codex/accounts/login/:loginId',
+  asyncHandler(async (req: Request, res: Response) => {
+    const loginId = readPathParam(req.params.loginId, 'loginId');
+    res.set('Cache-Control', 'private, no-store');
+    res.json(createApiSuccessResponse(codexAccountsService.getDeviceLoginStatus(loginId)));
+  }),
+);
+
+router.delete(
+  '/codex/accounts/login/:loginId',
+  asyncHandler(async (req: Request, res: Response) => {
+    const loginId = readPathParam(req.params.loginId, 'loginId');
+    res.set('Cache-Control', 'private, no-store');
+    res.json(createApiSuccessResponse(await codexAccountsService.cancelDeviceLogin(loginId)));
+  }),
+);
+
+router.delete(
+  '/codex/accounts/:slot',
+  asyncHandler(async (req: Request, res: Response) => {
+    const slot = readPathParam(req.params.slot, 'slot');
+    res.set('Cache-Control', 'private, no-store');
+    res.json(createApiSuccessResponse(await codexAccountsService.deleteAccount(slot)));
+  }),
+);
+
+router.get(
+  '/agy/quota',
+  asyncHandler(async (_req: Request, res: Response) => {
+    res.set('Cache-Control', 'private, no-store');
+    res.json(createApiSuccessResponse(await agyQuotaService.getQuota()));
+  }),
+);
+
+router.get(
   '/:provider/models',
   asyncHandler(async (req: Request, res: Response) => {
     const provider = parseProvider(req.params.provider);
@@ -870,7 +967,8 @@ router.post(
     const provider = parseProvider(body.provider);
     const projectPath = typeof body.projectPath === 'string' ? body.projectPath : '';
     const initialMessage = typeof body.initialMessage === 'string' ? body.initialMessage : '';
-    const result = sessionsService.createAppSession(provider, projectPath, initialMessage);
+    const agentId = typeof body.agentId === 'string' ? body.agentId : undefined;
+    const result = sessionsService.createAppSession(provider, projectPath, initialMessage, agentId);
     res.status(201).json(createApiSuccessResponse(result));
   }),
 );
@@ -878,8 +976,11 @@ router.post(
 router.get(
   '/sessions/running',
   asyncHandler(async (_req: Request, res: Response) => {
-    const sessions = await sessionsService.listRunningSessions();
-    res.json(createApiSuccessResponse({ sessions }));
+    const [sessions, terminalActivity] = await Promise.all([
+      sessionsService.listRunningSessions(),
+      sessionsService.listTerminalSessionActivity(),
+    ]);
+    res.json(createApiSuccessResponse({ sessions, ...terminalActivity }));
   }),
 );
 
@@ -907,6 +1008,78 @@ router.get(
     const sessionId = parseSessionId(req.params.sessionId);
     const providerSessionId = sessionsService.getProviderSessionId(sessionId);
     res.json(createApiSuccessResponse({ sessionId: providerSessionId }));
+  }),
+);
+
+router.post(
+  '/sessions/:sessionId/terminal-messages',
+  asyncHandler(async (req: Request, res: Response) => {
+    const sessionId = parseSessionId(req.params.sessionId);
+    const { message, requestId, attachments, intelligentUi, visualLocale } = req.body ?? {};
+    if (typeof message !== 'string' || typeof requestId !== 'string') {
+      throw new AppError('Message and requestId are required.', { code: 'INVALID_TERMINAL_MESSAGE', statusCode: 400 });
+    }
+    if (attachments !== undefined && (!Array.isArray(attachments) || attachments.length > 10)) {
+      throw new AppError('Attachments must be an array of up to 10 files.', { code: 'INVALID_TERMINAL_ATTACHMENTS', statusCode: 400 });
+    }
+    const receipt = intelligentUi === true
+      ? await sessionsService.sendTerminalMessage(sessionId, message, requestId, attachments, true, visualLocale)
+      : attachments === undefined
+      ? await sessionsService.sendTerminalMessage(sessionId, message, requestId)
+      : await sessionsService.sendTerminalMessage(sessionId, message, requestId, attachments);
+    res.json(createApiSuccessResponse({ delivered: true, requestId, ...receipt }));
+  }),
+);
+
+router.get(
+  '/sessions/:sessionId/terminal-activity',
+  asyncHandler(async (req: Request, res: Response) => {
+    const activity = await sessionsService.getTerminalActivity(parseSessionId(req.params.sessionId));
+    res.json(createApiSuccessResponse(activity));
+  }),
+);
+
+router.post(
+  '/sessions/:sessionId/terminal-interrupt',
+  asyncHandler(async (req: Request, res: Response) => {
+    await sessionsService.interruptTerminalTurn(parseSessionId(req.params.sessionId));
+    res.status(204).end();
+  }),
+);
+
+router.post(
+  '/sessions/:sessionId/terminal-account',
+  asyncHandler(async (req: Request, res: Response) => {
+    const slot = req.body?.slot;
+    if (typeof slot !== 'string' || !slot.trim()) {
+      throw new AppError('Select a Codex account.', { code: 'INVALID_CODEX_ACCOUNT_SLOT', statusCode: 400 });
+    }
+    const force = req.body?.force === true;
+    const sessionId = parseSessionId(req.params.sessionId);
+    res.set('Cache-Control', 'private, no-store');
+    res.json(createApiSuccessResponse(
+      force
+        ? await sessionsService.switchTerminalAccount(sessionId, slot, { force: true })
+        : await sessionsService.switchTerminalAccount(sessionId, slot),
+    ));
+  }),
+);
+
+router.post(
+  '/sessions/:sessionId/terminal-model',
+  asyncHandler(async (req: Request, res: Response) => {
+    const model = parseSessionModelPayload(req.body);
+    const effort = req.body.effort === undefined ? undefined : parseSessionEffortPayload(req.body);
+    const result = await sessionsService.setTerminalModel(parseSessionId(req.params.sessionId), model, effort);
+    res.json(createApiSuccessResponse(result));
+  }),
+);
+
+router.get(
+  '/sessions/:sessionId/terminal-model',
+  asyncHandler(async (req: Request, res: Response) => {
+    const result = await sessionsService.listTerminalModels(parseSessionId(req.params.sessionId));
+    res.json(createApiSuccessResponse(result));
   }),
 );
 
@@ -967,7 +1140,7 @@ router.put(
   asyncHandler(async (req: Request, res: Response) => {
     const sessionId = parseSessionId(req.params.sessionId);
     const summary = parseSessionRenameSummary(req.body);
-    const result = sessionsService.renameSessionById(sessionId, summary);
+    const result = await sessionsService.renameSessionById(sessionId, summary);
     res.json(createApiSuccessResponse(result));
   }),
 );
@@ -983,7 +1156,39 @@ router.get(
       limit,
       offset,
     });
-    res.json(createApiSuccessResponse(result));
+    if (req.query.viewOnly !== '1' && offset === 0 && result.messages.length > 0) {
+      queueSessionRecentTopic(sessionId, 'open');
+    }
+    const payload = createApiSuccessResponse(result);
+    if (limit === null && result.messages.length >= 100) {
+      res.vary('Accept-Encoding');
+      if (req.acceptsEncodings('gzip', 'identity') === 'gzip') {
+        const compressed = await gzipHistory(JSON.stringify(payload), { level: constants.Z_BEST_SPEED });
+        res.type('json').set('Content-Encoding', 'gzip').send(compressed);
+        return;
+      }
+    }
+    res.json(payload);
+  }),
+);
+
+router.get(
+  '/sessions/:sessionId/questions',
+  asyncHandler(async (req: Request, res: Response) => {
+    const sessionId = parseSessionId(req.params.sessionId);
+    res.json(createApiSuccessResponse(await sessionsService.listQuestions(sessionId)));
+  }),
+);
+
+router.get(
+  '/sessions/:sessionId/question-context',
+  asyncHandler(async (req: Request, res: Response) => {
+    const sessionId = parseSessionId(req.params.sessionId);
+    const timestamp = readOptionalQueryString(req.query.timestamp);
+    if (!timestamp || timestamp.length > 64 || !Number.isFinite(Date.parse(timestamp))) {
+      throw new AppError('Invalid question timestamp.', { code: 'INVALID_QUESTION_TIMESTAMP', statusCode: 400 });
+    }
+    res.json(createApiSuccessResponse(await sessionsService.fetchQuestionContext(sessionId, timestamp)));
   }),
 );
 
@@ -1016,7 +1221,7 @@ router.get('/search/sessions', asyncHandler(async (req: Request, res: Response) 
 
   let closed = false;
   const abortController = new AbortController();
-  req.on('close', () => {
+  res.once('close', () => {
     closed = true;
     abortController.abort();
   });

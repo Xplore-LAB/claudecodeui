@@ -5,8 +5,8 @@ import { QuickSettingsPanel } from '@/modules/quick-settings-panel';
 import { useProjectCommandState } from '@/modules/project-workspace/context/ProjectsStateContext';
 import type { SlashCommand } from '@/shared/types';
 
-/** Rendered by ProjectWorkspaceShell to bind this module's project state and the chat composer to the quick-settings-panel module. */
-function ProjectQuickSettingsRegion() {
+/** Binds the desktop shell and mobile header's quick settings to the current project and composer. */
+function ProjectQuickSettingsRegion({ isMobile = false }: { isMobile?: boolean }) {
   const { selectedProject, setActiveTab } = useProjectCommandState();
   const paletteOps = usePaletteOps();
 
@@ -20,6 +20,7 @@ function ProjectQuickSettingsRegion() {
   return (
     <QuickSettingsPanel
       selectedProject={selectedProject}
+      isMobile={isMobile}
       onInsertCommand={handleInsertCommand}
     />
   );

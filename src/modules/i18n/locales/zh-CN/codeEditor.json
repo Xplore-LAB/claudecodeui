@@ -1,4 +1,14 @@
 {
+  "presentation": {
+    "thumbnails": "幻灯片缩略图",
+    "slideNumber": "第 {{number}} 张幻灯片",
+    "loading": "正在生成幻灯片预览…",
+    "failed": "幻灯片无法预览。可以刷新重试，或下载原 PPTX。",
+    "previous": "上一张幻灯片",
+    "next": "下一张幻灯片",
+    "play": "放映",
+    "exit": "退出放映"
+  },
   "toolbar": {
     "changes": "个更改",
     "previousChange": "上一个更改",
@@ -25,7 +35,8 @@
     "close": "关闭",
     "previewMarkdown": "预览 Markdown",
     "editMarkdown": "编辑 Markdown",
-    "previewHtml": "在新标签页中预览 HTML"
+    "previewHtml": "预览 HTML",
+    "editHtml": "查看 HTML 源码"
   },
   "footer": {
     "lines": "行数：",
@@ -36,7 +47,20 @@
     "title": "二进制文件",
     "message": "文件 \"{{fileName}}\" 无法在文本编辑器中显示，因为它是二进制文件。"
   },
+  "spreadsheet": {
+    "sheet": "工作表",
+    "empty": "此工作表为空。",
+    "tooLarge": "此工作簿超过 10 MB 的预览上限。",
+    "rows": "第 {{first}}–{{last}} 行，共 {{total}} 行",
+    "columnLimit": "仅显示前 {{count}} 列。",
+    "previous": "上一页",
+    "next": "下一页"
+  },
+  "word": {
+    "tooLarge": "此文档超过 10 MB 预览上限。"
+  },
   "filePreview": {
+    "htmlAssetsUnavailable": "部分页面资源无法加载。",
     "loading": "正在加载预览...",
     "error": "无法显示此文件。",
     "openInNewTab": "在新标签页中打开"

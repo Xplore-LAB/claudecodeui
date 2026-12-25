@@ -22,6 +22,7 @@ const FALLBACK_PROVIDER_EFFORT_VALUES: Partial<Record<LLMProvider, readonly stri
   // valid Max/Ultra selection from being reset during catalog hydration.
   codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
   opencode: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+  acp: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
 };
 
 const toProviderEffortOptions = (
@@ -29,13 +30,14 @@ const toProviderEffortOptions = (
 ): NonNullable<ProviderModelOption['effort']>['values'] => values.map((value) => ({ value }));
 
 const FALLBACK_DEFAULT_MODEL: Record<LLMProvider, string> = {
+  acp: '',
   claude: 'default',
   cursor: 'gpt-5.3-codex',
   codex: 'gpt-5.4',
   opencode: 'anthropic/claude-sonnet-4-5',
 };
 
-const PROVIDERS: LLMProvider[] = ['claude', 'cursor', 'codex', 'opencode'];
+const PROVIDERS: LLMProvider[] = ['claude', 'cursor', 'codex', 'opencode', 'acp'];
 
 /** localStorage key holding the user's default model for one provider. */
 const providerModelStorageKey = (provider: LLMProvider): string => `${provider}-model`;
@@ -47,6 +49,7 @@ const providerModelStorageKey = (provider: LLMProvider): string => `${provider}-
  * first paint and when the capabilities request fails.
  */
 const FALLBACK_PERMISSION_MODES: Record<LLMProvider, PermissionMode[]> = {
+  acp: ['default'],
   claude: ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'],
   cursor: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
   codex: ['default', 'acceptEdits', 'bypassPermissions'],
@@ -139,7 +142,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
       acc[targetProvider] = localStorage.getItem(providerModelStorageKey(targetProvider))
         || FALLBACK_DEFAULT_MODEL[targetProvider];
       return acc;
-    }, {} as Record<LLMProvider, string>);
+    }, { acp: '' } as Record<LLMProvider, string>);
   });
   const [providerEfforts, setProviderEfforts] = useState<Partial<Record<LLMProvider, string>>>(() => {
     return PROVIDERS.reduce<Partial<Record<LLMProvider, string>>>((acc, targetProvider) => {
@@ -193,36 +196,28 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     setProviderModelsLoading(true);
 
     try {
-      const results = await Promise.all(
+      await Promise.all(
         PROVIDERS.map(async (p) => {
-          const response = await api.providers.models(p);
-          const body = (await response.json()) as ProviderModelsApiResponse;
-          if (!body.success || !body.data?.models) {
-            return null;
-          }
+          try {
+            const response = await api.providers.models(p);
+            const body = (await response.json()) as ProviderModelsApiResponse;
+            if (!body.success || !body.data?.models) {
+              return;
+            }
+            if (providerModelsRequestIdRef.current !== requestId) {
+              return;
+            }
 
-          return body.data.models;
+            const models = body.data.models;
+            setProviderModelCatalog((previous) => ({
+              ...previous,
+              [p]: models,
+            }));
+          } catch (error) {
+            console.error(`Error loading ${p} models:`, error);
+          }
         }),
       );
-
-      if (providerModelsRequestIdRef.current !== requestId) {
-        return;
-      }
-
-      const nextCatalog: Partial<Record<LLMProvider, ProviderModelsDefinition>> = {};
-
-      PROVIDERS.forEach((p, i) => {
-        const entry = results[i];
-        if (!entry) {
-          return;
-        }
-
-        nextCatalog[p] = entry;
-      });
-
-      setProviderModelCatalog(nextCatalog);
-    } catch (error) {
-      console.error('Error loading provider models:', error);
     } finally {
       if (providerModelsRequestIdRef.current === requestId) {
         setProviderModelsLoading(false);
@@ -423,12 +418,16 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
   }, [selectedSession?.id, provider, getDefaultPermissionModeForProvider, getPermissionModesForProvider]);
 
   useEffect(() => {
+    if (!selectedSession && provider === 'acp') {
+      setProvider(readSelectedProvider());
+      return;
+    }
     if (!selectedSession?.__provider || selectedSession.__provider === provider) {
       return;
     }
 
     setProvider(selectedSession.__provider);
-    writeSelectedProvider(selectedSession.__provider);
+    if (selectedSession.__provider !== 'acp') writeSelectedProvider(selectedSession.__provider);
   }, [provider, selectedSession]);
 
   // Permission prompts belong to a session, not to the transient provider
@@ -688,8 +687,27 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
   }, [sessionSelection, setStoredProviderEffort]);
 
   // The open session's model wins over the per-provider default, so switching
-  // sessions shows (and sends) what each session actually runs with.
-  const currentProviderModel = sessionModel ?? providerModels[provider];
+  // sessions shows (and sends) what each session actually runs with. When a
+  // legacy ACP session stored a raw variant id (e.g. `gemini-4-neon-high`)
+  // before variants were folded into model + effort, map it cleanly into the
+  // folded option so the picker displays its label and effort tier.
+  const resolvedSessionModelSelection = useMemo(() => {
+    const rawModel = sessionModel ?? providerModels[provider];
+    const definition = providerModelCatalog[provider];
+    if (!rawModel || !definition || definition.OPTIONS.some((option) => option.value === rawModel)) {
+      return { model: rawModel, inferredEffort: null as string | null };
+    }
+    for (const option of definition.OPTIONS) {
+      const efforts = option.effort?.values ?? [];
+      for (const level of efforts) {
+        if (rawModel === `${option.value}-${level.value}` || rawModel === `${option.value}_${level.value}`) {
+          return { model: option.value, inferredEffort: level.value };
+        }
+      }
+    }
+    return { model: rawModel, inferredEffort: null as string | null };
+  }, [provider, providerModelCatalog, providerModels, sessionModel]);
+  const currentProviderModel = resolvedSessionModelSelection.model;
   const currentProviderEffortOptions = useMemo(() => {
     return getEffortOptionsForModel(provider, currentProviderModel);
   }, [currentProviderModel, getEffortOptionsForModel, provider]);
@@ -698,10 +716,18 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
       provider,
       currentProviderModel,
       activeSessionSelection?.effort
+        ?? resolvedSessionModelSelection.inferredEffort
         ?? providerEfforts[provider]
         ?? DEFAULT_EFFORT_VALUE,
     );
-  }, [activeSessionSelection?.effort, currentProviderModel, provider, providerEfforts, reconcileStoredEffort]);
+  }, [
+    activeSessionSelection?.effort,
+    currentProviderModel,
+    provider,
+    providerEfforts,
+    reconcileStoredEffort,
+    resolvedSessionModelSelection.inferredEffort,
+  ]);
   const currentProviderModelOptions = useMemo(
     () => providerModelCatalog[provider]?.OPTIONS ?? [],
     [provider, providerModelCatalog],

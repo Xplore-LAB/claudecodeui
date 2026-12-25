@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { fireEvent, render as renderComponent, screen, within } from '@testing-library/react';
 
 import { SubagentPanel } from '@/modules/chat/tools/SubagentPanel';
 import { createCachedDiffCalculator } from '@/modules/chat/utils/messageTransforms';
@@ -99,4 +100,34 @@ describe('a background agent card at the moment it launches', () => {
     expect(render(launch, undefined, { status: 'failed' })).toContain('failed');
     expect(render(launch, undefined, { status: 'stopped' })).toContain('no result');
   });
+});
+
+it('previews recent activity and expands to timestamps and child tool output', () => {
+  renderComponent(
+    <SubagentPanel
+      toolInput={{ description: 'Verify Total' }}
+      subagent={{ id: 'agent-1', status: 'completed', name: 'verify_total', activityCount: 3 }}
+      activity={[
+        { kind: 'update', timestamp: '2026-07-07T00:00:03.000Z' },
+        { kind: 'tool', toolName: 'exec', toolInput: 'text(1901);', toolResult: { content: '1901', isError: false } },
+        { kind: 'text', content: 'Verification received.', timestamp: '2026-07-07T00:00:05.000Z' },
+      ]}
+      toolResult={{ content: 'The verified sum is 1901.', isError: false }}
+      createDiff={createDiff}
+    />,
+  );
+
+  const agent = screen.getByRole('button', { name: /Verify Total.*Verification received/ });
+  expect(agent.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByText('Progress update received')).toBeNull();
+  expect(screen.queryByText('verify_total')).toBeNull();
+
+  fireEvent.click(agent);
+  expect(agent.getAttribute('aria-expanded')).toBe('true');
+  const timeline = screen.getByRole('list');
+  expect(within(timeline).getByText('Progress update received')).toBeTruthy();
+  expect(timeline.querySelector('time')?.dateTime).toBe('2026-07-07T00:00:03.000Z');
+  fireEvent.click(within(timeline).getByRole('button', { name: /output/i }));
+  expect(within(timeline).getByText('1901')).toBeTruthy();
+  expect(screen.getByText('The verified sum is 1901.')).toBeTruthy();
 });

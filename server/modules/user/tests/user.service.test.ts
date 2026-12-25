@@ -143,9 +143,16 @@ test('saveDraft rejects a blank or over-long scope', () => {
 
 test('saveDraft rejects text past the storage limit', () => {
   const service = createUserService(createDependencies());
+  const maxDraft = '文'.repeat(333_333) + 'x';
+  assert.equal(Buffer.byteLength(maxDraft, 'utf8'), 1_000_000);
+  assert.doesNotThrow(() => service.saveDraft(5, 'session-1', { text: maxDraft }));
 
   assert.throws(
-    () => service.saveDraft(5, 'session-1', { text: 'x'.repeat(100_001) }),
+    () => service.saveDraft(5, 'session-1', { text: maxDraft + 'x' }),
+    /too long/i,
+  );
+  assert.throws(
+    () => service.saveDraft(5, 'session-1', { queuedMessage: { content: 'see TXT', originalDraft: maxDraft + 'x' } }),
     /too long/i,
   );
 });

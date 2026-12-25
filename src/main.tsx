@@ -4,6 +4,7 @@ import { scan } from 'react-scan'
 
 import App from '@/App'
 import { installDeploymentTransport } from '@/shared/api'
+import { registerAppServiceWorker } from '@/shared/utils'
 import '@/index.css'
 import 'katex/dist/katex.min.css'
 
@@ -20,8 +21,8 @@ installDeploymentTransport(import.meta.env.BASE_URL)
 scan({ enabled: import.meta.env.DEV && localStorage.getItem('react-scan') === 'on' })
 
 // Register service worker for PWA + Web Push support
-if (import.meta.env.BASE_URL === '/' && 'serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(err => {
+if ('serviceWorker' in navigator) {
+  registerAppServiceWorker().catch(err => {
     console.warn('Service worker registration failed:', err);
   });
 }

@@ -103,6 +103,19 @@ test('a value written in one page load is readable synchronously in the next', a
   assert.equal(second.readUserPreference('theme', 'light'), 'dark');
 });
 
+test('a language saved by Linger supersedes a queued language write while other settings still save', async () => {
+  const store = await loadStore();
+  store.writeUserPreference('userLanguage', 'zh-CN');
+  store.writeUserPreference('theme', 'dark');
+
+  localStorage.setItem('user-preferences', JSON.stringify({ userLanguage: 'en', theme: 'dark' }));
+  store.syncSavedUserPreference('userLanguage');
+
+  assert.equal(store.readUserPreference('userLanguage', null), 'en');
+  await vi.advanceTimersByTimeAsync(500);
+  assert.deepEqual(saved, [{ theme: 'dark' }]);
+});
+
 test('hydrate adopts the server copy over the local mirror', async () => {
   const store = await loadStore();
   store.writeUserPreference('theme', 'dark');

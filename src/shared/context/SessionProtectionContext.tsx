@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useState,
 } from 'react';
 import type { ReactNode } from 'react';
 
@@ -25,6 +26,8 @@ type RunningSessionApiItem = {
 type RunningSessionsApiPayload = {
   data?: {
     sessions?: RunningSessionApiItem[];
+    terminalSessionIds?: unknown;
+    terminalStates?: unknown;
   };
 };
 
@@ -36,6 +39,25 @@ type SessionProtectionActions = {
   isSessionProcessing: IsSessionProcessing;
   getSessionActivity: GetSessionActivity;
 };
+
+type TerminalTurnState = 'action_required' | 'completed' | 'interrupted' | 'failed';
+const TerminalTurnStatesContext = createContext<ReadonlyMap<string, TerminalTurnState>>(new Map());
+
+/** Sidebar rows use observed outcomes without treating a waiting or finished terminal as busy. */
+export function useTerminalTurnState(sessionId: string) {
+  return useContext(TerminalTurnStatesContext).get(sessionId);
+}
+
+function parseTerminalStates(value: unknown): Map<string, TerminalTurnState> {
+  const states = new Map<string, TerminalTurnState>();
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return states;
+  for (const [id, state] of Object.entries(value)) {
+    if (state === 'action_required' || state === 'completed' || state === 'interrupted' || state === 'failed') {
+      states.set(id, state);
+    }
+  }
+  return states;
+}
 
 const SessionProtectionStateContext = createContext<SessionActivityMap | null>(null);
 const SessionProtectionActionsContext = createContext<SessionProtectionActions | null>(null);
@@ -53,16 +75,17 @@ const BackgroundSessionIdsContext = createContext<ReadonlySet<string> | null>(nu
  */
 function useSessionIdSet(
   processingSessions: SessionActivityMap,
-  include: (activity: SessionActivity) => boolean,
+  include: (activity: SessionActivity, sessionId: string) => boolean,
+  additionalIds?: ReadonlySet<string>,
 ): ReadonlySet<string> {
   // Deriving the set from a membership key, rather than from the map, keeps its
   // identity stable across the `statusText` rewrites without reading a ref
   // during render. Session ids never contain a NUL, so it is a safe separator.
-  const membershipKey = [...processingSessions]
-    .filter(([, activity]) => include(activity))
-    .map(([sessionId]) => sessionId)
-    .sort()
-    .join('\u0000');
+  const ids = new Set(additionalIds);
+  for (const [sessionId, activity] of processingSessions) {
+    if (include(activity, sessionId)) ids.add(sessionId);
+  }
+  const membershipKey = [...ids].sort().join('\u0000');
 
   return useMemo(
     () => new Set(membershipKey ? membershipKey.split('\u0000') : []),
@@ -71,7 +94,6 @@ function useSessionIdSet(
 }
 
 const isAnyActivity = () => true;
-const isBackgroundOnly = (activity: SessionActivity) => Boolean(activity.background);
 
 const parseStartedAt = (value: unknown): number | undefined => {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
@@ -122,6 +144,9 @@ const parseBackgroundTasks = (value: unknown): BackgroundTaskSummary[] | undefin
 
 /** Mounted by the project-workspace route; tracks which sessions are busy — producing a response or running background tasks — so chat, sidebar and project-workspace agree on session activity. */
 export function SessionProtectionProvider({ children }: { children: ReactNode }) {
+  // Terminal turns inform the sidebar without being cleared by SDK chat acknowledgements.
+  const [terminalStates, setTerminalStates] = useState(() => new Map<string, TerminalTurnState>());
+  const [terminalSessionIds, setTerminalSessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const {
     processingSessions,
     markSessionProcessing,
@@ -141,6 +166,13 @@ export function SessionProtectionProvider({ children }: { children: ReactNode })
 
       const payload = (await response.json()) as RunningSessionsApiPayload;
       const sessions = Array.isArray(payload.data?.sessions) ? payload.data.sessions : [];
+      const nextStates = parseTerminalStates(payload.data?.terminalStates);
+      setTerminalStates((previous) => previous.size === nextStates.size
+        && [...nextStates].every(([id, state]) => previous.get(id) === state) ? previous : nextStates);
+      const terminalIds = payload.data?.terminalSessionIds;
+      setTerminalSessionIds(new Set(Array.isArray(terminalIds)
+        ? terminalIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : []));
 
       syncProcessingSessions(
         sessions
@@ -196,15 +228,18 @@ export function SessionProtectionProvider({ children }: { children: ReactNode })
     ],
   );
 
-  const busySessionIds = useSessionIdSet(processingSessions, isAnyActivity);
-  const backgroundSessionIds = useSessionIdSet(processingSessions, isBackgroundOnly);
+  const busySessionIds = useSessionIdSet(processingSessions, isAnyActivity, terminalSessionIds);
+  const backgroundSessionIds = useSessionIdSet(processingSessions,
+    (activity, sessionId) => Boolean(activity.background) && !terminalSessionIds.has(sessionId));
 
   return (
     <SessionProtectionActionsContext.Provider value={actions}>
       <BusySessionIdsContext.Provider value={busySessionIds}>
         <BackgroundSessionIdsContext.Provider value={backgroundSessionIds}>
           <SessionProtectionStateContext.Provider value={processingSessions}>
-            {children}
+            <TerminalTurnStatesContext.Provider value={terminalStates}>
+              {children}
+            </TerminalTurnStatesContext.Provider>
           </SessionProtectionStateContext.Provider>
         </BackgroundSessionIdsContext.Provider>
       </BusySessionIdsContext.Provider>

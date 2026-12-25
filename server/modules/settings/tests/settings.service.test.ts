@@ -52,3 +52,30 @@ test('subscribeToPush persists the subscription and enables Web Push', () => {
   });
   assert.deepEqual(operations, ['save:https://push.example.test', 'preferences', 'notify']);
 });
+
+test('unsubscribing one browser keeps the global push channel enabled while another browser is registered', () => {
+  const updates: unknown[] = [];
+  let count = 1;
+  const service = createSettingsService(dependencies({
+    pushSubscriptions: { save: () => {}, remove: () => {}, count: () => count },
+    notifications: { getPreferences: () => ({ channels: { webPush: true } }), updatePreferences: (value, prefs) => { updates.push([value, prefs]); },
+      createEnabledEvent: () => ({}), notifyUser: () => {}, },
+  }));
+  service.unsubscribeFromPush(1, 'https://push.test/one');
+  assert.equal(updates.length, 0);
+  count = 0;
+  service.unsubscribeFromPush(1, 'https://push.test/two');
+  assert.deepEqual(updates, [[1, { channels: { webPush: false } }]]);
+});
+
+test('saving notification settings from an older browser preserves the native channel unless it is explicitly changed', () => {
+  const values: unknown[] = [];
+  const service = createSettingsService(dependencies({ notifications: {
+    getPreferences: () => ({ channels: { android: true, webPush: true } }),
+    updatePreferences: (_id, prefs) => { values.push(prefs); return prefs; },
+    createEnabledEvent: () => ({}), notifyUser: () => {},
+  } }));
+  service.updateNotificationPreferences(1, { channels: { webPush: false } });
+  service.updateNotificationPreferences(1, { channels: { android: false } });
+  assert.deepEqual(values, [{ channels: { android: true, webPush: false } }, { channels: { android: false, webPush: true } }]);
+});

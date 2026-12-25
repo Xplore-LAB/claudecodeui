@@ -1,16 +1,15 @@
+import { realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { readFile } from 'node:fs/promises';
 
 import { sessionsDb } from '@/modules/database/index.js';
 import {
-  buildLookupMap,
   extractFirstValidJsonlData,
   findFilesRecursivelyCreatedAfter,
-  normalizeSessionName,
   readFileTimestamps,
 } from '@/shared/utils.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
+import { CodexSessionNames } from './codex-session-names.service.js';
 
 type ParsedSession = {
   sessionId: string;
@@ -23,13 +22,14 @@ type ParsedSession = {
  */
 export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
   private readonly provider = 'codex' as const;
-  private readonly codexHome = path.join(os.homedir(), '.codex');
+  private readonly codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+  private readonly names = new CodexSessionNames();
 
   /**
    * Scans ~/.codex/sessions and upserts discovered sessions into DB.
    */
   async synchronize(since?: Date): Promise<number> {
-    const nameMap = await buildLookupMap(path.join(this.codexHome, 'session_index.jsonl'), 'id', 'thread_name');
+    const index = await this.names.read();
     const files = await findFilesRecursivelyCreatedAfter(
       path.join(this.codexHome, 'sessions'),
       '.jsonl',
@@ -38,18 +38,9 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
 
     let processed = 0;
     for (const filePath of files) {
-      const parsed = await this.processSessionFile(filePath, nameMap);
+      const parsed = await this.processSessionFile(filePath, index.names);
       if (!parsed) {
         continue;
-      }
-
-      const existingSession = sessionsDb.getSessionByProviderSessionId(parsed.sessionId)
-        ?? sessionsDb.getSessionById(parsed.sessionId);
-      if (existingSession) {
-        // If session name is untitled and we now have a name, update it
-        if (existingSession.custom_name === 'Untitled Codex Session' && parsed.sessionName && parsed.sessionName !== 'Untitled Codex Session') {
-          sessionsDb.updateSessionCustomName(existingSession.session_id, parsed.sessionName);
-        }
       }
 
       const timestamps = await readFileTimestamps(filePath);
@@ -65,6 +56,8 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
       processed += 1;
     }
 
+    // Names may change without touching the rollout or the incremental scan cursor.
+    await this.names.synchronize(index);
     return processed;
   }
 
@@ -76,14 +69,14 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
       return null;
     }
 
-    const nameMap = await buildLookupMap(path.join(this.codexHome, 'session_index.jsonl'), 'id', 'thread_name');
-    const parsed = await this.processSessionFile(filePath, nameMap);
+    const index = await this.names.read();
+    const parsed = await this.processSessionFile(filePath, index.names);
     if (!parsed) {
       return null;
     }
 
     const timestamps = await readFileTimestamps(filePath);
-    return sessionsDb.createSession(
+    const sessionId = sessionsDb.createSession(
       parsed.sessionId,
       this.provider,
       parsed.projectPath,
@@ -92,6 +85,10 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
       timestamps.updatedAt,
       filePath
     );
+    // The caller broadcasts this row only. Leave other titles to the metadata
+    // watcher, which broadcasts every row it changes.
+    await this.names.synchronizeOne(sessionId, index);
+    return sessionId;
   }
 
   /**
@@ -124,45 +121,37 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
       return null;
     }
 
-    // The terminal owns the native thread. Merge its transcript into the stable
-    // app row so sidebar navigation reconnects to the same terminal.
-    if (parsed.terminalAppSessionId) {
-      const appSession = sessionsDb.getSessionById(parsed.terminalAppSessionId);
-      if (appSession?.provider === this.provider && appSession.project_path === parsed.projectPath
-        && !appSession.provider_session_id) {
-        sessionsDb.assignProviderSessionId(appSession.session_id, parsed.sessionId);
-      }
-    }
-
-    // A thread a session was edited off is left on disk on purpose, but it is
-    // nobody's conversation any more. Re-indexing it would add a sidebar entry
-    // for the version the user edited away from — and for a session that was
-    // itself discovered from disk, whose app id is its original thread id, it
-    // would hand the row back to that thread.
+    // Do not rebind a transcript that the user already rewound away from.
     if (sessionsDb.isProviderSessionSuperseded(parsed.sessionId, this.provider)) {
       return null;
     }
 
-    // App-created sessions are keyed by an app id, so disk-discovered provider
-    // ids must be resolved through the provider-id mapping first.
+    let projectPath = parsed.projectPath;
+    if (parsed.terminalAppSessionId) {
+      const appSession = sessionsDb.getSessionById(parsed.terminalAppSessionId);
+      const appProject = appSession?.project_path;
+      if (appSession?.provider === this.provider && appProject) {
+        const sameProject = path.resolve(appProject) === path.resolve(parsed.projectPath)
+          || await Promise.all([realpath(appProject), realpath(parsed.projectPath)])
+            .then(([appPath, nativePath]) => appPath === nativePath, () => false);
+        if (sameProject) {
+          const nativeId = appSession.provider_session_id;
+          const placeholder = nativeId === appSession.session_id && !appSession.jsonl_path;
+          if (!appSession.isArchived && (!nativeId || placeholder)) {
+            sessionsDb.assignProviderSessionId(appSession.session_id, parsed.sessionId);
+          }
+          // Keep the app path: it is part of the existing retained terminal's key.
+          if (!nativeId || placeholder || nativeId === parsed.sessionId) projectPath = appProject;
+        }
+      }
+    }
+
     const existingSession = sessionsDb.getSessionByProviderSessionId(parsed.sessionId)
       ?? sessionsDb.getSessionById(parsed.sessionId);
-    const existingSessionName = existingSession?.custom_name;
-    if (existingSessionName && existingSessionName !== 'Untitled Codex Session') {
-      return {
-        ...parsed,
-        sessionName: normalizeSessionName(existingSessionName, 'Untitled Codex Session'),
-      };
-    }
-
-    let sessionName = nameMap.get(parsed.sessionId);
-    if (!sessionName) {
-      sessionName = await this.extractLastAgentMessageFromEnd(filePath);
-    }
-
     return {
       ...parsed,
-      sessionName: normalizeSessionName(sessionName, 'Untitled Codex Session'),
+      projectPath,
+      sessionName: nameMap.get(parsed.sessionId) || existingSession?.custom_name || 'Untitled Codex Session',
     };
   }
 
@@ -185,40 +174,4 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
     return typeof source === 'object' && source !== null && 'subagent' in source;
   }
 
-  private async extractLastAgentMessageFromEnd(filePath: string): Promise<string | undefined> {
-    try {
-      const content = await readFile(filePath, 'utf8');
-      const lines = content.split(/\r?\n/);
-
-      for (let index = lines.length - 1; index >= 0; index -= 1) {
-        const line = lines[index]?.trim();
-        if (!line) {
-          continue;
-        }
-
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(line);
-        } catch {
-          continue;
-        }
-
-        const data = parsed as Record<string, unknown>;
-        const eventType = typeof data.type === 'string' ? data.type : undefined;
-        const payload = data.payload as Record<string, unknown> | undefined;
-        const payloadType = typeof payload?.type === 'string' ? payload.type : undefined;
-        const lastAgentMessage = typeof payload?.last_agent_message === 'string'
-          ? payload.last_agent_message
-          : undefined;
-
-        if (eventType === 'event_msg' && payloadType === 'task_complete' && lastAgentMessage?.trim()) {
-          return lastAgentMessage;
-        }
-      }
-    } catch {
-      // Ignore missing/unreadable files so sync can continue.
-    }
-
-    return undefined;
-  }
 }

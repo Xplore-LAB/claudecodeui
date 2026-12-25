@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
@@ -16,7 +18,7 @@ import type {
 type ProviderRuntimeServiceDependencies = {
   listProviders(): IProvider[];
   resolveProvider(provider: string): IProvider;
-  resolveProviderSessionId(sessionId: string | null | undefined): string | null;
+  resolveProviderSessionId(sessionId: string | null | undefined, provider?: LLMProvider): string | null;
   resolveResumeModel(
     provider: LLMProvider,
     sessionId: string | undefined,
@@ -29,7 +31,15 @@ type ProviderRuntimeServiceDependencies = {
 const defaultDependencies: ProviderRuntimeServiceDependencies = {
   listProviders: () => providerRegistry.listProviders(),
   resolveProvider: (provider) => providerRegistry.resolveProvider(provider),
-  resolveProviderSessionId: (sessionId) => sessionsService.resolveProviderSessionId(sessionId),
+  resolveProviderSessionId: (sessionId, provider) => {
+    if (provider !== 'codex') return sessionsService.resolveProviderSessionId(sessionId);
+    if (!sessionId) return null;
+    const session = sessionsDb.getSessionById(sessionId) ?? sessionsDb.getSessionByProviderSessionId(sessionId);
+    // Do not pass an unknown or orphaned ID to `exec resume`, which must never
+    // become an implicit new conversation. Only known records may be resumed.
+    return session?.provider === 'codex' && session.provider_session_id && session.jsonl_path && existsSync(session.jsonl_path)
+      ? session.provider_session_id : null;
+  },
   resolveResumeModel: (provider, sessionId, requestedModel) =>
     providerModelsService.resolveResumeModel(provider, sessionId, requestedModel),
   getProviderModels: (provider) => providerModelsService.getProviderModels(provider),
@@ -54,7 +64,7 @@ export function createProviderRuntimeService(
   const createRuntimeContext = (
     provider: IProvider,
   ): ProviderRuntimeContext => ({
-    resolveProviderSessionId: dependencies.resolveProviderSessionId,
+    resolveProviderSessionId: (sessionId) => dependencies.resolveProviderSessionId(sessionId, provider.id),
     resolveResumeModel: (sessionId, requestedModel) =>
       dependencies.resolveResumeModel(provider.id, sessionId, requestedModel),
     getProviderModels: async () => dependencies.getProviderModels(provider.id),

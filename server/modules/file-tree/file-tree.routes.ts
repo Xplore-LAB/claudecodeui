@@ -6,6 +6,8 @@ import type {
   FileTreeServices,
   FileTreeUploadedFile,
 } from '@/shared/types.js';
+import { previewWorkspacePdfPage } from '@/modules/file-tree/services/pdf-page-preview.service.js';
+import { renderPresentationPreview } from '@/modules/file-tree/services/presentation-preview.service.js';
 import { AppError } from '@/shared/utils.js';
 
 type FileTreeUploadLimits = {
@@ -35,6 +37,16 @@ function readRequiredString(value: unknown, fieldName: string, message?: string)
 
 function readOptionalString(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
+}
+
+// Citation rectangles use fractions of the displayed page, including rotated pages.
+function readCitationRegion(raw: unknown): string {
+  const parts = readOptionalString(raw)?.slice(0, 121).split(',') ?? [];
+  if (parts.length !== 4 || parts.some((part) => !part.trim())) return '';
+  const [left, top, width, height] = parts.map(Number);
+  if (![left, top, width, height].every(Number.isFinite) || left < 0 || top < 0
+    || width <= 0 || height <= 0 || left + width > 1.000001 || top + height > 1.000001) return '';
+  return [left, top, width, height].join(',');
 }
 
 function readProjectId(request: Request): string {
@@ -90,7 +102,12 @@ function createRouteHandler(
     try {
       await operation(request, response);
     } catch (error) {
+      if (response.destroyed) return;
       if (error instanceof AppError) {
+        if (error.code === 'FILE_RANGE_UNSATISFIABLE' && typeof error.details === 'number') {
+          response.setHeader('Content-Range', `bytes */${error.details}`);
+          response.setHeader('Cache-Control', 'no-store');
+        }
         response.status(error.statusCode).json({ error: error.message });
         return;
       }
@@ -130,17 +147,64 @@ export function createFileTreeRouter(
     response.json(await services.readTextFile(readProjectId(request), filePath));
   }, logger));
 
+  router.get('/projects/:projectId/files/pdf-page', createRouteHandler(async (request, response) => {
+    const filePath = readRequiredString(request.query.path, 'path', 'Invalid file path');
+    const page = readRequiredString(request.query.page, 'page', 'Invalid page number');
+    if (!/^[1-9][0-9]{0,8}$/.test(page)) {
+      throw new AppError('Invalid page number.', { statusCode: 400, code: 'INVALID_PDF_PAGE' });
+    }
+    const controller = new AbortController();
+    response.once('close', () => controller.abort());
+    const file = await services.openFile(readProjectId(request), filePath);
+    const preview = await previewWorkspacePdfPage(file, {
+      page: Number(page),
+      quote: (readOptionalString(request.query.quote) ?? '').slice(0, 1000).replace(/\0/g, ''),
+      region: readCitationRegion(request.query.rect),
+    }, controller.signal);
+    if (!controller.signal.aborted) response.setHeader('Cache-Control', 'no-store').json(preview);
+  }, logger));
+
+  router.get('/projects/:projectId/files/presentation-preview', createRouteHandler(async (request, response) => {
+    const filePath = readRequiredString(request.query.path, 'path', 'Invalid file path');
+    const controller = new AbortController();
+    response.once('close', () => controller.abort());
+    const file = await services.openFile(readProjectId(request), filePath);
+    const pdf = await renderPresentationPreview(file, controller.signal);
+    if (!controller.signal.aborted) response.setHeader('Cache-Control', 'no-store').type('application/pdf').send(pdf);
+  }, logger));
+
   router.get('/projects/:projectId/files/content', createRouteHandler(async (request, response) => {
     const filePath = readRequiredString(request.query.path, 'path', 'Invalid file path');
-    const file = await services.openFile(readProjectId(request), filePath);
+    const file = await services.openFile(readProjectId(request), filePath, request.get('Range'), request.get('If-Range'));
     response.setHeader('Content-Type', file.contentType);
-    file.stream.pipe(response);
+    response.setHeader('Accept-Ranges', 'bytes');
+    response.setHeader('Cache-Control', 'no-store, no-transform');
+    if (file.etag) response.setHeader('ETag', file.etag);
+    if (file.range) {
+      const { start, end } = file.range;
+      response.status(206);
+      response.setHeader('Content-Range', `bytes ${start}-${end}/${file.size}`);
+      response.setHeader('Content-Length', end - start + 1);
+    } else if (file.contentType === 'application/pdf') {
+      response.setHeader('Content-Length', file.size);
+    }
+    // Keep existing open-ended streams for growing files outside ranged transfers.
+    response.setHeader('X-CloudCLI-File-Size', file.size);
+    response.on('close', () => file.stream.destroy());
+    if (response.destroyed || request.method === 'HEAD') {
+      file.stream.destroy();
+      response.end();
+      return;
+    }
     file.stream.on('error', (error) => {
       logger.error('Error streaming File Tree content', error);
       if (!response.headersSent) {
         response.status(500).json({ error: 'Error reading file' });
+      } else {
+        response.destroy();
       }
     });
+    file.stream.pipe(response);
   }, logger));
 
   router.put('/projects/:projectId/file', createRouteHandler(async (request, response) => {
@@ -162,8 +226,13 @@ export function createFileTreeRouter(
   }, logger));
 
   router.get('/projects/:projectId/files', createRouteHandler(async (request, response) => {
+    const revealDirectory = readOptionalString(request.query.revealDirectory);
     response.json(await services.listProjectFiles(readProjectId(request), {
       respectGitignore: request.query.respectGitignore === 'true',
+      ...(revealDirectory ? { revealDirectory } : {}),
+      ...(typeof request.query.expandedDirectories === 'string'
+        ? { expandedDirectories: readRelativePaths(request.query.expandedDirectories).slice(0, 128) }
+        : {}),
     }));
   }, logger));
 

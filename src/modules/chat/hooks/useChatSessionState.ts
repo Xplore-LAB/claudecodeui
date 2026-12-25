@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 
-import { api } from '@/shared/api';
-import type { MarkSessionIdle, SessionActivityMap,Project,ProjectSession,LLMProvider,NormalizedMessage,ChatMessage,DiffCalculator } from '@/shared/types';
+import { api, readApiJson } from '@/shared/api';
+import type { MarkSessionIdle, SessionActivityMap,Project,ProjectSession,LLMProvider,NormalizedMessage,ChatMessage,DiffCalculator,SessionQuestionSummary } from '@/shared/types';
 import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
 import { SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessagePagination';
 import { createMessageHistoryRefreshCoordinator } from '@/modules/chat/utils/messageHistoryRefreshCoordinator';
@@ -10,9 +10,11 @@ import { createCachedDiffCalculator } from '@/modules/chat/utils/messageTransfor
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import { findSearchTargetIndex, resolveSearchWindowSize } from '@/modules/chat/utils/searchTargetLocator';
 import { readSelectedProvider } from '@/shared/selectedProvider';
+import { useTerminalTranscriptSync } from '@/modules/chat/hooks/useTerminalTranscriptSync';
 import type { SearchTarget } from '@/modules/chat/utils/searchTargetLocator';
 
 const INITIAL_VISIBLE_MESSAGES = 100;
+const LOADED_HISTORY_REVEAL_ROWS = 100;
 
 /** Messages kept below a search hit so it lands mid-viewport rather than at the edge. */
 const SEARCH_TARGET_CONTEXT_MESSAGES = 20;
@@ -99,7 +101,6 @@ type UseChatSessionStateArgs = {
   newSessionTrigger?: number;
   processingSessions?: SessionActivityMap;
   onSessionIdle?: MarkSessionIdle;
-  resetStreamingState: () => void;
   /** When each session's `chat.subscribe` was last sent; guards stale idle acks. */
   statusCheckSentAtRef: MutableRefObject<Map<string, number>>;
   /** Highest live seq observed per session; sent as `lastSeq` on subscribe. */
@@ -199,7 +200,6 @@ export function useChatSessionState({
   newSessionTrigger,
   processingSessions,
   onSessionIdle,
-  resetStreamingState,
   statusCheckSentAtRef,
   lastSeqRef,
   sessionStore,
@@ -209,13 +209,31 @@ export function useChatSessionState({
   const [isLoadingMoreMessages, setIsLoadingMoreMessages] = useState(false);
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [totalMessages, setTotalMessages] = useState(0);
-  const [isUserScrolledUp, setIsUserScrolledUp] = useState(false);
+  // Pauses live following while the reader is viewing earlier messages.
+  const [isUserScrolledUp, setIsUserScrolledUpState] = useState(false);
   const [tokenBudget, setTokenBudget] = useState<Record<string, unknown> | null>(null);
   const [visibleMessageCount, setVisibleMessageCount] = useState(INITIAL_VISIBLE_MESSAGES);
   const [allMessagesLoaded, setAllMessagesLoaded] = useState(false);
   const [isLoadingAllMessages, setIsLoadingAllMessages] = useState(false);
   const [loadAllJustFinished, setLoadAllJustFinished] = useState(false);
   const [showLoadAllOverlay, setShowLoadAllOverlay] = useState(false);
+  // The outline uses compact summaries even when the corresponding message bodies are paged out.
+  const [questionIndex, setQuestionIndex] = useState<{
+    sessionId: string;
+    items: SessionQuestionSummary[];
+    status: 'loading' | 'ready' | 'error';
+  }>();
+  // An old question temporarily replaces the visible body, leaving the live message store intact.
+  const [questionPreview, setQuestionPreview] = useState<{
+    sessionId: string;
+    timestamp: string;
+    messages: ChatMessage[];
+  } | null>(null);
+  // Reports progress and failures for a jump initiated from the outline.
+  const [questionJumpStatus, setQuestionJumpStatus] = useState<'idle' | 'loading' | 'error'>('idle');
+  const questionIndexRequestRef = useRef<AbortController | null>(null);
+  const questionPreviewRequestRef = useRef<AbortController | null>(null);
+  const viewingQuestionRef = useRef(false);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const wasNearTopRef = useRef(false);
@@ -242,7 +260,7 @@ export function useChatSessionState({
   const pendingScrollRestoreRef = useRef<ScrollRestoreState | null>(null);
   const pendingInitialScrollRef = useRef(true);
   const messagesOffsetRef = useRef(0);
-  const scrollPositionRef = useRef({ height: 0, top: 0 });
+  const scrollTopRef = useRef(0);
   const loadAllFinishedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadAllOverlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastLoadedSessionKeyRef = useRef<string | null>(null);
@@ -281,7 +299,6 @@ export function useChatSessionState({
      * - No dependence on route/tab/session-object identity changes.
      * - No coupling to unrelated external update signals.
      */
-    resetStreamingState();
     setCurrentSessionId(null);
     setPendingUserMessage(null);
     messagesOffsetRef.current = 0;
@@ -301,6 +318,7 @@ export function useChatSessionState({
     topLoadLockRef.current = false;
     pendingScrollRestoreRef.current = null;
     pendingInitialScrollRef.current = true;
+    isLoadingMoreRef.current = false;
     lastLoadedSessionKeyRef.current = null;
 
     if (loadAllOverlayTimerRef.current) {
@@ -311,7 +329,7 @@ export function useChatSessionState({
       clearTimeout(loadAllFinishedTimerRef.current);
       loadAllFinishedTimerRef.current = null;
     }
-  }, [newSessionTrigger, onSessionIdle, resetStreamingState]);
+  }, [newSessionTrigger, onSessionIdle]);
 
   /* ---------------------------------------------------------------- */
   /*  Derive processing state for the viewed session                  */
@@ -440,28 +458,38 @@ export function useChatSessionState({
     }
   }, [activeSessionId, sessionStore]);
 
-  // Mirrors the state into a ref so the two deferred scroll-to-bottom timers
-  // can re-read it at fire time. An effect rather than assignments next to each
-  // `setIsUserScrolledUp` call, because the setter is also returned from this
-  // hook and driven from the composer.
-  useEffect(() => {
-    isUserScrolledUpRef.current = isUserScrolledUp;
-  }, [isUserScrolledUp]);
+  const clearQuestionPreview = useCallback(() => {
+    questionPreviewRequestRef.current?.abort();
+    viewingQuestionRef.current = false;
+    setQuestionPreview(null);
+    setQuestionJumpStatus('idle');
+  }, []);
+
+  const setIsUserScrolledUp = useCallback((scrolledUp: boolean) => {
+    if (!scrolledUp && viewingQuestionRef.current) clearQuestionPreview();
+    isUserScrolledUpRef.current = scrolledUp;
+    setIsUserScrolledUpState(scrolledUp);
+  }, [clearQuestionPreview]);
 
   const scrollToBottom = useCallback(() => {
+    if (viewingQuestionRef.current) return;
     const container = scrollContainerRef.current;
     if (!container) return;
     container.scrollTop = container.scrollHeight;
+    scrollTopRef.current = container.scrollTop;
   }, []);
 
   const scrollToBottomAndReset = useCallback(() => {
-    scrollToBottom();
+    const wasViewingQuestion = viewingQuestionRef.current;
+    setIsUserScrolledUp(false);
+    if (wasViewingQuestion) requestAnimationFrame(scrollToBottom);
+    else scrollToBottom();
     if (allMessagesLoaded) {
       setVisibleMessageCount(INITIAL_VISIBLE_MESSAGES);
       setAllMessagesLoaded(false);
       allMessagesLoadedRef.current = false;
     }
-  }, [allMessagesLoaded, scrollToBottom]);
+  }, [allMessagesLoaded, scrollToBottom, setIsUserScrolledUp]);
 
   const isNearBottom = useCallback(() => {
     const container = scrollContainerRef.current;
@@ -531,18 +559,19 @@ export function useChatSessionState({
   );
 
   const handleScroll = useCallback(async () => {
-    if (!isActive) return;
+    if (!isActive || viewingQuestionRef.current) return;
     const container = scrollContainerRef.current;
     if (!container) return;
 
+    const top = container.scrollTop;
+    const previousTop = scrollTopRef.current;
+    scrollTopRef.current = top;
+    // Streaming can increase the bottom gap without the reader moving up.
     const nearBottom = isNearBottom();
-    setIsUserScrolledUp(!nearBottom);
-    scrollPositionRef.current = {
-      height: container.scrollHeight,
-      top: container.scrollTop,
-    };
+    if (nearBottom && top >= previousTop) setIsUserScrolledUp(false);
+    else if (!nearBottom && top < previousTop) setIsUserScrolledUp(true);
 
-    const scrolledNearTop = container.scrollTop < 100;
+    const scrolledNearTop = top < 100;
 
     // "Load all" prompt: appear (with fade-in) when the user reaches the top
     if (scrolledNearTop && hasMoreMessages && !allMessagesLoadedRef.current) {
@@ -560,7 +589,12 @@ export function useChatSessionState({
       wasNearTopRef.current = false;
     }
 
-    if (!allMessagesLoadedRef.current) {
+    if (allMessagesLoadedRef.current) {
+      if (scrolledNearTop && !pendingScrollRestoreRef.current && chatMessages.length > visibleMessageCount) {
+        pendingScrollRestoreRef.current = captureScrollRestoreState(container);
+        setVisibleMessageCount((count) => count + LOADED_HISTORY_REVEAL_ROWS);
+      }
+    } else {
       if (!scrolledNearTop) { topLoadLockRef.current = false; return; }
       if (topLoadLockRef.current) {
         if (container.scrollTop > 20) topLoadLockRef.current = false;
@@ -569,7 +603,7 @@ export function useChatSessionState({
       const didLoad = await loadOlderMessages(container);
       if (didLoad) topLoadLockRef.current = true;
     }
-  }, [hasMoreMessages, isActive, isNearBottom, loadOlderMessages]);
+  }, [chatMessages.length, hasMoreMessages, isActive, isNearBottom, loadOlderMessages, setIsUserScrolledUp, visibleMessageCount]);
 
   const wasChatActiveRef = useRef(isActive);
   useLayoutEffect(() => {
@@ -589,16 +623,18 @@ export function useChatSessionState({
       } else {
         container.scrollTop = top + Math.max(container.scrollHeight - height, 0);
       }
+      scrollTopRef.current = container.scrollTop;
       pendingScrollRestoreRef.current = null;
       return;
     }
 
     if (becameActive) {
       container.scrollTop = isUserScrolledUp
-        ? scrollPositionRef.current.top
+        ? scrollTopRef.current
         : container.scrollHeight;
+      scrollTopRef.current = container.scrollTop;
     }
-  }, [chatMessages.length, isActive, isUserScrolledUp]);
+  }, [chatMessages.length, isActive, isUserScrolledUp, visibleMessageCount]);
 
   // Reset scroll/pagination state on session change
   useEffect(() => {
@@ -618,14 +654,17 @@ export function useChatSessionState({
     }
     searchScrollActiveRef.current = false;
     setSearchTarget(null);
+    clearQuestionPreview();
 
     pendingInitialScrollRef.current = true;
+    isLoadingMoreRef.current = false;
+    setIsLoadingMoreMessages(false);
     setVisibleMessageCount(INITIAL_VISIBLE_MESSAGES);
     topLoadLockRef.current = false;
     pendingScrollRestoreRef.current = null;
     wasNearTopRef.current = false;
     setIsUserScrolledUp(false);
-  }, [selectedProject?.projectId, selectedSession?.id]);
+  }, [selectedProject?.projectId, selectedSession?.id, clearQuestionPreview, setIsUserScrolledUp]);
 
   // Initial scroll to bottom — robust to lazy content reflow.
   // The previous implementation fired one scrollToBottom() at +200ms and
@@ -650,8 +689,12 @@ export function useChatSessionState({
     let rafId = 0;
 
     const tick = () => {
-      if (!pendingInitialScrollRef.current || !scrollContainerRef.current) return;
-      container.scrollTop = container.scrollHeight;
+      if (!pendingInitialScrollRef.current || scrollContainerRef.current !== container) return;
+      if (isUserScrolledUpRef.current || searchScrollActiveRef.current) {
+        pendingInitialScrollRef.current = false;
+        return;
+      }
+      scrollToBottom();
       if (container.scrollHeight === lastHeight) {
         stableCount++;
       } else {
@@ -708,7 +751,6 @@ export function useChatSessionState({
         return;
       }
 
-      resetStreamingState();
       setCurrentSessionId(null);
       messagesOffsetRef.current = 0;
       setHasMoreMessages(false);
@@ -741,10 +783,6 @@ export function useChatSessionState({
     }
 
     const sessionChanged = currentSessionId !== null && currentSessionId !== selectedSessionId;
-    if (sessionChanged) {
-      resetStreamingState();
-    }
-
     // Reset pagination/scroll state
     messagesOffsetRef.current = 0;
     setHasMoreMessages(false);
@@ -791,7 +829,6 @@ export function useChatSessionState({
     });
   }, [
     isActive,
-    resetStreamingState,
     requestLatestMessages,
     selectedProject,
     selectedSession?.id,
@@ -813,39 +850,42 @@ export function useChatSessionState({
     void refreshCoordinatorRef.current?.flushPending(activeSessionId);
   }, [activeSessionId, isActive, sessionStore]);
 
-  // External message update (e.g. WebSocket reconnect, background refresh)
-  useEffect(() => {
-    if (!externalMessageUpdate || !selectedSession || !selectedProject) return;
+  const syncSessionId = selectedSession?.id ?? null;
+  const hasSyncProject = Boolean(selectedProject);
+  const reloadExternalMessages = useCallback(async () => {
+    if (!syncSessionId || !hasSyncProject) return;
+    try {
+      const shouldStickToBottom = isActiveRef.current && isNearBottom();
+      await requestLatestMessages(syncSessionId);
 
-    const reloadExternalMessages = async () => {
-      try {
-        // Skip store refresh during active streaming
-        if (!isProcessing) {
-          const shouldStickToBottom = isActiveRef.current && isNearBottom();
-          await requestLatestMessages(selectedSession.id);
-
-          if (shouldStickToBottom) {
-            setTimeout(() => {
-              if (!isUserScrolledUpRef.current) {
-                scrollToBottom();
-              }
-            }, 200);
+      if (shouldStickToBottom) {
+        setTimeout(() => {
+          if (isActiveRef.current && activeSessionIdRef.current === syncSessionId && !isUserScrolledUpRef.current) {
+            scrollToBottom();
           }
-        }
-      } catch (error) {
-        console.error('Error reloading messages from external update:', error);
+        }, 200);
       }
-    };
-
-    reloadExternalMessages();
+    } catch (error) {
+      console.error('Error reloading messages from external update:', error);
+    }
   }, [
-    externalMessageUpdate,
+    isNearBottom,
     requestLatestMessages,
     scrollToBottom,
-    selectedProject,
-    selectedSession,
-    isProcessing,
+    hasSyncProject,
+    syncSessionId,
   ]);
+
+  // Catch up with persisted history for the selected chat after missed live or file updates.
+  useTerminalTranscriptSync({
+    enabled: isActive && hasSyncProject,
+    sessionId: selectedSession?.id ?? null,
+    refresh: reloadExternalMessages,
+  });
+
+  useEffect(() => {
+    if (externalMessageUpdate) void reloadExternalMessages();
+  }, [externalMessageUpdate, reloadExternalMessages]);
 
   // Search navigation target
   useEffect(() => {
@@ -853,13 +893,14 @@ export function useChatSessionState({
     const targetSnippet = session?.__searchTargetSnippet;
     const targetTimestamp = session?.__searchTargetTimestamp;
     if (typeof targetSnippet === 'string' && targetSnippet) {
+      clearQuestionPreview();
       searchScrollActiveRef.current = true;
       setSearchTarget({
         snippet: targetSnippet,
         timestamp: typeof targetTimestamp === 'string' ? targetTimestamp : undefined,
       });
     }
-  }, [selectedSession]);
+  }, [clearQuestionPreview, selectedSession]);
 
   // Scroll to search target
   useEffect(() => {
@@ -936,6 +977,7 @@ export function useChatSessionState({
         );
 
         if (targetElement) {
+          setIsUserScrolledUp(true);
           targetElement.scrollIntoView({ block: 'center', behavior: 'smooth' });
           targetElement.classList.add('search-highlight-flash');
           setTimeout(() => targetElement.classList.remove('search-highlight-flash'), 4000);
@@ -989,17 +1031,12 @@ export function useChatSessionState({
     fetchInitialTokenUsage();
   }, [selectedSession?.id]);
 
+  const visibleQuestionPreview = questionPreview?.sessionId === activeSessionId ? questionPreview : null;
   const visibleMessages = useMemo(() => {
+    if (visibleQuestionPreview) return visibleQuestionPreview.messages;
     if (chatMessages.length <= visibleMessageCount) return chatMessages;
     return chatMessages.slice(-visibleMessageCount);
-  }, [chatMessages, visibleMessageCount]);
-
-  useEffect(() => {
-    if (!isActive) return;
-    const container = scrollContainerRef.current;
-    if (!container) return;
-    scrollPositionRef.current = { height: container.scrollHeight, top: container.scrollTop };
-  });
+  }, [chatMessages, visibleMessageCount, visibleQuestionPreview]);
 
   useEffect(() => {
     if (!isActive) return;
@@ -1008,13 +1045,32 @@ export function useChatSessionState({
     if (searchScrollActiveRef.current) return;
 
     if (!isUserScrolledUp) {
-      setTimeout(() => {
-        if (!isUserScrolledUpRef.current) {
+      const timer = setTimeout(() => {
+        if (!isUserScrolledUpRef.current && !searchScrollActiveRef.current
+          && !isLoadingMoreRef.current && !pendingScrollRestoreRef.current) {
           scrollToBottom();
         }
       }, 50);
+      return () => clearTimeout(timer);
     }
   }, [chatMessages.length, isActive, isLoadingMoreMessages, isUserScrolledUp, scrollToBottom]);
+
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!isActive || !container || typeof ResizeObserver === 'undefined') return;
+
+    // The scrollport resizes with the keyboard. Its content also resizes when
+    // the same streaming message wraps onto another line or lazy markup settles.
+    const observer = new ResizeObserver(() => {
+      if (!isUserScrolledUpRef.current && !searchScrollActiveRef.current
+        && !isLoadingMoreRef.current && !pendingScrollRestoreRef.current) {
+        scrollToBottom();
+      }
+    });
+    observer.observe(container);
+    if (container.firstElementChild) observer.observe(container.firstElementChild);
+    return () => observer.disconnect();
+  }, [isActive, scrollToBottom]);
 
   useEffect(() => {
     const container = scrollContainerRef.current;
@@ -1031,6 +1087,8 @@ export function useChatSessionState({
     if (!selectedSession || !selectedProject) return;
     if (isLoadingAllMessages) return;
     const requestSessionId = selectedSession.id;
+    const wasViewingQuestion = viewingQuestionRef.current;
+    clearQuestionPreview();
     allMessagesLoadedRef.current = true;
     isLoadingMoreRef.current = true;
     setIsLoadingAllMessages(true);
@@ -1041,10 +1099,11 @@ export function useChatSessionState({
     }
 
     const container = scrollContainerRef.current;
-    const scrollRestoreState = container ? captureScrollRestoreState(container) : null;
+    const scrollRestoreState = container && !wasViewingQuestion ? captureScrollRestoreState(container) : null;
 
     try {
-      const slot = await sessionStore.fetchFromServer(requestSessionId, {
+      const existing = sessionStore.getSessionSlot(requestSessionId);
+      const slot = existing?.fetchedAt && !existing.hasMore ? existing : await sessionStore.fetchFromServer(requestSessionId, {
         limit: null,
         offset: 0,
         canRequest: () => (
@@ -1053,9 +1112,9 @@ export function useChatSessionState({
         ),
       });
 
-      if (currentSessionId !== requestSessionId) return;
+      if (activeSessionIdRef.current !== requestSessionId) return;
 
-      if (slot) {
+      if (slot && slot.status !== 'error' && !slot.hasMore) {
         if (scrollRestoreState) {
           pendingScrollRestoreRef.current = scrollRestoreState;
         }
@@ -1063,7 +1122,6 @@ export function useChatSessionState({
         setHasMoreMessages(false);
         setTotalMessages(slot.total);
         messagesOffsetRef.current = slot.offset;
-        setVisibleMessageCount(Infinity);
         setAllMessagesLoaded(true);
 
         setLoadAllJustFinished(true);
@@ -1082,10 +1140,12 @@ export function useChatSessionState({
       allMessagesLoadedRef.current = false;
       setShowLoadAllOverlay(false);
     } finally {
-      isLoadingMoreRef.current = false;
-      setIsLoadingAllMessages(false);
+      if (activeSessionIdRef.current === requestSessionId) {
+        isLoadingMoreRef.current = false;
+        setIsLoadingAllMessages(false);
+      }
     }
-  }, [isActive, selectedSession, selectedProject, isLoadingAllMessages, currentSessionId, sessionStore]);
+  }, [isActive, selectedSession, selectedProject, isLoadingAllMessages, sessionStore, clearQuestionPreview]);
 
   /**
    * Fetches the whole transcript into the store and returns it, without
@@ -1101,17 +1161,26 @@ export function useChatSessionState({
       return [];
     }
 
-    await sessionStore.fetchFromServer(sessionId, {
+    const existing = sessionStore.getSessionSlot(sessionId);
+    const slot = existing?.fetchedAt && !existing.hasMore ? existing : await sessionStore.fetchFromServer(sessionId, {
       limit: null,
       offset: 0,
       canRequest: () => activeSessionIdRef.current === sessionId,
     });
-
+    if (activeSessionIdRef.current !== sessionId) return [];
+    if (!slot || slot.status === 'error') throw new Error('Unable to load the conversation history');
+    setHasMoreMessages(slot.hasMore);
+    setTotalMessages(slot.total);
+    messagesOffsetRef.current = slot.offset;
+    allMessagesLoadedRef.current = !slot.hasMore;
+    setAllMessagesLoaded(!slot.hasMore);
     return normalizedToChatMessages(sessionStore.getMessages(sessionId));
   }, [sessionStore]);
 
   const loadEarlierMessages = useCallback(() => {
-    setVisibleMessageCount((prev) => prev + 100);
+    const container = scrollContainerRef.current;
+    if (container) pendingScrollRestoreRef.current = captureScrollRestoreState(container);
+    setVisibleMessageCount((prev) => prev + LOADED_HISTORY_REVEAL_ROWS);
   }, []);
 
   // Brings one row into view even when it is outside the visible window or
@@ -1119,12 +1188,16 @@ export function useChatSessionState({
   // then scroll to the row's wrapper, which is in the DOM as soon as the row
   // is inside the window, mounted or not.
   const revealMessage = useCallback((message: ChatMessage) => {
-    const index = chatMessages.indexOf(message);
+    const sessionId = activeSessionIdRef.current;
+    const messages = sessionId ? normalizedToChatMessages(sessionStore.getMessages(sessionId)) : chatMessages;
+    const index = messages.findIndex((candidate) => candidate === message
+      || (candidate.type === message.type && candidate.timestamp === message.timestamp && candidate.content === message.content));
     if (index >= 0) {
-      setVisibleMessageCount((prev) => visibleCountToReveal(chatMessages.length, index, prev));
+      setVisibleMessageCount((prev) => visibleCountToReveal(messages.length, index, prev));
     }
 
     const attempt = (remaining: number) => {
+      if (activeSessionIdRef.current !== sessionId) return;
       const container = scrollContainerRef.current;
       // The widened window commits after this frame, so the row can be absent
       // on the first attempts; only the last one may settle for the nearest
@@ -1133,6 +1206,9 @@ export function useChatSessionState({
       // retries never run.
       const element = container ? findRenderedMessageElement(container, message.timestamp, remaining === 0) : null;
       if (element) {
+        pendingInitialScrollRef.current = false;
+        pendingScrollRestoreRef.current = null;
+        setIsUserScrolledUp(true);
         element.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;
       }
@@ -1141,7 +1217,82 @@ export function useChatSessionState({
       }
     };
     requestAnimationFrame(() => attempt(10));
-  }, [chatMessages]);
+  }, [chatMessages, sessionStore, setIsUserScrolledUp]);
+
+  const loadQuestionIndex = useCallback(async () => {
+    if (!activeSessionId || !isActive) return;
+    if (questionIndexRequestRef.current && !questionIndexRequestRef.current.signal.aborted) return;
+    const request = new AbortController();
+    questionIndexRequestRef.current = request;
+    setQuestionIndex((previous) => ({
+      sessionId: activeSessionId,
+      items: previous?.sessionId === activeSessionId ? previous.items : [],
+      status: 'loading',
+    }));
+    try {
+      const { data } = await readApiJson<{ data: SessionQuestionSummary[] }>(
+        await api.providers.sessionQuestions(activeSessionId, { signal: request.signal }),
+      );
+      if (!Array.isArray(data)) throw new Error('Invalid question index');
+      if (!request.signal.aborted) setQuestionIndex({ sessionId: activeSessionId, items: data, status: 'ready' });
+    } catch {
+      if (!request.signal.aborted) {
+        setQuestionIndex((previous) => previous?.sessionId === activeSessionId
+          ? { ...previous, status: 'error' } : previous);
+      }
+    } finally {
+      if (questionIndexRequestRef.current === request) questionIndexRequestRef.current = null;
+    }
+  }, [activeSessionId, isActive]);
+
+  useEffect(() => {
+    return () => questionIndexRequestRef.current?.abort();
+  }, [loadQuestionIndex]);
+
+  useEffect(() => {
+    void loadQuestionIndex();
+  }, [loadQuestionIndex, totalMessages]);
+
+  const revealQuestion = useCallback(async (timestamp: string): Promise<boolean> => {
+    const sessionId = activeSessionIdRef.current;
+    if (!sessionId) return false;
+    questionPreviewRequestRef.current?.abort();
+    const local = chatMessages.find((message) => message.type === 'user' && String(message.timestamp) === timestamp);
+    if (local) {
+      clearQuestionPreview();
+      revealMessage(local);
+      return true;
+    }
+
+    const request = new AbortController();
+    questionPreviewRequestRef.current = request;
+    setQuestionJumpStatus('loading');
+    try {
+      const { data } = await readApiJson<{ data: NormalizedMessage[] }>(
+        await api.providers.sessionQuestionContext(sessionId, timestamp, { signal: request.signal }),
+      );
+      if (request.signal.aborted || activeSessionIdRef.current !== sessionId) return false;
+      viewingQuestionRef.current = true;
+      pendingInitialScrollRef.current = false;
+      pendingScrollRestoreRef.current = null;
+      setIsUserScrolledUp(true);
+      setQuestionPreview({ sessionId, timestamp, messages: normalizedToChatMessages(data) });
+      setQuestionJumpStatus('idle');
+      return true;
+    } catch {
+      if (!request.signal.aborted) setQuestionJumpStatus('error');
+      return false;
+    }
+  }, [chatMessages, clearQuestionPreview, revealMessage, setIsUserScrolledUp]);
+
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    if (container && visibleQuestionPreview && isActive) {
+      findRenderedMessageElement(container, visibleQuestionPreview.timestamp, false)?.scrollIntoView({ block: 'center' });
+    }
+  }, [visibleQuestionPreview, isActive]);
+
+  useEffect(() => () => questionPreviewRequestRef.current?.abort(), []);
 
   return {
     chatMessages,
@@ -1163,6 +1314,11 @@ export function useChatSessionState({
     visibleMessages,
     loadEarlierMessages,
     revealMessage,
+    revealQuestion,
+    showingQuestionContext: Boolean(visibleQuestionPreview),
+    questionIndex: questionIndex?.sessionId === activeSessionId ? questionIndex : undefined,
+    loadQuestionIndex,
+    questionJumpStatus,
     loadAllMessages,
     loadFullTranscript,
     allMessagesLoaded,

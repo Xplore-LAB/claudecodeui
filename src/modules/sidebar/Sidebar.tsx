@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect } from 'react';
+import type { ReactNode } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
@@ -12,6 +13,7 @@ import type { LLMProvider, LoadingProgress, MCPServerStatus, Project, ProjectSes
 import SidebarCollapsed from '@/modules/sidebar/SidebarCollapsed';
 import SidebarContent from '@/modules/sidebar/SidebarContent';
 import SidebarModals from '@/modules/sidebar/SidebarModals';
+import ConversationWorkbench from '@/modules/sidebar/ConversationWorkbench';
 
 type SidebarProps = {
   projects: Project[];
@@ -33,7 +35,9 @@ type SidebarProps = {
   showSettings: boolean;
   settingsInitialTab: string;
   onCloseSettings: () => void;
+  onCloseMobileSidebar?: () => void;
   isMobile: boolean;
+  generalTools?: ReactNode;
 };
 
 type TaskMasterSidebarContext = {
@@ -60,7 +64,9 @@ function Sidebar({
   showSettings,
   settingsInitialTab,
   onCloseSettings,
+  onCloseMobileSidebar,
   isMobile,
+  generalTools,
 }: SidebarProps) {
   const { t } = useTranslation(['sidebar', 'common']);
   const { isPWA } = useDeviceSettings({ trackMobile: false });
@@ -175,6 +181,28 @@ function Sidebar({
     document.body.classList.toggle('pwa-mode', isPWA);
   }, [isPWA]);
 
+  // Keeps the workbench visible across sidebar updates until the user dismisses it.
+  const [workbenchOpen, setWorkbenchOpen] = useState(false);
+  const openWorkbench = () => {
+    setWorkbenchOpen(true);
+    reloadRecentConversations();
+  };
+
+  const openConversation = (projectId: string | null, sessionId: string, provider: string, messageTimestamp?: string | null, messageSnippet?: string | null) => {
+    const project = projectId ? projects.find((candidate) => candidate.projectId === projectId) : undefined;
+    const existing = project && getProjectSessions(project).find((session) => session.id === sessionId);
+    const agentId = existing?.agentId ?? recentConversations.find((session) => session.sessionId === sessionId)?.agentId;
+    if (project) handleProjectSelect(project);
+    handleSessionClick({
+      ...existing,
+      id: sessionId,
+      ...(agentId ? { agentId } : {}),
+      __provider: (provider || 'claude') as LLMProvider,
+      __searchTargetTimestamp: messageTimestamp || null,
+      __searchTargetSnippet: messageSnippet || null,
+    }, projectId ?? '');
+  };
+
   const handleProjectCreated = () => {
     void paletteOps.refreshProjects();
   };
@@ -238,6 +266,27 @@ function Sidebar({
 
   return (
     <>
+        <ConversationWorkbench
+          open={workbenchOpen}
+          onOpenChange={setWorkbenchOpen}
+          conversations={recentConversations}
+          total={recentConversationsTotal}
+          activeSessions={activeSessions}
+          attentionSessions={attentionSessionIds}
+          selectedSessionId={selectedSession?.id}
+          now={currentTime}
+          loading={isRecentConversationsLoading}
+          loadingMore={isLoadingMoreRecentConversations}
+          hasMore={recentConversationsHasMore}
+          hasError={recentConversationsError}
+          onRefresh={reloadRecentConversations}
+          onLoadMore={loadMoreRecentConversations}
+          onSelect={(conversation) => {
+            setWorkbenchOpen(false);
+            openConversation(conversation.projectId, conversation.sessionId, conversation.provider);
+          }}
+          t={t}
+        />
         <SidebarModals
           projects={projects}
         showSettings={showSettings}
@@ -273,7 +322,14 @@ function Sidebar({
         <>
         <SidebarContent
             isPWA={isPWA}
-            isMobile={isMobile}
+            generalTools={generalTools}
+            onOpenWorkbench={openWorkbench}
+              isMobile={isMobile}
+            selectedCodexSessionId={
+              selectedSession && (selectedSession.__provider === 'codex' || selectedSession.provider === 'codex')
+                ? selectedSession.id
+                : null
+            }
             isLoading={isLoading}
             projects={projects}
             runningSessionsCount={runningSessionsCount}
@@ -310,39 +366,19 @@ function Sidebar({
                 { isArchived: true },
               );
             }}
-            onConversationResultClick={(projectId: string | null, sessionId: string, provider: string, messageTimestamp?: string | null, messageSnippet?: string | null) => {
-              // `projectId` (DB key) is the canonical identifier post-migration.
-              // The server emits null when it can't resolve a project row for
-              // the search hit; treat that as "no project" and still navigate
-              // to the session so the user can open it from the URL.
-              const resolvedProvider = (provider || 'claude') as LLMProvider;
-              const project = projectId ? projects.find(p => p.projectId === projectId) : null;
-              const searchTarget = { __searchTargetTimestamp: messageTimestamp || null, __searchTargetSnippet: messageSnippet || null };
-              const sessionObj = {
-                id: sessionId,
-                __provider: resolvedProvider,
-                __projectId: projectId ?? undefined,
-                ...searchTarget,
-              };
-              if (project) {
-                handleProjectSelect(project);
-                const sessions = getProjectSessions(project);
-                const existing = sessions.find(s => s.id === sessionId);
-                if (existing) {
-                  handleSessionClick({ ...existing, ...searchTarget }, project.projectId);
-                } else {
-                  handleSessionClick(sessionObj, project.projectId);
-                }
-              } else {
-                handleSessionClick(sessionObj, projectId ?? '');
-              }
-            }}
+            onConversationResultClick={openConversation}
             onRefresh={() => {
               void refreshProjects();
             }}
             isRefreshing={isRefreshing}
             onCreateProject={() => setShowNewProject(true)}
-            onCollapseSidebar={handleCollapseSidebar}
+            onCollapseSidebar={() => {
+              if (isMobile && onCloseMobileSidebar) {
+                onCloseMobileSidebar();
+              } else {
+                handleCollapseSidebar();
+              }
+            }}
             updateAvailable={updateAvailable}
             restartRequired={restartRequired}
             releaseInfo={releaseInfo}

@@ -1,0 +1,12 @@
+[Unit]
+Description=CloudCLI SSH tunnel for %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o PermitLocalCommand=no cloudcli-%i
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=default.target

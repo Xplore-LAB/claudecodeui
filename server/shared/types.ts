@@ -66,7 +66,7 @@ export type AuthenticatedWebSocketRequest = IncomingMessage & {
  * Use this as the source of truth whenever a function or payload needs to identify
  * a specific LLM integration.
  */
-export type LLMProvider = 'claude' | 'codex' | 'cursor' | 'opencode';
+export type LLMProvider = 'claude' | 'codex' | 'cursor' | 'opencode' | 'acp';
 
 /**
  * One selectable model row in a provider model catalog.
@@ -280,9 +280,14 @@ export type SessionUpsertedEvent = {
   sessionId: string;
   providerSessionId: string | null;
   provider: LLMProvider;
+  /** A change to sidebar metadata with no new transcript activity. */
+  metadataOnly?: true;
   session: {
     id: string;
+    agentId?: string;
     summary: string;
+    /** Latest generated topic. Null clears a topic for a replaced transcript. */
+    recentTopic: string | null;
     messageCount: number;
     lastActivity: string;
   };
@@ -372,6 +377,7 @@ export type NormalizedMessage = {
     content?: string;
     isError?: boolean;
     toolUseResult?: unknown;
+    toolResultMeta?: unknown;
   };
   isError?: boolean;
   text?: string;
@@ -398,6 +404,7 @@ export type NormalizedMessage = {
   /** Stored memory the reply drew on, when the provider reports it. */
   memoryCitations?: MemoryCitation[];
   toolUseResult?: unknown;
+  toolResultMeta?: unknown;
   sequence?: number;
   rowid?: number;
   /**
@@ -560,18 +567,18 @@ export type MemoryCitation = {
  * replay a subagent's run with the same renderers the main thread uses.
  *
  * `kind` decides which fields matter: `tool` uses the tool fields, `text` and
- * `thinking` use `content`. Consumers must not assume tool fields exist on the
- * text kinds.
+ * `thinking` use `content`. An `update` marks a delivered agent message and
+ * carries text only when the provider stores a readable body.
  */
 export type SubagentActivity = {
-  kind: 'tool' | 'text' | 'thinking';
+  kind: 'tool' | 'text' | 'thinking' | 'update';
   timestamp?: string;
   /** Tool-call identity; only set when `kind` is `tool`. */
   toolId?: string;
   toolName?: string;
   toolInput?: unknown;
   toolResult?: { content?: string; isError?: boolean } | null;
-  /** Message body; only set when `kind` is `text` or `thinking`. */
+  /** Readable message body for text, thinking and agent updates. */
   content?: string;
 };
 
@@ -874,6 +881,44 @@ export type UpsertProviderMcpServerInput = {
   envVars?: string[];
   bearerTokenEnvVar?: string;
   envHttpHeaders?: Record<string, string>;
+};
+
+// ---------------------------
+//----------------- CODEX ACCOUNT QUOTA ------------
+
+/** A subscription quota window for the sidebar. Reset times are Unix seconds. A missing duration or reset time is represented by null. */
+export type CodexQuotaWindow = {
+  durationMinutes: number | null;
+  remainingPercent: number;
+  resetsAt: number | null;
+};
+
+/** Summary of one saved Codex account slot managed in the local switcher directory. */
+export type CodexAccountSummary = {
+  slot: string;
+  email: string | null;
+  plan: string | null;
+  accountId: string | null;
+  authMode: 'chatgpt' | 'api_key' | 'unknown';
+  active: boolean;
+};
+
+/** Current Codex account switch state returned to the sidebar switcher UI. */
+export type CodexAccountsState = {
+  activeSlot: string | null;
+  activeEmail: string | null;
+  accounts: CodexAccountSummary[];
+};
+
+/** Status of an in-flight or completed `codex login --device-auth` flow for adding a Codex account slot. */
+export type CodexDeviceLoginStatus = {
+  loginId: string;
+  status: 'starting' | 'pending' | 'completed' | 'failed' | 'cancelled';
+  verificationUrl: string | null;
+  userCode: string | null;
+  slot: string | null;
+  email: string | null;
+  error: string | null;
 };
 
 // ---------------------------
@@ -1314,6 +1359,11 @@ export type FileTreeDirectoryEntry = {
 export type FileTreeStats = {
   size: number;
   mtime: Date;
+  /** Node's high resolution change times and file identity distinguish replacements during a download. */
+  mtimeMs?: number;
+  ctimeMs?: number;
+  dev?: number;
+  ino?: number;
   mode: number;
   isDirectory(): boolean;
   isSymbolicLink(): boolean;
@@ -1341,7 +1391,7 @@ export type FileTreeFileSystem = {
   removeDirectory(directoryPath: string): Promise<void>;
   unlink(filePath: string): Promise<void>;
   copyFile(sourcePath: string, destinationPath: string): Promise<void>;
-  createReadStream(filePath: string): Readable;
+  createReadStream(filePath: string, range?: { start: number; end: number }): Readable;
 };
 
 /**
@@ -1426,7 +1476,10 @@ export type FileTreeServices = {
   }>;
   createWorkspaceFolder(folderPath: string): Promise<{ success: true; path: string }>;
   readTextFile(projectId: string, filePath: string): Promise<{ content: string; path: string }>;
-  openFile(projectId: string, filePath: string): Promise<{ contentType: string; stream: Readable }>;
+  /** Serves one requested byte interval from the same file revision across download retries. */
+  openFile(projectId: string, filePath: string, rangeHeader?: string, ifRange?: string): Promise<{
+    contentType: string; size: number; stream: Readable; range?: { start: number; end: number }; etag?: string;
+  }>;
   saveTextFile(projectId: string, filePath: string, content: string): Promise<{
     success: true;
     path: string;
@@ -1434,7 +1487,7 @@ export type FileTreeServices = {
   }>;
   listProjectFiles(
     projectId: string,
-    options?: { respectGitignore: boolean },
+    options?: { respectGitignore: boolean; revealDirectory?: string; expandedDirectories?: string[] },
   ): Promise<FileTreeNode[]>;
   createEntry(input: {
     projectId: string;
@@ -1610,4 +1663,98 @@ export type CliApplication = {
  */
 export type SandboxCommandService = {
   execute(argumentsList: string[]): Promise<number>;
+};
+//----------------- RETAINED TERMINAL INPUT ------------
+
+/**
+ * A chat submission targeting an existing terminal by its canonical app session ID.
+ * The request ID is reused for a retry of the same message. `waitForCodexPrompt`
+ * gates input for a new Codex session whose native record is not yet indexed.
+ */
+export type TerminalSubmission = {
+  sessionId: string;
+  projectPath: string;
+  provider: string;
+  message: string;
+  requestId: string;
+  waitForCodexPrompt?: boolean;
+  /** Existing provider-native Codex ID that may be resumed if its managed pane is absent. */
+  codexThreadToResume?: string;
+};
+
+// ---------------------------
+//----------------- DEVICE NOTIFICATION EVENTS ------------
+
+/** A provider lifecycle event consumed by the notification dispatcher; dedupeKey identifies a real occurrence, not just a session. */
+export type DeviceNotificationEvent = {
+  provider: string;
+  sessionId?: string | null;
+  kind?: string;
+  code: string;
+  meta?: Record<string, unknown>;
+  severity?: string;
+  requiresUserAction?: boolean;
+  dedupeKey?: string | null;
+  createdAt?: string;
+};
+
+/** Platform-neutral notification shown by Web Push, desktop and Android; data identifies the canonical conversation for navigation. */
+export type DeviceNotificationPayload = {
+  title: string;
+  body: string;
+  data: { sessionId: string | null; provider: string | null; code: string; sessionName: string | null; tag: string; eventId?: string };
+};
+
+// ---------------------------
+//----------------- PROJECT PLANNING ------------
+/** Server-persisted project goals and checklist. Revision prevents overwriting another device's changes. Task states are user-maintained, not inferred execution results. */
+export type ProjectPlan = {
+  goal: string;
+  notes: string;
+  tasks: Array<{ id: string; title: string; status: 'todo' | 'doing' | 'done' }>;
+  /** Project-relative files kept visible in the project's shared reference list. */
+  pinnedReferences?: Array<{ id: string; title: string; path: string }>;
+  revision: number;
+  updatedAt: string | null;
+};
+// ---------------------------
+//----------------- NATIVE AGENT MODEL CONFIGURATION ------------
+
+/** Native CLIs that CloudCLI can configure on the selected server. */
+export type ConfigurableModelAgent = 'claude' | 'openclaw' | 'dsh';
+
+/** Direct DeepSeek model IDs accepted by the Claude Code, OpenClaw, and DSH adapters. */
+export type DeepSeekAgentModel = 'deepseek-flash' | 'deepseek-v4-pro';
+
+/** Validated input to use one DeepSeek credential with the selected native agents. */
+export type DeepSeekAgentModelRequest = {
+  agents: ConfigurableModelAgent[];
+  model: DeepSeekAgentModel;
+  apiKey?: string;
+};
+
+/** A saved channel exposes its routing metadata, while its credential stays on the host. */
+export type AgentModelChannel = {
+  id: string;
+  name: string;
+  provider?: string;
+  presetId?: string;
+  model: string;
+  chatUrl?: string;
+  messagesUrl?: string;
+  hasKey: boolean;
+};
+
+/** Input for saving or editing a channel. URLs are API roots; either protocol can be supplied. */
+export type AgentModelChannelDraft = Omit<AgentModelChannel, 'id' | 'hasKey' | 'provider' | 'presetId'> & {
+  id?: string;
+  presetId?: string;
+  apiKey?: string;
+};
+
+/** Requests apply or test with a saved channel or a server-defined preset. */
+export type AgentModelChannelRequest = {
+  agents: ConfigurableModelAgent[];
+  channelId: string;
+  apiKey?: string;
 };

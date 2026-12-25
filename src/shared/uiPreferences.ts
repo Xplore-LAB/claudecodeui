@@ -12,6 +12,8 @@ import { readUserPreference } from '@/shared/userSettings';
 export type UiPreferences = {
   showRawParameters: boolean;
   showThinking: boolean;
+  showToolActivity: boolean;
+  autoVisualReplies: boolean;
   sendByCtrlEnter: boolean;
   sidebarVisible: boolean;
   voiceEnabled: boolean;
@@ -26,6 +28,8 @@ export type UiPreferencesAction =
 const DEFAULTS: UiPreferences = {
   showRawParameters: false,
   showThinking: true,
+  showToolActivity: true,
+  autoVisualReplies: true,
   sendByCtrlEnter: false,
   sidebarVisible: true,
   voiceEnabled: false,
@@ -62,6 +66,11 @@ export const readStoredUiPreferences = (): UiPreferences => {
     return acc;
   }, { ...DEFAULTS });
 };
+
+/** Read at send time so normal and retained-terminal turns use the latest preference. */
+export function shouldRequestVisualReply(message: string): boolean {
+  return /^\s*\/ui\s+\S/.test(message) || readStoredUiPreferences().autoVisualReplies;
+}
 
 export function uiPreferencesReducer(
   state: UiPreferences,

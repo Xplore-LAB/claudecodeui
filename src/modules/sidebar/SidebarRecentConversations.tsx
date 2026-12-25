@@ -1,13 +1,15 @@
 import { useTranslation as useUiTranslation } from 'react-i18next';
-import { Loader2, MessageSquare } from 'lucide-react';
+import { MessageSquare } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import type { TFunction } from 'i18next';
 
 import { Button, LLMProviderLogo, Tooltip } from '@/shared/ui';
-import { cn } from '@/shared/utils';
+import SessionTurnStatus from '@/modules/sidebar/SessionTurnStatus';
+import { cn, describeConversation } from '@/shared/utils';
 import type { ProjectSession, RecentConversationListItem, SessionRowActions } from '@/shared/types';
-import { formatCompactAge } from '@/modules/sidebar/utils/sidebarProjectFormatting';
+import { conversationCategoryColors, formatCompactAge } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import SessionOptions from '@/modules/sidebar/SessionOptions';
+import SessionProcessingIndicator from '@/modules/sidebar/SessionProcessingIndicator';
 
 type SidebarRecentConversationsProps = {
   conversations: RecentConversationListItem[];
@@ -105,14 +107,19 @@ export default function SidebarRecentConversations({
         <span className="text-[11px] font-medium text-muted-foreground">
           {t('recent.title', 'Recent conversations')}
         </span>
-        <span className="text-[10px] tabular-nums text-muted-foreground/70">{total}</span>
+        <span className="rounded-full bg-primary/10 px-1.5 text-[10px] font-medium tabular-nums text-primary">{total}</span>
       </div>
 
       <div className="space-y-0.5">
         {conversations.map((conversation) => {
+          const { title, topic, category, categoryKey } = describeConversation(conversation, t);
           const isSelected = String(selectedSession?.id ?? '') === conversation.sessionId;
+          const progress = topic && (
+            <span className="min-w-0 truncate" title={topic}>{topic}</span>
+          );
           const age = formatCompactAge(conversation.lastActivity, currentTime);
           const hasBackgroundWork = sessionActions.backgroundSessionIds.has(conversation.sessionId);
+          const showTurnState = (conversation.provider === 'codex' || conversation.provider === 'acp') && !hasBackgroundWork;
           const isProcessing = sessionActions.activeSessions.has(conversation.sessionId) && !hasBackgroundWork;
           const showAttentionIndicator =
             sessionActions.attentionSessionIds.has(conversation.sessionId) && !isSelected;
@@ -135,12 +142,7 @@ export default function SidebarRecentConversations({
 
           return (
             <div key={conversation.sessionId} className="group relative">
-              {/*
-                * Only the amber "needs attention" dot, and the spinner below. The
-                * Projects row also has a green dot for a session touched recently,
-                * which carries no information in a list ordered by recency.
-                */}
-              {showAttentionIndicator && (
+              {!showTurnState && showAttentionIndicator && (
                 <div className="absolute left-0 top-1/2 -translate-x-1 -translate-y-1/2 transform">
                   <Tooltip
                     content={t('tooltips.attentionRequiredIndicator', { defaultValue: 'Session needs attention' })}
@@ -158,9 +160,10 @@ export default function SidebarRecentConversations({
               <a
                 href={`/session/${conversation.sessionId}`}
                 onClick={handleClick}
+                aria-current={isSelected ? 'page' : undefined}
                 data-testid="recent-conversation-row"
                 className={cn(
-                  'flex min-w-0 items-center gap-2 rounded-lg px-2 py-2 pr-11 text-left transition-colors',
+                  'recent-session-row flex min-w-0 items-center gap-2 rounded-xl px-2 py-2 pr-11 text-left transition-colors',
                   isSelected
                     ? 'bg-primary/10 text-foreground'
                     : 'text-foreground hover:bg-accent/60',
@@ -170,23 +173,26 @@ export default function SidebarRecentConversations({
                   'flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md',
                   isSelected ? 'bg-primary/10' : 'bg-muted/60',
                 )}>
-                  <LLMProviderLogo provider={conversation.provider} className="h-3.5 w-3.5" />
+                  <LLMProviderLogo provider={conversation.provider} agentId={conversation.agentId} className="h-3.5 w-3.5" />
                 </span>
 
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-normal leading-4">
-                    {conversation.sessionTitle}
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className={cn('shrink-0 rounded px-1.5 text-[10px] font-semibold leading-4 ring-1 ring-inset ring-current/20', conversationCategoryColors[categoryKey])}>
+                      {category}
+                    </span>
+                    <span className="min-w-0 truncate text-sm font-normal leading-5" title={title}>{title}</span>
                   </span>
-                  <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[10px] leading-3 text-muted-foreground">
+                  {(showTurnState || progress) && (
+                    <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground empty:hidden">
+                      {showTurnState ? (
+                        <SessionTurnStatus sessionId={conversation.sessionId} running={isProcessing} attention={showAttentionIndicator} fallback={progress} t={t} />
+                      ) : progress}
+                    </span>
+                  )}
+                  <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
                     <span className="truncate">{conversation.projectDisplayName}</span>
-                    {isProcessing ? (
-                      <>
-                        <span className="flex-shrink-0 text-muted-foreground/40">·</span>
-                        <Tooltip content={t('tooltips.processingSessionIndicator', 'Processing session')} position="top">
-                          <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
-                        </Tooltip>
-                      </>
-                    ) : hasBackgroundWork ? (
+                    {hasBackgroundWork ? (
                       // No spinner: nothing is responding. The purple of the
                       // workflow and agent cards says what is still running.
                       <>
@@ -199,7 +205,7 @@ export default function SidebarRecentConversations({
                           />
                         </Tooltip>
                       </>
-                    ) : age && (
+                    ) : (!isProcessing || showTurnState) && age && (
                       <>
                         <span className="flex-shrink-0 text-muted-foreground/40">·</span>
                         <time className="flex-shrink-0 tabular-nums" dateTime={conversation.lastActivity ?? undefined}>
@@ -209,12 +215,13 @@ export default function SidebarRecentConversations({
                     )}
                   </span>
                 </span>
+                {isProcessing && !showTurnState && <SessionProcessingIndicator label={t('tooltips.processingSessionIndicator', 'AI is responding')} />}
               </a>
 
               <SessionOptions
                 className="absolute right-2 top-1/2 -translate-y-1/2 transform"
                 sessionId={conversation.sessionId}
-                sessionName={conversation.sessionTitle}
+                sessionName={title}
                 provider={conversation.provider}
                 projectId={conversation.projectId}
                 isProcessing={isProcessing}

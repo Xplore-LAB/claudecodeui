@@ -8,6 +8,8 @@ import type {
 import { useTranslation } from 'react-i18next';
 
 import { useProjectSidebarState } from '@/modules/project-workspace/context/ProjectsStateContext';
+import { useBrowserUseEnabled } from '@/modules/browser-use';
+import WorkspaceTabs from '@/modules/project-workspace/WorkspaceTabs';
 import { Sidebar } from '@/modules/sidebar';
 import { useUiPreferences } from '@/shared/context/UiPreferencesContext';
 import {
@@ -23,7 +25,8 @@ function ProjectSidebarRegion({
   isMobile,
 }: Pick<ProjectWorkspaceShellProps, 'isMobile'>) {
   const { t } = useTranslation('common');
-  const { sidebarOpen, setSidebarOpen, sidebarSharedProps } = useProjectSidebarState();
+  const { sidebarOpen, setSidebarOpen, sidebarSharedProps, activeTab, setActiveTab } = useProjectSidebarState();
+  const browserUseEnabled = useBrowserUseEnabled();
   const { width: sidebarWidth, setWidth: setSidebarWidth, resetWidth: resetSidebarWidth } = useSidebarWidth();
   // Hide sidebar leaves a 48px icon rail behind, which sizes itself — the stored
   // width and the drag handle only apply while the full sidebar is on screen.
@@ -33,6 +36,10 @@ function ProjectSidebarRegion({
   const resizeOriginRef = useRef<{ pointerX: number; width: number } | null>(null);
   const resizeFrameRef = useRef<number | null>(null);
   const pendingWidthRef = useRef<number>(sidebarWidth);
+
+  const handleCloseMobileSidebar = useCallback(() => {
+    setSidebarOpen(false);
+  }, [setSidebarOpen]);
 
   const handleBackdropClick = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -115,13 +122,26 @@ function ProjectSidebarRegion({
     document.body.style.userSelect = '';
   }, []);
 
+  const fallbackProject = sidebarSharedProps.projects[0];
+  const generalTools = (sidebarSharedProps.selectedProject || fallbackProject) && (
+    <div className="scrollbar-hide min-w-0 overflow-x-auto">
+      <WorkspaceTabs placement="general" activeTab={activeTab}
+        setActiveTab={(tab) => {
+          if (!sidebarSharedProps.selectedProject && fallbackProject) sidebarSharedProps.onProjectSelect(fallbackProject);
+          setActiveTab(tab);
+          if (isMobile) handleCloseMobileSidebar();
+        }}
+        shouldShowBrowserTab={browserUseEnabled} />
+    </div>
+  );
+
   if (!isMobile) {
     return (
       <div
         className="relative h-full flex-shrink-0 border-r border-border/50"
         style={isSidebarResizable ? { width: sidebarWidth } : undefined}
       >
-        <Sidebar {...sidebarSharedProps} />
+        <Sidebar {...sidebarSharedProps} generalTools={generalTools} />
         {isSidebarResizable && (
           <div
             role="separator"
@@ -146,24 +166,25 @@ function ProjectSidebarRegion({
 
   return (
     <div
-      className={`absolute inset-0 z-50 flex transition-all duration-150 ease-out ${
-        sidebarOpen ? 'visible opacity-100' : 'invisible opacity-0'
+      className={`workspace-touch-sidebar absolute inset-0 z-50 flex transition-[opacity,visibility] duration-150 ease-out ${
+        sidebarOpen ? 'visible opacity-100' : 'workspace-touch-sidebar-closed invisible opacity-0'
       }`}
     >
       <button
-        className="fixed inset-0 bg-background/60 backdrop-blur-sm transition-opacity duration-150 ease-out"
+        className="workspace-touch-sidebar-backdrop fixed inset-0 bg-background/60 backdrop-blur-sm transition-opacity duration-150 ease-out"
+        data-press-motion="none"
         onClick={handleBackdropClick}
         onTouchStart={handleBackdropTouch}
         aria-label={t('versionUpdate.ariaLabels.closeSidebar')}
       />
       <div
-        className={`relative h-full min-h-0 w-[85vw] max-w-sm transform border-r border-border/40 bg-card pb-safe-area-inset-bottom pt-[env(safe-area-inset-top)] transition-transform duration-150 ease-out sm:w-80 ${
+        className={`workspace-touch-sidebar-panel relative h-full min-h-0 w-[85vw] max-w-sm transform border-r border-border/40 bg-card pb-safe-area-inset-bottom pt-[env(safe-area-inset-top)] transition-transform duration-150 ease-out sm:w-80 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
         onClick={(event) => event.stopPropagation()}
         onTouchStart={(event) => event.stopPropagation()}
       >
-        <Sidebar {...sidebarSharedProps} />
+        <Sidebar {...sidebarSharedProps} generalTools={generalTools} onCloseMobileSidebar={handleCloseMobileSidebar} />
       </div>
     </div>
   );

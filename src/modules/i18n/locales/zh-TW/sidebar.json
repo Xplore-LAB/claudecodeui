@@ -65,6 +65,15 @@
     "tasks": "任務"
   },
   "actions": {
+    "remoteBrowser": "伺服器瀏覽器",
+    "remoteBrowserConnecting": "正在連線至伺服器瀏覽器…",
+    "remoteBrowserUnavailable": "目前工作區或帳號無法開啟伺服器瀏覽器。",
+    "switchServer": "切換伺服器",
+    "currentWebServer": "目前的伺服器",
+    "loadingWebServers": "正在載入伺服器…",
+    "webServersError": "無法載入伺服器清單。",
+    "noWebServers": "尚未設定其他伺服器。",
+    "serverPickerUnavailable": "可用 Android 返回鍵開啟伺服器清單。",
     "refresh": "重新整理",
     "settings": "設定",
     "collapseAll": "全部收合",
@@ -75,7 +84,57 @@
     "rename": "重新命名",
     "joinCommunity": "加入社群",
     "reportIssue": "回報問題",
-    "starOnGithub": "在 GitHub 上加星"
+    "starOnGithub": "在 GitHub 上加星",
+    "more": "更多"
+  },
+  "agyQuota": {
+    "title": "AGY 額度",
+    "unavailable": "AGY 額度暫時無法取得",
+    "retry": "點擊重試取得 AGY 額度"
+  },
+  "codexQuota": {
+    "apiBalance": "API 餘額",
+    "staleBalance": "上次讀數",
+    "resetCards": "重置卡 · 剩餘 {{count}} 張",
+    "resetCardsCompact": "重置卡 {{count}} 張",
+    "cardExpiresAt": "{{time}} 到期",
+    "cardNeverExpires": "無到期時間",
+    "cardExpiryUnavailable": "有重置卡未提供到期時間",
+
+    "title": "Codex 額度",
+    "unavailable": "Codex 額度暫時無法取得",
+    "unavailableShort": "暫不可用",
+    "refreshQuota": "重新整理額度",
+    "window": "額度週期",
+    "days": "{{count}} 天",
+    "hours": "{{count}} 小時",
+    "minutes": "{{count}} 分鐘",
+    "remaining": "剩餘 {{percent}}",
+    "resetsAt": "{{time}} 重設",
+    "switchNext": "切換下一個 Codex 帳號",
+    "switching": "正在切換帳號...",
+    "accountsTitle": "Codex 帳號",
+    "currentAccount": "目前",
+    "addAccount": "新增帳號",
+    "removeAccount": "刪除帳號 {{slot}}",
+    "switchFailed": "切換帳號失敗",
+    "switchTerminalBusy": "目前 Codex 終端機正在執行或有未送出輸入，可點下方強制重啟終端機並切換。",
+    "switchNativeRequired": "目前對話沒有可恢復的 Codex 記錄，帳號未切換。",
+    "switchReconnectFailed": "伺服器帳號已切換，目前對話未能重新連線。可重試連線並繼續此對話。",
+    "reconnectSwitchRetry": "重新連線目前對話",
+    "forceSwitchRetry": "強制重啟終端機並切換",
+    "deleteFailed": "刪除帳號失敗",
+    "deviceLoginTitle": "瀏覽器登入新帳號",
+    "deviceLoginHint": "已自動跳轉瀏覽器；如未自動開啟，請點擊下方按鈕並在頁面貼上驗證碼：",
+    "deviceLoginAutoCopiedHint": "已自動複製驗證碼並跳轉瀏覽器，在登入頁直接貼上即可完成授權：",
+    "deviceLoginOpen": "重新開啟登入頁",
+    "deviceLoginCopy": "複製驗證碼",
+    "deviceLoginCopied": "已複製",
+    "deviceLoginWaiting": "等待瀏覽器完成授權...",
+    "deviceLoginCancel": "取消",
+    "deviceLoginSaved": "已儲存帳號 {{slot}}，點擊即可切換",
+    "deviceLoginFailed": "登入失敗，請重試",
+    "onlyOneAccountHint": "新增第二個帳號後即可一鍵切換額度"
   },
   "branding": {
     "openSource": "開源"
@@ -128,6 +187,7 @@
     "restartRequired": "已安裝更新 — 請重新啟動伺服器以套用"
   },
   "search": {
+    "failed": "內文搜尋暫時失敗，請清空後重試。",
     "modeProjects": "專案",
     "modeConversations": "對話",
     "modeMore": "更多",
@@ -141,6 +201,33 @@
     "matches_other": "{{count}} 個符合",
     "projectsScanned_one": "{{count}} 個專案已掃描",
     "projectsScanned_other": "{{count}} 個專案已掃描"
+  },
+  "workbench": {
+    "title": "對話工作台",
+    "close": "關閉對話工作台",
+    "conversation": "對話",
+    "project": "專案",
+    "category": "類別",
+    "updated": "更新",
+    "status": "狀態",
+    "running": "執行中",
+    "updatedActivity": "有更新",
+    "attention": "待處理",
+    "idle": "閒置"
+  },
+  "recent": {
+    "title": "最近對話",
+    "untitled": "未命名對話",
+    "categoryTasks": "任務",
+    "categoryResearch": "研究",
+    "categoryOperations": "維運",
+    "categoryDevelopment": "開發",
+    "categoryGeneral": "一般",
+    "emptyTitle": "尚無對話",
+    "emptyDescription": "最近更新的對話會顯示在這裡。",
+    "loadFailed": "無法載入最近對話",
+    "loadMore": "載入更早的對話",
+    "loadingMore": "正在載入更多…"
   },
   "deleteConfirmation": {
     "deleteProject": "移除專案",

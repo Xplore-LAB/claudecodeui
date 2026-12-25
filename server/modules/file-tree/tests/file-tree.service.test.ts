@@ -95,6 +95,29 @@ function createDependencies(
   };
 }
 
+test('binary downloads bind closed, open and suffix ranges to the file revision', async () => {
+  let timestamp = 1;
+  const fs = createFakeFileSystem({
+    stat: async () => ({ ...createStats(false, 0o600), ctimeMs: timestamp }),
+    createReadStream: (_path, range) => Readable.from([Buffer.alloc(range ? range.end - range.start + 1 : 24)]),
+  });
+  const service = createFileTreeService(createDependencies(fs, path.resolve('workspace')));
+  const open = (range: string, revision?: string) => service.openFile('project', 'archive.tar.gz', range, revision);
+  const first = await open('bytes=0-7');
+  assert.match(first.etag!, /^"[a-f0-9]+"$/);
+  assert.deepEqual(first.range, { start: 0, end: 7 });
+  assert.deepEqual((await open('bytes=8-', first.etag)).range, { start: 8, end: 23 });
+  assert.deepEqual((await open('bytes=-3')).range, { start: 21, end: 23 });
+  assert.deepEqual((await open('bytes=20-999')).range, { start: 20, end: 23 });
+  for (const header of ['bytes=24-', 'bytes=5-2', 'bytes=-0']) {
+    await assert.rejects(open(header), { statusCode: 416, details: 24 });
+  }
+  timestamp++;
+  const replacement = await open('bytes=8-', first.etag);
+  assert.equal(replacement.range, undefined);
+  assert.notEqual(replacement.etag, first.etag);
+});
+
 test('listProjectFiles applies gitignore alongside hard directory exclusions', async () => {
   const projectRoot = path.resolve('file-tree-test-project');
   const documentationDirectory = path.join(projectRoot, 'docs');
@@ -203,6 +226,14 @@ test('listProjectFiles excludes gitignored entries only when requested', async (
   assert.deepEqual(tree.map((entry) => entry.name), ['src', '.gitignore', 'keep.log']);
   assert.deepEqual(tree[0]?.children?.map((entry) => entry.name), ['index.ts']);
   assert.equal(readDirectories.includes(cacheDirectory), false);
+
+  const revealed = await service.listProjectFiles('project-1', {
+    respectGitignore: true,
+    revealDirectory: cacheDirectory,
+  });
+  assert.deepEqual(revealed.map((entry) => entry.name), ['cache', 'src', '.gitignore', 'keep.log']);
+  assert.deepEqual(revealed[0]?.children?.map((entry) => entry.name), ['cached.txt']);
+  assert.deepEqual(revealed[1]?.children?.map((entry) => entry.name), ['index.ts']);
 });
 
 test('listProjectFiles falls back to conventional directory names when no gitignore exists', async () => {
@@ -329,6 +360,13 @@ test('listProjectFiles shares the entry limit across nested directories', async 
       && error.code === 'FILE_TREE_TOO_LARGE'
       && error.statusCode === 413,
   );
+  const shallow = await service.listProjectFiles('project-1', { respectGitignore: false, expandedDirectories: [] });
+  assert.deepEqual(shallow.map(entry => [entry.name, entry.children]), [['first', undefined], ['second', undefined]]);
+
+  const expanded = await service.listProjectFiles('project-1', { respectGitignore: false, expandedDirectories: ['first'] });
+  assert.equal(expanded[0].children?.length, 5_000);
+  assert.equal(expanded[1].children, undefined);
+
 });
 
 test('readTextFile rejects traversal before invoking the filesystem adapter', async () => {
@@ -459,6 +497,7 @@ test('the temp directory can be browsed and read, but never written to', async (
 
     const streamed = await service.openFile('project-1', outputPath);
     streamed.stream.destroy();
+    assert.equal(streamed.size, Buffer.byteLength(opened.content));
 
     // Read-only means read-only: nothing may be created or changed there.
     await assert.rejects(

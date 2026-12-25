@@ -3,7 +3,8 @@ import { stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import readline from 'node:readline';
 
-import { AppError } from '@/shared/utils.js';
+import type { ProviderModelOption } from '@/shared/types.js';
+import { AppError, readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
 /**
  * Minimal JSON-RPC client for `codex app-server`.
@@ -23,11 +24,32 @@ import { AppError } from '@/shared/utils.js';
 
 /** How long a single request may take before the child is killed. */
 const REQUEST_TIMEOUT_MS = 30_000;
+const terminalModelCatalogs = new Map<string, { expiresAt: number; result: Promise<ProviderModelOption[]> }>();
 
 type JsonRpcResponse = {
   id?: number;
   result?: unknown;
   error?: { code?: number; message?: string };
+};
+
+type RateLimitWindow = {
+  usedPercent: number;
+  windowDurationMins: number | null;
+  resetsAt: number | null;
+};
+
+type RateLimitSnapshot = {
+  primary?: RateLimitWindow | null;
+  secondary?: RateLimitWindow | null;
+};
+
+type AccountRateLimits = {
+  rateLimitResetCredits?: {
+    availableCount: number;
+    credits?: Array<{ status: string; expiresAt: number | null }> | null;
+  } | null;
+  rateLimits?: RateLimitSnapshot | null;
+  rateLimitsByLimitId?: Record<string, RateLimitSnapshot> | null;
 };
 
 /**
@@ -54,7 +76,7 @@ function resolveCodexLauncher(): string {
   try {
     return require_.resolve('@openai/codex/bin/codex.js');
   } catch {
-    throw new AppError('The Codex CLI package is not installed, so Codex conversations cannot be branched.', {
+    throw new AppError('The Codex CLI package is not installed.', {
       code: 'CODEX_APP_SERVER_UNAVAILABLE',
       statusCode: 501,
     });
@@ -72,9 +94,13 @@ function resolveCodexLauncher(): string {
  */
 async function withAppServer<T>(
   run: (call: (method: string, params: unknown) => Promise<unknown>) => Promise<T>,
+  terminalCwd?: string,
 ): Promise<T> {
-  const launcher = resolveCodexLauncher();
-  const child = spawn(process.execPath, [launcher, 'app-server'], {
+  // Model menus use the same installation and project configuration as the retained terminal.
+  const command = terminalCwd ? 'codex' : process.execPath;
+  const args = terminalCwd ? ['app-server'] : [resolveCodexLauncher(), 'app-server'];
+  const child = spawn(command, args, {
+    cwd: terminalCwd,
     env: process.env,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -191,7 +217,94 @@ async function withAppServer<T>(
   }
 }
 
+// Serialize automatic and manual renames per thread. A manual rename started during
+// generation either runs last or is observed by the generated name's guard.
+const titleWrites = new Map<string, Promise<unknown>>();
+
+async function writeThreadName(threadId: string, name: string, canReplace?: (current: string | null) => boolean) {
+  const previous = titleWrites.get(threadId);
+  const write = async () => withAppServer(async (call) => {
+    if (canReplace) {
+      const result = await call('thread/read', { threadId, includeTurns: false }) as { thread?: { name?: string | null } };
+      if (!result.thread || !canReplace(result.thread.name ?? null)) return false;
+    }
+    await call('thread/name/set', { threadId, name });
+    return true;
+  }, process.cwd());
+  const operation = previous ? previous.then(write, write) : write();
+  titleWrites.set(threadId, operation);
+  try {
+    return await operation;
+  } finally {
+    if (titleWrites.get(threadId) === operation) titleWrites.delete(threadId);
+  }
+}
+
 export const codexAppServer = {
+  /** Used by the terminal model picker to load the visible models and supported effort levels for a workspace. */
+  listTerminalModels(cwd: string): Promise<ProviderModelOption[]> {
+    const cached = terminalModelCatalogs.get(cwd);
+    if (cached && cached.expiresAt > Date.now()) return cached.result;
+
+    const result = withAppServer(async (call) => {
+      const models = new Map<string, ProviderModelOption>();
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = readObjectRecord(await call('model/list', { cursor, limit: 100, includeHidden: false }));
+        if (!Array.isArray(page?.data)) {
+          throw new AppError('Codex returned an invalid model catalog.', { code: 'CODEX_MODEL_CATALOG_UNAVAILABLE', statusCode: 502 });
+        }
+        for (const entry of page.data) {
+          const item = readObjectRecord(entry);
+          const value = readOptionalString(item?.model);
+          if (!value || item?.hidden === true || models.has(value)) continue;
+          const supported = Array.isArray(item?.supportedReasoningEfforts) ? item.supportedReasoningEfforts : [];
+          const values = supported.flatMap((entry: unknown) => {
+            const effort = readObjectRecord(entry);
+            const value = readOptionalString(effort?.reasoningEffort);
+            return value ? [{ value, description: readOptionalString(effort?.description) }] : [];
+          });
+          models.set(value, {
+            value,
+            label: readOptionalString(item?.displayName) ?? value,
+            description: readOptionalString(item?.description),
+            ...(values.length ? { effort: { default: readOptionalString(item?.defaultReasoningEffort), values } } : {}),
+          });
+        }
+        cursor = readOptionalString(page.nextCursor);
+        if (cursor && cursors.has(cursor)) {
+          throw new AppError('Codex returned a repeated model catalog page.', { code: 'CODEX_MODEL_CATALOG_UNAVAILABLE', statusCode: 502 });
+        }
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+      return [...models.values()];
+    }, cwd);
+    terminalModelCatalogs.set(cwd, { expiresAt: Date.now() + 30_000, result });
+    if (terminalModelCatalogs.size > 64) terminalModelCatalogs.delete(terminalModelCatalogs.keys().next().value!);
+    void result.catch(() => {
+      if (terminalModelCatalogs.get(cwd)?.result === result) terminalModelCatalogs.delete(cwd);
+    });
+    return result;
+  },
+
+  /** Used by codexQuotaService to read the host account's subscription limits. */
+  async readAccountRateLimits(): Promise<AccountRateLimits> {
+    return withAppServer(async (call) => {
+      return await call('account/rateLimits/read', undefined) as AccountRateLimits;
+    });
+  },
+
+  /** Used by the session service so sidebar renames also change the native Codex name. */
+  async setThreadName(threadId: string, name: string): Promise<void> {
+    await writeThreadName(threadId, name);
+  },
+
+  /** The sidebar summarizer may fill a missing name only if the native thread still permits it. */
+  async setGeneratedThreadName(threadId: string, name: string, canReplace: (current: string | null) => boolean) {
+    return writeThreadName(threadId, name, canReplace);
+  },
+
   /**
    * Copies a thread into a new one that ends at `lastTurnId`, or copies the
    * whole thread when it is omitted.
@@ -210,6 +323,14 @@ export const codexAppServer = {
     cwd: string;
   }): Promise<CodexThreadFork> {
     return withAppServer(async (call) => {
+      // Forks preserve their source. Do not create another exec thread from a
+      // legacy non-interactive record; native CLI/IDE forks remain available.
+      const original = await call('thread/read', { threadId: input.threadId, includeTurns: false }) as { thread?: { source?: unknown } };
+      if (original?.thread?.source !== 'cli' && original?.thread?.source !== 'vscode') {
+        throw new AppError('不能新建非交互 Codex 会话；此历史会话的分支请通过原生交互式 CLI 创建。', {
+          code: 'CODEX_INTERACTIVE_REQUIRED', statusCode: 409,
+        });
+      }
       const result = await call('thread/fork', {
         threadId: input.threadId,
         ...(input.lastTurnId ? { lastTurnId: input.lastTurnId } : {}),

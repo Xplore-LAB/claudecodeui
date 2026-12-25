@@ -266,7 +266,7 @@ function dedupeAdjacentAssistantEchoes(merged: NormalizedMessage[]): NormalizedM
         const ps = (prev.content || '').trim();
         const ms = (m.content || '').trim();
         if (ps.length > 0 && ps === ms) {
-          out[out.length - 1] = m;
+          out[out.length - 1] = prev.streamRenderId ? { ...m, streamRenderId: prev.streamRenderId } : m;
           continue;
         }
       }
@@ -345,14 +345,14 @@ function computeMerged(server: NormalizedMessage[], realtime: NormalizedMessage[
     return dedupeAdjacentAssistantEchoes(realtime);
   }
 
-  const serverIds = new Set(server.map((message) => message.id));
+  const serverIds = new Set(server.map(message => message.id));
+  const serverCompletedTools = new Set(server.flatMap(message =>
+    message.kind === 'tool_use' && message.toolResult && message.toolId ? [message.toolId] : []));
   const reconciledRealtime = removeOptimisticUserEchoes(server, realtime);
-  const extra = reconciledRealtime.filter((message) => {
-    if (serverIds.has(message.id)) {
-      return false;
-    }
-    return true;
-  });
+  const extra = reconciledRealtime.filter(message =>
+    !serverIds.has(message.id) &&
+    !((message.kind === 'tool_use' || message.kind === 'tool_result') &&
+      message.toolId && serverCompletedTools.has(message.toolId)));
 
   if (extra.length === 0) {
     return dedupeAdjacentAssistantEchoes(server);
@@ -473,8 +473,8 @@ async function refreshLatestSlotFromServer(
 
       const bridgePage = await requestSessionHistoryPage(sessionId, bridgeRequest);
       if (bridgePage.total !== latestPage.total) {
-        console.warn(`[SessionStore] History changed while bridging ${sessionId}; retaining cached suffix.`);
-        return { applied: false, changed: false, deferred: false };
+        // The tail page itself is valid. Do not join it to a different revision.
+        break;
       }
       if (bridgePage.messages.length === 0) break;
 
@@ -483,8 +483,7 @@ async function refreshLatestSlotFromServer(
         bridgeMerge.overlapLength > 0
         || !olderPagePrecedesCachedHistory(bridgePage.messages, fetchedWindow)
       ) {
-        console.warn(`[SessionStore] History shifted while bridging ${sessionId}; retaining cached suffix.`);
-        return { applied: false, changed: false, deferred: false };
+        break;
       }
 
       fetchedWindow = bridgeMerge.messages;
@@ -522,8 +521,11 @@ async function refreshLatestSlotFromServer(
   }
 
   if (!nextServerMessages) {
-    console.warn(`[SessionStore] Could not bridge latest history for ${sessionId}; retaining cached suffix.`);
-    return { applied: false, changed, deferred: false };
+    if (latestPage.messages.length === 0) return { applied: false, changed, deferred: false };
+    // A replaced or long-diverged transcript may have no safe bridge to the
+    // cache. Start from the authoritative tail and page back from its offset.
+    nextServerMessages = latestPage.messages;
+    nextHasMore = latestPage.hasMore;
   }
 
   slot.serverMessages = nextServerMessages;
@@ -754,7 +756,21 @@ export function useSessionStore() {
       msg.sessionId === sessionId
         ? msg
         : { ...msg, sessionId };
-    let updated = [...slot.realtimeMessages, normalizedMessage];
+    // Live thought and tool cards keep their original position and id as they update.
+    const updatesExisting = (normalizedMessage.kind === 'tool_use' && normalizedMessage.toolId)
+      || (normalizedMessage.kind === 'thinking' && normalizedMessage.provider === 'acp');
+    const existingIndex = updatesExisting
+      ? slot.realtimeMessages.findIndex(message => message.kind === normalizedMessage.kind && message.id === normalizedMessage.id)
+      : -1;
+    let updated = [...slot.realtimeMessages];
+    if (existingIndex === -1) {
+      updated.push(normalizedMessage);
+    } else {
+      const previous = updated[existingIndex];
+      if (typeof previous.seq === 'number' && typeof normalizedMessage.seq === 'number' &&
+          previous.seq > normalizedMessage.seq) return;
+      updated[existingIndex] = { ...previous, ...normalizedMessage, timestamp: previous.timestamp };
+    }
     if (updated.length > MAX_REALTIME_MESSAGES) {
       updated = updated.slice(-MAX_REALTIME_MESSAGES);
     }
@@ -762,6 +778,18 @@ export function useSessionStore() {
     recomputeMergedIfNeeded(slot);
     notify(sessionId);
   }, [getSlot, notify]);
+
+  /** Update/remove one local echo without modifying persisted history or another pending message. */
+  const updateLocalMessage = useCallback((sessionId: string, id: string, message: NormalizedMessage | null) => {
+    if (!id.startsWith('local_') || (message && message.id !== id)) return;
+    const slot = storeRef.current.get(sessionId);
+    if (!slot || !slot.realtimeMessages.some((row) => row.id === id)) return;
+    slot.realtimeMessages = message
+      ? slot.realtimeMessages.map((row) => row.id === id ? { ...message, sessionId } : row)
+      : slot.realtimeMessages.filter((row) => row.id !== id);
+    recomputeMergedIfNeeded(slot);
+    notify(sessionId);
+  }, [notify]);
 
   /**
    * Refreshes only the persisted tail and stitches it onto the contiguous
@@ -810,15 +838,16 @@ export function useSessionStore() {
   const updateStreaming = useCallback((sessionId: string, accumulatedText: string, msgProvider: LLMProvider) => {
     const slot = getSlot(sessionId);
     const streamId = `__streaming_${sessionId}`;
+    const idx = slot.realtimeMessages.findIndex(m => m.id === streamId);
     const msg: NormalizedMessage = {
       id: streamId,
+      streamRenderId: slot.realtimeMessages[idx]?.streamRenderId ?? `stream-view_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       sessionId,
       timestamp: new Date().toISOString(),
       provider: msgProvider,
       kind: 'stream_delta',
       content: accumulatedText,
     };
-    const idx = slot.realtimeMessages.findIndex(m => m.id === streamId);
     if (idx >= 0) {
       slot.realtimeMessages = [...slot.realtimeMessages];
       slot.realtimeMessages[idx] = msg;
@@ -870,6 +899,7 @@ export function useSessionStore() {
     fetchFromServer,
     fetchMore,
     appendRealtime,
+    updateLocalMessage,
     truncateAt,
     refreshLatestFromServer,
     setActiveSession,
@@ -879,7 +909,7 @@ export function useSessionStore() {
     getMessages,
     getSessionSlot,
   }), [
-    fetchFromServer, fetchMore, appendRealtime, truncateAt, refreshLatestFromServer,
+    fetchFromServer, fetchMore, appendRealtime, updateLocalMessage, truncateAt, refreshLatestFromServer,
     setActiveSession, isStale, updateStreaming, finalizeStreaming,
     getMessages, getSessionSlot,
   ]);

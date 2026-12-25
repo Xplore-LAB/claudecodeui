@@ -1,9 +1,13 @@
-import { fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
+import { StrictMode } from 'react';
 import '@/modules/i18n';
 import type { Project } from '@/shared/types';
 
-const mocks = vi.hoisted(() => ({ create: vi.fn(), shell: vi.fn() }));
+const mocks = vi.hoisted(() => ({ create: vi.fn(), shell: vi.fn(), bootstrap: vi.fn() }));
+vi.mock('@/modules/shell', () => ({ AgentTerminalBootstrap: (props: unknown) => {
+  mocks.bootstrap(props); return null;
+} }));
 vi.mock('@/shared/api', () => ({ api: { providers: { createSession: mocks.create } } }));
 vi.mock('@/shared/selectedProvider', () => ({ writeSelectedProvider: vi.fn() }));
 vi.mock('@/modules/standalone-shell', () => ({ StandaloneShell: (props: unknown) => {
@@ -44,4 +48,43 @@ test('failed allocation does not launch or navigate to a second agent', async ()
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('503'));
   expect(mocks.shell).not.toHaveBeenCalled();
   expect(navigate).not.toHaveBeenCalled();
+});
+
+test('the ordinary Codex new-session path allocates once under StrictMode without another button press', async () => {
+  mocks.create.mockResolvedValue({ ok: true, json: async () => ({ data: { sessionId: 'native-app-id', sessionName: 'Native' } }) });
+  const established = vi.fn();
+  const navigate = vi.fn();
+  render(<StrictMode><TerminalSessionWorkspace project={project} session={null} isActive autoStartProvider="codex"
+    onSessionEstablished={established} onNavigateToSession={navigate} /></StrictMode>);
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith('native-app-id'));
+  expect(mocks.create).toHaveBeenCalledExactlyOnceWith({ provider: 'codex', projectPath: '/workspace' });
+});
+
+test('an inactive Codex draft never creates a background session', () => {
+  render(<TerminalSessionWorkspace project={project} session={null} isActive={false} autoStartProvider="codex"
+    onSessionEstablished={vi.fn()} onNavigateToSession={vi.fn()} />);
+  expect(mocks.create).not.toHaveBeenCalled();
+});
+
+test('background startup never renders xterm and exposes a retry when it fails', () => {
+  const ready = vi.fn();
+  render(<TerminalSessionWorkspace project={project} session={{ id: 'background', __provider: 'codex' }}
+    isActive background onReady={ready} onSessionEstablished={vi.fn()} onNavigateToSession={vi.fn()} />);
+  expect(screen.queryByTestId('real-terminal')).toBeNull();
+  expect(screen.getByRole('status')).toBeTruthy();
+  act(() => mocks.bootstrap.mock.lastCall?.[0].onError('Launch rejected'));
+  expect(screen.getByRole('alert').textContent).toContain('Launch rejected');
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  act(() => mocks.bootstrap.mock.lastCall?.[0].onReady());
+  expect(ready).toHaveBeenCalledTimes(1);
+  expect(mocks.create).not.toHaveBeenCalled();
+});
+
+test('automatic allocation failure stays visible and never loops or starts an SDK fallback', async () => {
+  mocks.create.mockResolvedValue({ ok: false, status: 503 });
+  render(<TerminalSessionWorkspace project={project} session={null} isActive autoStartProvider="codex"
+    onSessionEstablished={vi.fn()} onNavigateToSession={vi.fn()} />);
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('503'));
+  expect(mocks.create).toHaveBeenCalledTimes(1);
+  expect(mocks.shell).not.toHaveBeenCalled();
 });

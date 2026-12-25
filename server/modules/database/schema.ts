@@ -130,7 +130,11 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- \`provider_session_id\` is filled in once the provider announces its own
     -- id mid-run, or equals \`session_id\` for sessions discovered on disk.
     provider_session_id TEXT,
+    agent_id TEXT,
     custom_name TEXT,
+    title_origin TEXT,
+    recent_topic TEXT,
+    recent_topic_source TEXT,
     project_path TEXT,
     jsonl_path TEXT,
     -- Model and reasoning effort this session runs with. Written when the user

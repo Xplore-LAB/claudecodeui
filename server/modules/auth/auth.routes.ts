@@ -17,6 +17,7 @@ export function createAuthRouter(
 
   router.get('/status', (_req, res, next) => {
     try {
+      res.setHeader('Cache-Control', 'no-store');
       res.json(service.getStatus());
     } catch (error) {
       next(error);
@@ -36,6 +37,16 @@ export function createAuthRouter(
     try {
       const body = req.body as { username?: unknown; password?: unknown };
       res.json(await service.login(body.username, body.password));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/key-login', async (req, res, next) => {
+    try {
+      const body = req.body as { accessKey?: unknown } | undefined;
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(await service.loginWithAccessKey(body?.accessKey, req.ip));
     } catch (error) {
       next(error);
     }

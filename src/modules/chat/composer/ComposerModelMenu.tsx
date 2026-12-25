@@ -1,8 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 
+import { LLMProviderLogo } from '@/shared/ui/LLMProviderLogo';
 import type { ProviderModelOption } from '@/shared/types';
 import { DEFAULT_EFFORT_VALUE } from '@/shared/constants';
 import { useComposerMenuAnchor } from '@/modules/chat/hooks/useComposerMenuAnchor';
@@ -11,11 +12,14 @@ import {
   ComposerMenuItem,
   ComposerMenuSeparator,
   ComposerMenuSurface,
+  ComposerModelTrigger,
 } from '@/modules/chat/composer/ComposerMenuPrimitives';
 
 type EffortOption = NonNullable<ProviderModelOption['effort']>['values'][number];
 
 type ComposerModelMenuProps = {
+  showOpenAiIcon?: boolean;
+  openRequest?: number;
   effort: string;
   /** Effort values the active provider/model actually accepts; empty hides the section. */
   effortOptions: EffortOption[];
@@ -23,8 +27,12 @@ type ComposerModelMenuProps = {
   model: string;
   /** Model catalog for the active provider; empty hides the section. */
   modelOptions: ProviderModelOption[];
-  onSelectModel: (model: string) => void;
+  onSelectModel?: (model: string) => void;
   modelsLoading: boolean;
+  disabled?: boolean;
+  modelListUnavailable?: boolean;
+  onOpen?: () => void;
+  onSelectModelWithEffort?: (model: string, effort?: string) => void;
 };
 
 /**
@@ -32,6 +40,8 @@ type ComposerModelMenuProps = {
  * provider's model and reasoning effort for the next turn.
  */
 function ComposerModelMenu({
+  showOpenAiIcon,
+  openRequest,
   effort,
   effortOptions,
   onSelectEffort,
@@ -39,20 +49,28 @@ function ComposerModelMenu({
   modelOptions,
   onSelectModel,
   modelsLoading,
+  disabled,
+  modelListUnavailable,
+  onOpen,
+  onSelectModelWithEffort,
 }: ComposerModelMenuProps) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
   const [isModelSectionOpen, setIsModelSectionOpen] = useState(false);
-  const close = useCallback(() => setIsOpen(false), []);
+  // Hold the model choice until the user picks a reasoning effort for the same request.
+  const [pendingModel, setPendingModel] = useState<string | null>(null);
+  const close = useCallback(() => {
+    setIsOpen(false);
+    setIsModelSectionOpen(false);
+    setPendingModel(null);
+  }, []);
   const { triggerRef, menuRef, anchor, updateAnchor } = useComposerMenuAnchor(isOpen, close);
-
-  // The model list starts collapsed every time the menu opens, the way Codex
-  // shows reasoning first and keeps the longer model list one click away.
   useEffect(() => {
-    if (!isOpen) {
-      setIsModelSectionOpen(false);
-    }
-  }, [isOpen]);
+    const trigger = triggerRef.current;
+    if (openRequest && trigger?.getAttribute('aria-expanded') === 'false') trigger.click();
+  }, [openRequest, triggerRef]);
+
+  const terminalPicker = Boolean(onSelectModelWithEffort);
 
   const defaultEffortLabel = t('composer.effortDefault', { defaultValue: 'Default' });
   const resolvedEffortOptions = useMemo<EffortOption[]>(
@@ -66,10 +84,20 @@ function ComposerModelMenu({
     () => modelOptions.find((option) => option.value === model) ?? null,
     [model, modelOptions],
   );
-  const modelLabel = selectedModelOption?.label || model;
+  const modelLabel = selectedModelOption?.label || model || t('composer.model', { defaultValue: 'Model' });
+  const pendingOption = modelOptions.find((option) => option.value === pendingModel);
+  const chooseModel = (option: ProviderModelOption) => {
+    if (onSelectModelWithEffort && option.effort?.values.length) {
+      setPendingModel(option.value);
+      return;
+    }
+    if (onSelectModelWithEffort) onSelectModelWithEffort(option.value);
+    else onSelectModel?.(option.value);
+    close();
+  };
 
   const hasEffortSection = resolvedEffortOptions.length > 0;
-  const hasModelSection = modelOptions.length > 0 || modelsLoading;
+  const hasModelSection = Boolean(model) || terminalPicker || modelOptions.length > 0 || modelsLoading;
   if (!hasEffortSection && !hasModelSection) {
     return null;
   }
@@ -78,31 +106,56 @@ function ComposerModelMenu({
   const ariaLabel = t('composer.modelMenu', {
     defaultValue: 'Select model and reasoning effort',
   });
+  const triggerAriaLabel = terminalPicker ? t('terminalPicker.model') : ariaLabel;
+  const showEffortLabel = Boolean(effort) && (terminalPicker || hasEffortSection);
 
   return (
     <>
-      <button
+      <ComposerModelTrigger
         ref={triggerRef}
-        type="button"
+        disabled={disabled}
         onClick={() => {
+          if (isOpen) {
+            close();
+            return;
+          }
           updateAnchor();
-          setIsOpen((current) => !current);
+          onOpen?.();
+          setIsOpen(true);
         }}
-        className="flex h-8 max-w-20 shrink-0 items-center gap-1 rounded-lg border border-border/60 bg-muted/40 px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted sm:max-w-56"
         aria-haspopup="menu"
         aria-expanded={isOpen}
-        aria-label={ariaLabel}
-        title={ariaLabel}
+        aria-label={triggerAriaLabel}
+        title={showEffortLabel && hasModelSection ? `${triggerLabel} · ${effortLabel}` : triggerLabel}
       >
+        {showOpenAiIcon && <LLMProviderLogo provider="codex" className="size-3.5 shrink-0" />}
         <span className="truncate">{triggerLabel}</span>
-        {hasModelSection && hasEffortSection && effort !== DEFAULT_EFFORT_VALUE && (
-          <span className="hidden shrink-0 capitalize text-muted-foreground sm:inline">· {effortLabel}</span>
+        {hasModelSection && showEffortLabel && (
+          <span className="shrink-0 capitalize text-muted-foreground">· {effortLabel}</span>
         )}
-      </button>
+      </ComposerModelTrigger>
 
       {isOpen && anchor && createPortal(
-        <ComposerMenuSurface anchor={anchor} menuRef={menuRef} ariaLabel={ariaLabel}>
-          {hasEffortSection && (
+        <ComposerMenuSurface key={pendingModel ?? 'models'} anchor={anchor} menuRef={menuRef} ariaLabel={triggerAriaLabel}>
+          {pendingOption?.effort && (
+            <>
+              <ComposerMenuItem role="menuitem" label={pendingOption.label} isSelected={false}
+                icon={<ChevronLeft className="size-3.5" aria-hidden />}
+                onSelect={() => setPendingModel(null)} />
+              <ComposerMenuHeading>{t('composer.reasoning', { defaultValue: 'Reasoning' })}</ComposerMenuHeading>
+              {pendingOption.effort.values.map((option) => (
+                <ComposerMenuItem key={option.value}
+                  label={t(`composer.efforts.${option.value}`, { defaultValue: option.value })}
+                  description={option.value === pendingOption.effort?.default ? defaultEffortLabel : undefined}
+                  isSelected={pendingOption.value === model && option.value === effort}
+                  onSelect={() => {
+                    onSelectModelWithEffort?.(pendingOption.value, option.value);
+                    close();
+                  }} />
+              ))}
+            </>
+          )}
+          {!pendingOption && hasEffortSection && (
             <>
               <ComposerMenuHeading>
                 {t('composer.reasoning', { defaultValue: 'Reasoning' })}
@@ -116,7 +169,7 @@ function ComposerModelMenu({
                   isSelected={option.value === effort}
                   onSelect={() => {
                     onSelectEffort(option.value);
-                    setIsOpen(false);
+                    close();
                   }}
                   className="capitalize"
                 />
@@ -124,10 +177,10 @@ function ComposerModelMenu({
             </>
           )}
 
-          {hasModelSection && (
+          {!pendingOption && hasModelSection && (
             <>
               {hasEffortSection && <ComposerMenuSeparator />}
-              <ComposerMenuItem
+              {!terminalPicker && hasEffortSection && <ComposerMenuItem
                 role="menuitem"
                 label={modelLabel}
                 isSelected={false}
@@ -138,9 +191,9 @@ function ComposerModelMenu({
                     : <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
                 }
                 className="text-muted-foreground"
-              />
+              />}
 
-              {isModelSectionOpen && (
+              {(terminalPicker || !hasEffortSection || isModelSectionOpen) && (
                 <>
                   <ComposerMenuHeading>
                     {t('composer.model', { defaultValue: 'Model' })}
@@ -150,15 +203,17 @@ function ComposerModelMenu({
                       {t('composer.loadingModels', { defaultValue: 'Loading models…' })}
                     </p>
                   )}
+                  {terminalPicker && !modelsLoading && modelOptions.length === 0 && (
+                    <p className="px-2.5 py-1.5 text-sm text-muted-foreground">
+                      {t(modelListUnavailable ? 'terminalPicker.catalogUnavailable' : 'terminalPicker.catalogEmpty')}
+                    </p>
+                  )}
                   {modelOptions.map((option) => (
                     <ComposerMenuItem
                       key={option.value}
                       label={option.label || option.value}
                       isSelected={option.value === model}
-                      onSelect={() => {
-                        onSelectModel(option.value);
-                        setIsOpen(false);
-                      }}
+                      onSelect={() => chooseModel(option)}
                     />
                   ))}
                 </>

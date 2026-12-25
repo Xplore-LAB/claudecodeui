@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { render, waitFor } from '@testing-library/react';
+import { fireEvent, render, waitFor } from '@testing-library/react';
 import { beforeEach, test, vi } from 'vitest';
 
 import { Markdown } from '@/modules/chat/transcript/Markdown';
@@ -68,6 +68,43 @@ test('web URLs are left to the browser', () => {
   const img = getByRole('img') as HTMLImageElement;
   assert.equal(img.getAttribute('src'), 'https://example.com/logo.png');
   assert.equal(readFileBlob.mock.calls.length, 0);
+});
+
+test.each(['sandbox:/repo', 'file:///repo', '/repo'])('local image URL %s keeps the project file check', async (prefix) => {
+  readFileBlob.mockResolvedValue({ ok: true, blob: async () => new Blob(['png']) });
+  const { findByRole } = renderInProject(`![整页](${prefix}/图%20%231.png)`);
+  await findByRole('img');
+  assert.deepEqual(readFileBlob.mock.calls[0].slice(0, 2), ['project-1', '/repo/图 #1.png']);
+});
+
+test.each(['sandbox://example.org/a.png', 'file://example.org/a.png', 'javascript:alert(1)'])(
+  'unapproved image source %s is not loaded',
+  (src) => {
+    const { queryByRole } = renderInProject(`![outside](${src})`);
+    assert.equal(queryByRole('img'), null);
+    assert.equal(readFileBlob.mock.calls.length, 0);
+  },
+);
+
+test('blocked images explain the project restriction without issuing another request', async () => {
+  readFileBlob.mockResolvedValue({ ok: false, status: 403 });
+  const { findByText, queryByRole } = renderInProject('![整页对比](/outside/slide.png)');
+  await findByText('整页对比');
+  await findByText(/imageAccessDenied/);
+  assert.equal(queryByRole('img'), null);
+  assert.equal(readFileBlob.mock.calls.length, 1);
+});
+
+test('a retry reloads the same file in the same project when an export is ready', async () => {
+  readFileBlob.mockResolvedValueOnce({ ok: false, status: 404 })
+    .mockResolvedValueOnce({ ok: true, blob: async () => new Blob(['png']) });
+  const { findByText, findByRole } = renderInProject('![局部对比](deliverables/slide.png)');
+  await findByText(/imageNotFound/);
+  fireEvent.click(await findByRole('button', { name: /retryImage/ }));
+  await findByRole('img');
+  assert.deepEqual(readFileBlob.mock.calls.map(args => args.slice(0, 2)), [
+    ['project-1', 'deliverables/slide.png'], ['project-1', 'deliverables/slide.png'],
+  ]);
 });
 
 test('a missing file falls back to the alt text instead of a broken image', async () => {

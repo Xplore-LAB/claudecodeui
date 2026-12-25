@@ -45,7 +45,8 @@ type UserDependencies = {
 const MAX_KEY_LENGTH = 200;
 
 /** Guards against a runaway composer filling the database with one row. */
-const MAX_DRAFT_TEXT_LENGTH = 100_000;
+// Keep in step with the CloudCLI client's automatic text attachment budget.
+const MAX_DRAFT_TEXT_BYTES = 1_000_000;
 
 const readDraftScope = (value: unknown): string => {
   const scope = typeof value === 'string' ? value.trim() : '';
@@ -168,7 +169,9 @@ export function createUserService(dependencies: UserDependencies) {
       const payload = (body ?? {}) as { text?: unknown; queuedMessage?: unknown };
       const text = typeof payload.text === 'string' ? payload.text : '';
 
-      if (text.length > MAX_DRAFT_TEXT_LENGTH) {
+      const queuedContent = (payload.queuedMessage as { originalDraft?: unknown } | null)?.originalDraft;
+      if (Buffer.byteLength(text, 'utf8') > MAX_DRAFT_TEXT_BYTES
+        || (typeof queuedContent === 'string' && Buffer.byteLength(queuedContent, 'utf8') > MAX_DRAFT_TEXT_BYTES)) {
         throw new AppError('Draft text is too long to store', {
           code: 'DRAFT_TEXT_TOO_LONG',
           statusCode: 413,

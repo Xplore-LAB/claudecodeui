@@ -75,6 +75,7 @@
     "darkMode": "深色模式",
     "showRawParameters": "显示原始参数",
     "showThinking": "显示思考过程",
+    "showToolActivity": "显示操作轨迹",
     "sendByCtrlEnter": "使用 Ctrl+Enter 发送",
     "voiceEnabled": "语音（麦克风 + 朗读）",
     "sendByCtrlEnterDescription": "启用后，按 Ctrl+Enter 发送消息，而不是仅按 Enter。这对于使用输入法的用户可以避免意外发送。",
@@ -123,7 +124,55 @@
     },
     "paste": "粘贴"
   },
+  "agentModels": {
+    "channel": "模型渠道",
+    "savedChannels": "我的渠道",
+    "presets": "官方预设",
+    "addChannel": "添加渠道",
+    "editChannel": "编辑渠道",
+    "saveChannel": "保存渠道",
+    "savePreset": "保存到我的渠道",
+    "deleteChannel": "删除渠道",
+    "cancel": "取消",
+    "channelName": "渠道名称",
+    "modelId": "模型 ID",
+    "chatUrl": "Chat Completions 基础 URL",
+    "messagesUrl": "Anthropic Messages 基础 URL",
+    "urlHint": "填写供应商支持的接口地址，支持两种协议时可同时填写。Claude Code 需要 Anthropic Messages 接口。",
+    "confirmDelete": "从渠道库删除「{{channel}}」？已应用的配置可单独恢复。",
+    "host": "当前主机 · {{hostname}}",
+    "loading": "正在检测此主机的 Agent…",
+    "model": "DeepSeek 模型",
+    "key": "API 密钥",
+    "reuseKey": "留空复用主机已保存的密钥",
+    "enterKey": "输入 API 密钥",
+    "agents": "应用到",
+    "unconfigured": "使用原有配置",
+    "effect": "应用后会修改所选 Agent 在此主机账户下的默认配置。重新打开 Agent 即可使用，也可以在这里恢复原配置。",
+    "test": "测试连接",
+    "testing": "正在测试…",
+    "apply": "应用到所选 Agent",
+    "applying": "正在应用…",
+    "restore": "恢复原配置",
+    "restoreAgent": "恢复 {{agent}} 的原配置",
+    "requestFailed": "无法连接当前主机。",
+    "result": {
+      "protocol_unavailable": "此渠道缺少兼容接口",
+      "test": "连接验证通过",
+      "apply": "已应用默认配置",
+      "restore": "已恢复原配置",
+      "upstream_http": "供应商返回 HTTP {{status}}",
+      "upstream_response": "供应商返回了意外的响应",
+      "upstream_unreachable": "无法连接供应商",
+      "not_installed": "未检测到 CLI",
+      "config_invalid": "无法读取原生配置文件",
+      "config_changed": "原生配置已在 CloudCLI 外被修改",
+      "write_failed": "无法写入配置文件",
+      "no_backup": "没有可恢复的配置"
+    }
+  },
   "mainTabs": {
+    "agentModels": "模型配置",
     "label": "设置",
     "agents": "智能体",
     "appearance": "外观",
@@ -137,9 +186,12 @@
     "about": "关于"
   },
   "notifications": {
+    "android": {"denied": "安卓通知权限已关闭，请在系统通知设置中允许。", "openSettings": "打开系统通知设置", "title": "提醒这台安卓设备", "description": "通过常驻后台连接接收任务结束和待确认提醒。可在此处或常驻通知中关闭；手机省电设置可能限制提醒。"},
+    "test": {"button": "发送测试通知", "sent": "已请求发送，请查看系统通知栏。", "failed": "测试通知发送失败。"},
     "title": "通知",
     "description": "控制你希望接收的通知事件。",
     "webPush": {
+      "deviceHint": "每个浏览器需分别开启并允许通知。点击通知可回到对应会话。",
       "title": "通知此浏览器",
       "enable": "启用通知",
       "disable": "关闭通知",
@@ -169,6 +221,10 @@
     }
   },
   "appearanceSettings": {
+    "visualReplies": {
+      "label": "自动可视化回复",
+      "description": "允许模型在适合时自动生成面板。关闭后仍可用 /ui 主动请求。"
+    },
     "darkMode": {
       "label": "深色模式",
       "description": "切换浅色和深色主题"

@@ -19,7 +19,7 @@ import type {
   ProviderPermissionDecision,
   ProviderRuntimeWriter,
 } from '@/shared/types.js';
-import { parseIncomingJsonObject } from '@/shared/utils.js';
+import { parseIncomingJsonObject, withIntelligentUiHint } from '@/shared/utils.js';
 
 /**
  * Trust boundary for client-supplied image attachments: chat.send options come
@@ -194,6 +194,12 @@ function resolveSendTarget(
   }
 
   const provider = session.provider as LLMProvider;
+  if (provider === 'codex') {
+    // Old browser bundles can still issue SDK frames after upgrading. Keep the
+    // original conversation under the same owner as the current composer.
+    sendProtocolError(ws, 'CODEX_TERMINAL_REQUIRED', '请刷新当前会话页，然后在同一会话中继续发送。', sessionId);
+    return null;
+  }
   if (!dependencies.runtime.hasRuntime(provider)) {
     sendProtocolError(ws, 'UNSUPPORTED_PROVIDER', `Provider "${provider}" is not available.`, sessionId);
     return null;
@@ -289,7 +295,8 @@ async function dispatchRun(
     // be taken back. Inside the try so a rewind that throws still releases the
     // run instead of leaving the session processing forever.
     await beforeRun?.(run);
-    await dependencies.runtime.run(provider, command, runtimeOptions, run.writer);
+    const prompt = withIntelligentUiHint(command, clientOptions.intelligentUi === true, clientOptions.visualLocale);
+    await dependencies.runtime.run(provider, prompt, runtimeOptions, run.writer);
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
     console.error(`[Chat] Provider runtime "${provider}" failed`, { sessionId, error: failure });

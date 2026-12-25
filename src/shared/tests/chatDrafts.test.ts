@@ -192,6 +192,19 @@ test('legacy image-only descriptors are still readable as attachments', async ()
   assert.deepEqual(store.readQueuedMessage('session-a')?.attachments, [{ name: 'shot.png' }]);
 });
 
+test('restoring a queued draft with no text preserves attachments and ignores empty records', async () => {
+  localStorage.setItem('chat-drafts', JSON.stringify({
+    'attachment-only': { queuedMessage: { images: [{ name: 'shot.png' }] } },
+    'empty-queue': { queuedMessage: {} },
+  }));
+
+  const store = await loadStore();
+
+  assert.equal(store.readQueuedMessage('attachment-only')?.content, '');
+  assert.deepEqual(store.readQueuedMessage('attachment-only')?.attachments, [{ name: 'shot.png' }]);
+  assert.equal(store.readQueuedMessage('empty-queue'), null);
+});
+
 test('clearing the queued message leaves the draft text alone', async () => {
   const store = await loadStore();
   store.writeDraftText('session-a', 'keep me');

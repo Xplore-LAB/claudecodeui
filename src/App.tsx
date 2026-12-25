@@ -1,5 +1,6 @@
-import { BrowserRouter as Router, Route, Routes } from 'react-router-dom';
-import { I18nextProvider } from 'react-i18next';
+import { lazy, Suspense } from 'react';
+import { BrowserRouter as Router, Navigate, Outlet, Route, Routes, useParams } from 'react-router-dom';
+import { I18nextProvider, useTranslation } from 'react-i18next';
 
 import { ThemeProvider } from '@/shared/context/ThemeContext';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
@@ -9,8 +10,17 @@ import { WebSocketProvider } from '@/shared/context/WebSocketContext';
 import { PluginsProvider } from '@/modules/plugins';
 import { ProjectWorkspaceRoute } from '@/modules/project-workspace';
 import { i18n } from '@/modules/i18n';
+import { DeviceNotificationSync } from '@/modules/device-notifications';
+import { OxygenAnalysisPage } from '@/modules/oxygen-analysis';
+import { RemoteBrowserProvider } from '@/modules/remote-browser';
 
 const DEPLOYMENT_ASSET_DIRECTORIES = new Set(['assets', 'static', 'icons', 'images']);
+const LingerPage = lazy(() => import('@/modules/linger/LingerPage').then(module => ({ default: module.LingerPage })));
+
+function LingerLoading() {
+  const { t } = useTranslation('common');
+  return <div role="status" className="p-6 text-sm text-muted-foreground">{t('linger.opening')}</div>;
+}
 
 /**
  * Detect the router basename from explicit runtime config or deployment hints.
@@ -105,6 +115,24 @@ function detectRouterBasename() {
   return detectedBasename;
 }
 
+function LegacyViewerRedirect() {
+  const { sessionId } = useParams<{ sessionId?: string }>();
+  return <Navigate to={sessionId ? `/session/${encodeURIComponent(sessionId)}` : '/'} replace />;
+}
+
+function InteractiveWorkspaceProviders() {
+  return (
+    <WebSocketProvider>
+      <DeviceNotificationSync />
+      <PluginsProvider>
+        <TasksSettingsProvider>
+          <TaskMasterProvider><Outlet /></TaskMasterProvider>
+        </TasksSettingsProvider>
+      </PluginsProvider>
+    </WebSocketProvider>
+  );
+}
+
 /** Rendered by main.tsx; mounts the shared providers, the auth gate and the project workspace routes. */
 export default function App() {
   const routerBasename = detectRouterBasename();
@@ -113,24 +141,28 @@ export default function App() {
     <I18nextProvider i18n={i18n}>
       <ThemeProvider>
         <UiPreferencesProvider>
-        <AuthProvider>
-          <WebSocketProvider>
-            <PluginsProvider>
-              <TasksSettingsProvider>
-                <TaskMasterProvider>
-                <ProtectedRoute>
-                  <Router basename={routerBasename}>
-                    <Routes>
-                      <Route path="/" element={<ProjectWorkspaceRoute />} />
-                      <Route path="/session/:sessionId" element={<ProjectWorkspaceRoute />} />
-                    </Routes>
-                  </Router>
-                </ProtectedRoute>
-                </TaskMasterProvider>
-              </TasksSettingsProvider>
-            </PluginsProvider>
-          </WebSocketProvider>
-        </AuthProvider>
+          <AuthProvider>
+            <ProtectedRoute>
+              <Suspense fallback={<div role="status" className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">Loading CloudCLI…</div>}>
+                <Router basename={routerBasename}>
+                  <Routes>
+                    <Route path="/viewer/:sessionId?" element={<LegacyViewerRedirect />} />
+                    <Route element={<InteractiveWorkspaceProviders />}>
+                      <Route path="/" element={<RemoteBrowserProvider><ProjectWorkspaceRoute /></RemoteBrowserProvider>} />
+                      <Route path="/session/:sessionId" element={<RemoteBrowserProvider><ProjectWorkspaceRoute /></RemoteBrowserProvider>} />
+                      <Route path="/cpolar-sites" element={<Navigate to="/" replace />} />
+                      <Route path="/oxygen-analysis" element={<OxygenAnalysisPage />} />
+                      <Route path="/linger/:section?" element={
+                        <Suspense fallback={<LingerLoading />}>
+                          <LingerPage />
+                        </Suspense>
+                      } />
+                    </Route>
+                  </Routes>
+                </Router>
+              </Suspense>
+            </ProtectedRoute>
+          </AuthProvider>
         </UiPreferencesProvider>
       </ThemeProvider>
     </I18nextProvider>

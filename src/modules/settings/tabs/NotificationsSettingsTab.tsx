@@ -1,4 +1,5 @@
 import { Bell, BellOff, BellRing, Loader2, Play, Volume2 } from 'lucide-react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/shared/ui';
@@ -11,6 +12,10 @@ type NotificationsSettingsTabProps = {
   pushPermission: NotificationPermission | 'unsupported';
   isPushSubscribed: boolean;
   isPushLoading: boolean;
+  pushError?: string;
+  isAndroid?: boolean;
+  onTestNotification?: () => Promise<void>;
+  onOpenNotificationPermissions?: () => void;
   onEnablePush: () => void;
   onDisablePush: () => void;
   isDesktop?: boolean;
@@ -32,6 +37,10 @@ export default function NotificationsSettingsTab({
   pushPermission,
   isPushSubscribed,
   isPushLoading,
+  pushError,
+  isAndroid = false,
+  onTestNotification,
+  onOpenNotificationPermissions,
   onEnablePush,
   onDisablePush,
   isDesktop = false,
@@ -43,6 +52,8 @@ export default function NotificationsSettingsTab({
 
   const pushSupported = pushPermission !== 'unsupported';
   const pushDenied = pushPermission === 'denied';
+  // Test delivery has an independent result from enabling notifications.
+  const [testStatus, setTestStatus] = useState('');
 
   return (
     <div className="space-y-6 md:space-y-8">
@@ -104,11 +115,15 @@ export default function NotificationsSettingsTab({
         </div>
       ) : (
         <div className="space-y-4 rounded-lg border border-border bg-card p-4">
-          <h4 className="font-medium text-foreground">{t('notifications.webPush.title')}</h4>
+          <h4 className="font-medium text-foreground">{isAndroid ? t('notifications.android.title') : t('notifications.webPush.title')}</h4>
+          <p className="text-sm text-muted-foreground">{t(isAndroid ? 'notifications.android.description' : 'notifications.webPush.deviceHint')}</p>
           {!pushSupported ? (
             <p className="text-sm text-muted-foreground">{t('notifications.webPush.unsupported')}</p>
           ) : pushDenied ? (
-            <p className="text-sm text-muted-foreground">{t('notifications.webPush.denied')}</p>
+            <div className="space-y-2">
+              <p className="text-sm text-muted-foreground">{t(isAndroid ? 'notifications.android.denied' : 'notifications.webPush.denied')}</p>
+              {isAndroid && <Button type="button" variant="outline" onClick={onOpenNotificationPermissions}>{t('notifications.android.openSettings')}</Button>}
+            </div>
           ) : (
             <div className="flex items-center gap-3">
               <button
@@ -149,6 +164,15 @@ export default function NotificationsSettingsTab({
           )}
         </div>
       )}
+
+      {pushError && <p role="alert" className="text-sm text-destructive">{pushError}</p>}
+      {onTestNotification && (isPushSubscribed || desktopNotifications?.enabled) && <div className="flex flex-wrap items-center gap-3">
+        <Button type="button" variant="outline" onClick={async () => {
+          try { await onTestNotification(); setTestStatus(t('notifications.test.sent')); }
+          catch (cause) { setTestStatus(cause instanceof Error ? cause.message : t('notifications.test.failed')); }
+        }}>{t('notifications.test.button')}</Button>
+        {testStatus && <span role="status" className="text-sm text-muted-foreground">{testStatus}</span>}
+      </div>}
 
       <div className="space-y-4 rounded-lg border border-border bg-card p-4">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">

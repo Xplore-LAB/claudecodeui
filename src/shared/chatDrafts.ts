@@ -19,6 +19,8 @@ import type { QueuedSendOptions } from '@/shared/types';
 /** A queued message as it is stored: text plus the send options it was composed under. */
 export type StoredQueuedMessage = {
   content: string;
+  /** Lets a queued text attachment be reopened as an editable draft. */
+  originalDraft?: string;
   options?: QueuedSendOptions;
   /** Legacy image-only descriptors retained for queued draft compatibility. */
   images?: unknown[];
@@ -194,6 +196,7 @@ export function readQueuedMessage(scope: string): StoredQueuedMessage | null {
     return null;
   }
 
+  const content = typeof queued.content === 'string' ? queued.content : '';
   const attachments = Array.isArray(queued.attachments)
     ? queued.attachments
     : Array.isArray(queued.images)
@@ -201,8 +204,8 @@ export function readQueuedMessage(scope: string): StoredQueuedMessage | null {
       : [];
 
   // A queued message with neither text nor attachments has nothing to send.
-  return queued.content.trim() || attachments.length > 0
-    ? { ...queued, attachments }
+  return content.trim() || attachments.length > 0
+    ? { ...queued, content, attachments }
     : null;
 }
 

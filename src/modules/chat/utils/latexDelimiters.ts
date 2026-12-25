@@ -61,7 +61,12 @@ type DelimiterEdit = { start: number; end: number; value: string };
  * Used by chat's <Markdown> on every message body, after
  * normalizeInlineCodeFences has settled the code spans this reads.
  */
-export function normalizeLatexDelimiters(text: string): string {
+export function normalizeLatexDelimiters(text: string, allowSingleDollarMath = false): string {
+  const source = allowSingleDollarMath && text.includes('$') ? normalizeSingleDollarMath(text) : text;
+  return normalizeBracketDelimiters(source);
+}
+
+function normalizeBracketDelimiters(text: string): string {
   if (!text || typeof text !== 'string' || !LATEX_OPENER_PATTERN.test(text)) {
     return text;
   }
@@ -82,6 +87,17 @@ export function normalizeLatexDelimiters(text: string): string {
   } catch {
     return text;
   }
+}
+
+/** ACP replies use dollar-delimited formulas. Keep currency, escaped dollars, and code literal. */
+function normalizeSingleDollarMath(text: string): string {
+  const code = buildCodeMask(text);
+  const candidates = /(?<![\\$])\$\$[\s\S]*?\$\$|(?<![\\$])\$(?![\s$])([^$\n]+?)(?<![\\\s])\$(?![\d$])/g;
+  return text.replace(candidates, (source, formula: string | undefined, index: number) => {
+    if (!formula || spansCode(code, index, index + source.length)) return source;
+    const looksLikeMath = /\\[A-Za-z]+|[=^_+×÷≤≥±]|^[A-Za-z]$/.test(formula);
+    return looksLikeMath ? '$$ ' + formula + ' $$' : source;
+  });
 }
 
 /**

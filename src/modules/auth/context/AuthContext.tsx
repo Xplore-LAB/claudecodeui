@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ReactNode } from 'react';
 
 import { IS_PLATFORM } from '@/shared/utils';
-import { api, readApiErrorMessage } from '@/shared/api';
+import { api, readApiErrorMessage, reportAndroidRecentSession } from '@/shared/api';
 import { AUTH_SESSION_EXPIRED_EVENT, AUTH_TOKEN_REFRESHED_EVENT, getAuthTokenRefreshDelay, isValidRefreshedToken, storeAuthToken } from '@/shared/authToken';
 import { hydrateChatDrafts, resetChatDrafts } from '@/shared/chatDrafts';
 import { hydrateUserPreferences, resetUserPreferences } from '@/shared/userSettings';
@@ -33,6 +33,7 @@ type AuthSessionPayload = {
 
 type AuthStatusPayload = {
   needsSetup?: boolean;
+  accessKeyEnabled?: boolean;
 };
 
 type AuthUserPayload = {
@@ -48,9 +49,11 @@ type AuthContextValue = {
   token: string | null;
   isLoading: boolean;
   needsSetup: boolean;
+  accessKeyEnabled: boolean;
   hasCompletedOnboarding: boolean;
   error: string | null;
   login: (username: string, password: string) => Promise<AuthActionResult>;
+  loginWithAccessKey: (accessKey: string) => Promise<AuthActionResult>;
   register: (username: string, password: string) => Promise<AuthActionResult>;
   logout: () => void;
   refreshOnboardingStatus: () => Promise<void>;
@@ -80,6 +83,7 @@ const clearStoredToken = () => {
   localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
 };
 
+/** Used by application modules to read the authenticated user and session actions. */
 export function useAuth(): AuthContextValue {
   const context = useContext(AuthContext);
   if (!context) {
@@ -96,6 +100,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const [token, setToken] = useState<string | null>(() => readStoredToken());
   const [isLoading, setIsLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
+  // Only offer key login when this installation has a server-side key hash.
+  const [accessKeyEnabled, setAccessKeyEnabled] = useState(false);
   const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -201,6 +207,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
       const statusResponse = await api.auth.status();
       const statusPayload = await parseJsonSafely<AuthStatusPayload>(statusResponse);
+      if (!statusResponse.ok || !statusPayload) {
+        throw new Error('Failed to load authentication status');
+      }
+      setAccessKeyEnabled(Boolean(statusPayload.accessKeyEnabled));
 
       if (statusPayload?.needsSetup) {
         setNeedsSetup(true);
@@ -325,6 +335,35 @@ export function AuthProvider({ children }: AuthProviderProps) {
     [publishSession, t],
   );
 
+  const loginWithAccessKey = useCallback<AuthContextValue['loginWithAccessKey']>(
+    async (accessKey) => {
+      try {
+        setError(null);
+        const response = await api.auth.loginWithAccessKey(accessKey);
+        const payload = await parseJsonSafely<AuthSessionPayload>(response);
+
+        if (!response.ok || !payload?.token || !payload.user) {
+          const message = response.status === 401
+            ? t('keyLogin.errors.invalidKey')
+            : response.status === 429
+              ? t('keyLogin.errors.tooManyAttempts')
+              : readApiErrorMessage(payload) ?? t(AUTH_ERROR_MESSAGES.loginFailed);
+          setError(message);
+          return { success: false, error: message };
+        }
+
+        await publishSession(payload.user, payload.token);
+        return { success: true };
+      } catch (caughtError) {
+        console.error('Access key login failed:', caughtError instanceof Error ? caughtError.message : 'Network error');
+        const message = t(AUTH_ERROR_MESSAGES.networkError);
+        setError(message);
+        return { success: false, error: message };
+      }
+    },
+    [publishSession, t],
+  );
+
   const register = useCallback<AuthContextValue['register']>(
     async (username, password) => {
       try {
@@ -350,8 +389,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
   );
 
   const logout = useCallback(() => {
-    // JWT logout is client-side: the server endpoint does not maintain a
-    // revocation list, so clearing the session is the complete operation.
+    // Clear the separate Linger Web cookie while the CloudCLI bearer is available.
+    void api.linger.closeWeb().catch(() => {});
+    reportAndroidRecentSession(null);
     clearSession();
   }, [clearSession]);
 
@@ -361,18 +401,22 @@ export function AuthProvider({ children }: AuthProviderProps) {
       token,
       isLoading,
       needsSetup,
+      accessKeyEnabled,
       hasCompletedOnboarding,
       error,
       login,
+      loginWithAccessKey,
       register,
       logout,
       refreshOnboardingStatus,
     }),
     [
+      accessKeyEnabled,
       error,
       hasCompletedOnboarding,
       isLoading,
       login,
+      loginWithAccessKey,
       logout,
       needsSetup,
       refreshOnboardingStatus,
