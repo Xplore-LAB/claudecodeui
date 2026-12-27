@@ -36,21 +36,23 @@ export const COMPOSER_PROMPT_PRESETS = [
   },
   {
     id: 'paper-figure', category: 'science', pinned: 1,
-    aliases: '论文配图 科研绘图 生图 画图 画廊 方法图 原理图 机制图 框架图 流程图 画论文图 PaperBanana PaperVizAgent research-figure pipeline diagram illustration',
+    aliases: '论文配图 科研绘图 生图 画图 画廊 方法图 原理图 机制图 框架图 流程图 画论文图 PaperBanana PaperVizAgent research-figure pipeline diagram illustration PNG PPTX PowerPoint',
     source: { kind: 'builtin', label: 'Codex · PaperBanana' },
     zh: {
-      label: '论文绘图', description: '用方法段或附件设计论文主图，插入草稿后可继续编辑',
-      text: '用 $paperbanana，按照顶会画廊反推案例的设计深度，帮我画一张精美的论文方法图，画风优先，自主设计复杂提示词并迭代审图。\n\n' +
+      label: '论文绘图', description: '先看高清图片，确认后再按原图制作可编辑 PPT',
+      text: '用 $paperbanana，按照顶会画廊反推案例的设计深度，帮我画一张精美的论文方法图，画风优先，自主设计复杂提示词并迭代审图。先交付高清 PNG，等我确认无误后，再按确认稿制作可编辑 PPTX。\n\n' +
         '结合 $research-figure，以我指定的材料、附件或当前讨论为准。若缺少方法内容，先问我最关键的一个问题。不得编造机制或实验数据。\n' +
         '从画廊选取机制相近的实例，只借鉴构图与画风。先锁定输入、输出、关键连线和禁连关系。用同一个例子贯穿各阶段，放大核心操作，逐区设计比例、微型插画和配色含义。写明每个短标签的位置和次数、每条关键箭头的起点与终点。\n' +
-        '用 Codex 内置绘图工具实际出图。除非我另有指定，首稿只传完整文字提示词。对照原文逐项核对标签、箭头方向和实例变化，局部修正后复查。保留最佳图稿、plan.json 和 prompt.txt，注明仍待核对之处。若工具不可用，交付可复用的设计与提示词并说明缺少的能力。',
+        '用 Codex 内置绘图工具实际出图。除非我另有指定，首稿只传完整文字提示词。对照原文核对标签、箭头和实例变化，局部修正后复查。保留图稿、plan.json、prompt.txt 和分层素材。若工具不可用，提供设计与提示词并说明限制。\n' +
+        '先给我带版本号的图片预览和原图下载链接，注明待核对之处，然后停下等我确认。改图后重新发图。只转换我确认的版本，保持构图和画风。文字、模块和箭头用 PPT 原生对象，复杂插画单独可替换。对照原图检查渲染效果，试改文字和箭头后交付。',
     },
     en: {
-      label: 'Paper figure', description: 'Draft an editable request for a paper figure from a method or attachment',
-      text: 'Use $paperbanana to design a polished paper figure with the level of detail of the reverse-engineered conference gallery examples. Prioritize the artwork, write a structured prompt, and review and refine the result.\n\n' +
+      label: 'Paper figure', description: 'Review a high-resolution image first, then get an editable PowerPoint after approval',
+      text: 'Use $paperbanana to design a polished paper figure with the level of detail of the reverse-engineered conference gallery examples. Prioritize the artwork, write a structured prompt, and review and refine the result. Deliver the high-resolution PNG first. Wait for my approval before creating an editable PPTX from that version.\n\n' +
         'Use $research-figure with the material I specify, my attachments or this discussion. If the method is missing, ask the single most important question first. Never invent mechanisms or experimental data.\n' +
         'Choose a gallery example with a similar mechanism for layout and style only. Fix the inputs, outputs, required connections and forbidden links. Track one example across stages, magnify the key operation, and specify proportions, miniature illustrations and color meanings for each region. Specify the position and count of each short label and both endpoints of each key arrow.\n' +
-        'Generate the artwork with the built-in Codex image tool. Unless instructed otherwise, send only the complete text prompt for the first draft. Check labels, arrow directions and changes to the example against the source. Correct locally and recheck. Keep the best image, plan.json and prompt.txt, and flag any remaining issues. If a tool is unavailable, provide the reusable plan and prompt and explain the limitation.',
+        'Generate the artwork with the built-in Codex image tool. Unless instructed otherwise, send only the complete text prompt for the first draft. Check labels, arrow directions and changes to the example against the source. Correct locally and recheck. Keep the image, plan.json, prompt.txt and layered assets. If a tool is unavailable, provide the plan and prompt and explain the limitation.\n' +
+        'Show a versioned preview, a link to the full image and any open issues, then stop for my review. Return revisions as images for fresh approval. Convert only the versions I approve. Preserve the composition and style. Use native PowerPoint text, shapes and arrows, with separate replaceable illustrations. Compare the rendered slide with the approved image and test label and arrow edits before delivery.',
     },
   },
   {

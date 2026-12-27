@@ -6,9 +6,11 @@
 
 ### Paper figure · 论文绘图
 
-> 用 $paperbanana，按照顶会画廊反推案例的设计深度，帮我画一张精美的论文方法图，画风优先，自主设计复杂提示词并迭代审图。
+> 用 $paperbanana，按照顶会画廊反推案例的设计深度，帮我画一张精美的论文方法图，画风优先，自主设计复杂提示词并迭代审图。先交付高清 PNG，等我确认无误后，再按确认稿制作可编辑 PPTX。
 
-Attach a paper or describe the method in a Codex chat. **Paper figure** above the composer appends this request and its drawing instructions to your draft. Review it and press **Send** to run it. This workflow uses the `$paperbanana` and `$research-figure` skills, a figure gallery and image generation on the agent host. [中文使用说明](docs/README.zh-CN.md#论文绘图)
+Attach a paper or describe the method in a Codex chat. **Paper figure** adds the drawing request to your draft. Press **Send** for a high-resolution PNG. Request changes or approve a specific version in chat. The agent then rebuilds the approved figure with editable PowerPoint labels, shapes and arrows. Complex illustrations remain replaceable images.
+
+This workflow uses the `$paperbanana` and `$research-figure` skills, a figure gallery, image generation and PowerPoint editing tools on the agent host. [中文使用说明](docs/README.zh-CN.md#论文绘图)
 
 <p align="center">
  <a href="https://cloudcli.ai">CloudCLI Cloud</a> · <a href="https://cloudcli.ai/docs">Documentation</a> · <a href="https://discord.gg/buxwujPNRE">Discord</a> · <a href="https://github.com/siteboon/claudecodeui/issues">Bug Reports</a> · <a href="CONTRIBUTING.md">Contributing</a>

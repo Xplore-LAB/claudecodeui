@@ -54,8 +54,8 @@ test('paper figure inserts a complete Codex drawing request once and follows the
   fireEvent.click(shortcut());
   const [prompt, gap] = insertText.mock.calls[0];
   expect(gap).toBe('\n\n');
-  expect(prompt.split('\n')[0]).toBe('用 $paperbanana，按照顶会画廊反推案例的设计深度，帮我画一张精美的论文方法图，画风优先，自主设计复杂提示词并迭代审图。');
-  for (const instruction of ['$research-figure', '不得编造', '位置和次数', '起点与终点', '首稿只传完整文字提示词', 'plan.json', 'prompt.txt']) {
+  expect(prompt.split('\n')[0]).toBe('用 $paperbanana，按照顶会画廊反推案例的设计深度，帮我画一张精美的论文方法图，画风优先，自主设计复杂提示词并迭代审图。先交付高清 PNG，等我确认无误后，再按确认稿制作可编辑 PPTX。');
+  for (const instruction of ['$research-figure', '不得编造', '位置和次数', '起点与终点', '首稿只传完整文字提示词', 'plan.json', 'prompt.txt', '改图后重新发图', '只转换我确认的版本', 'PPT 原生对象']) {
     expect(prompt).toContain(instruction);
   }
   rerender(renderActions(method + gap + prompt + '\n图中文字用英文。'));
@@ -82,7 +82,7 @@ test('the research picker previews the same built-in prompt without a spurious e
     fireEvent.click(screen.getByRole('button', { name: '提示词库' }));
     const dialog = within(screen.getByRole('dialog', { name: '提示词库' }));
     fireEvent.click(dialog.getByRole('button', { name: '科研' }));
-    fireEvent.change(dialog.getByRole('searchbox'), { target: { value: 'PaperBanana 方法图' } });
+    fireEvent.change(dialog.getByRole('searchbox'), { target: { value: 'PaperBanana 方法图 PPTX' } });
     expect(dialog.getByRole('button', { name: '论文绘图', pressed: true })).toBeTruthy();
     expect(dialog.queryByRole('link')).toBeNull();
     return dialog;
@@ -98,7 +98,10 @@ test('the English figure shortcut and library work without the plugin bridge', (
   const insertText = vi.fn(() => false);
   render(<ComposerPromptLibrary provider="codex" locale="en-US" insertText={insertText} />);
   fireEvent.click(screen.getByRole('button', { name: 'Paper figure' }));
-  expect(insertText).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Use $paperbanana'), '\n\n');
+  expect(insertText).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/Use \$paperbanana.*PNG first\. Wait for my approval before creating an editable PPTX.*[\s\S]*native PowerPoint text, shapes and arrows/),
+    '\n\n',
+  );
   fireEvent.click(screen.getByRole('button', { name: 'Prompt library' }));
   const dialog = within(screen.getByRole('dialog'));
   fireEvent.change(dialog.getByRole('searchbox'), { target: { value: 'research-figure' } });
