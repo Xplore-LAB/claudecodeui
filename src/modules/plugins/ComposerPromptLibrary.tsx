@@ -1,4 +1,4 @@
-import { Bot, Layers, Search, X } from 'lucide-react';
+import { Bot, Layers, PenTool, Search, X } from 'lucide-react';
 import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -10,10 +10,14 @@ import { Dialog, DialogContent, DialogTitle } from '@/shared/ui';
 import { cn } from '@/shared/utils';
 
 const SHORTCUT_STYLE = 'h-8 shrink-0 whitespace-nowrap rounded-full border border-border bg-muted/50 px-1.5 text-xs font-medium hover:bg-accent focus-visible:outline focus-visible:outline-2 sm:h-9 sm:px-3.5 sm:text-sm';
+const PINNED_PROMPTS = COMPOSER_PROMPT_PRESETS
+  .filter((preset) => preset.pinned !== false)
+  .sort((a, b) => a.pinned - b.pinned);
 
 type ComposerPromptLibraryProps = {
   locale: string;
   provider: LLMProvider;
+  draft?: string;
   workspacePath?: string;
   insertText: (text: string, separator?: string) => boolean;
   children?: ReactNode;
@@ -23,13 +27,29 @@ type ComposerPromptLibraryProps = {
 type PromptPreviewProps = {
   prompt: (typeof COMPOSER_PROMPT_PRESETS)[number];
   language: 'zh' | 'en';
+  inserted: boolean;
   onInsert: (text: string) => void;
 };
 
-function PromptPreview({ prompt, language, onInsert }: PromptPreviewProps) {
+function PromptPreview({ prompt, language, inserted, onInsert }: PromptPreviewProps) {
   // Start with the source whenever the reader opens a different prompt.
   const [showAdaptation, setShowAdaptation] = useState(false);
   const english = language === 'en';
+  // Our own prompts have one complete version, with no external excerpt or translation.
+  if (prompt.source.kind === 'builtin') {
+    return (
+      <div className="min-w-0 rounded-lg border border-border p-3">
+        <p className="text-sm font-medium">{prompt.source.label}</p>
+        <p lang={language} className="mt-2 whitespace-pre-wrap break-words text-sm leading-relaxed text-muted-foreground">
+          {prompt[language].text}
+        </p>
+        <button type="button" disabled={inserted} onClick={() => onInsert(prompt[language].text)}
+          className="mt-3 block min-h-9 w-full rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-60">
+          {inserted ? (english ? 'Already in draft' : '已在草稿中') : (english ? 'Insert into draft' : '插入草稿')}
+        </button>
+      </div>
+    );
+  }
   const sourceIsChinese = prompt.source.kind === 'original-excerpt';
   const excerpt = prompt.source.kind !== 'translation';
   const sourceLabel = sourceIsChinese
@@ -75,7 +95,7 @@ function PromptPreview({ prompt, language, onInsert }: PromptPreviewProps) {
 }
 
 /** Used by DshGoComposerActions to insert prompts, agents, or skills into the chat composer. */
-export function ComposerPromptLibrary({ locale, provider, workspacePath, insertText, children, placement = 'composer' }: ComposerPromptLibraryProps) {
+export function ComposerPromptLibrary({ locale, provider, workspacePath, draft = '', insertText, children, placement = 'composer' }: ComposerPromptLibraryProps) {
   const language = locale.toLowerCase().startsWith('en') ? 'en' : 'zh';
   const english = language === 'en';
   const promptsTitle = english ? 'Prompt library' : '提示词库';
@@ -100,6 +120,9 @@ export function ComposerPromptLibrary({ locale, provider, workspacePath, insertT
     return words.every((word) => searchText.includes(word));
   });
   const selected = matches.find((preset) => preset.id === selection) ?? matches[0];
+  // Derive this from the active draft so removing the prompt or switching sessions re-enables it.
+  const isInserted = (preset: PromptPreviewProps['prompt']) =>
+    preset.source.kind === 'builtin' && (draft.includes(preset.zh.text) || draft.includes(preset.en.text));
 
   function closeLibrary() {
     setLibrary(null);
@@ -118,9 +141,10 @@ export function ComposerPromptLibrary({ locale, provider, workspacePath, insertT
   const title = library ? titles[library] : promptsTitle;
   const triggerStyle = placement === 'rail'
     ? 'flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground'
-    : cn(SHORTCUT_STYLE, 'flex items-center justify-center gap-1.5 bg-background text-muted-foreground hover:text-foreground',
+    : cn(SHORTCUT_STYLE, 'flex min-w-8 items-center justify-center gap-1.5 bg-background text-muted-foreground hover:text-foreground',
       placement === 'sidebar' && 'h-9 min-w-0 flex-1 rounded-lg px-2');
 
+  const triggerLabelStyle = placement === 'composer' ? 'hidden min-[420px]:inline' : '';
   return (
     <Dialog open={library !== null} onOpenChange={(open) => { if (!open) closeLibrary(); }}>
       <div className={cn('flex min-w-0 items-center gap-1.5', {
@@ -130,9 +154,12 @@ export function ComposerPromptLibrary({ locale, provider, workspacePath, insertT
       })}>
         {placement === 'composer' && (
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto" role="group" aria-label={english ? 'Quick prompts' : '常用提示词'}>
-          {COMPOSER_PROMPT_PRESETS.filter((preset) => preset.pinned).map((preset) => (
-            <button key={preset.id} type="button" className={SHORTCUT_STYLE} title={preset[language].description}
+          {PINNED_PROMPTS.map((preset) => (
+            <button key={preset.id} type="button" disabled={isInserted(preset)}
+              className={cn(SHORTCUT_STYLE, preset.id === 'paper-figure' && 'inline-flex items-center gap-1 border-primary/25 bg-primary/5 text-primary disabled:opacity-60')}
+              title={isInserted(preset) ? (english ? 'Already in draft' : '已在草稿中') : preset[language].description}
               onClick={() => insertText(preset[language].text, '\n\n')}>
+              {preset.id === 'paper-figure' && <PenTool className="h-3.5 w-3.5" aria-hidden="true" />}
               {preset[language].label}
             </button>
           ))}
@@ -142,17 +169,17 @@ export function ComposerPromptLibrary({ locale, provider, workspacePath, insertT
         <button type="button" aria-haspopup="dialog" aria-expanded={library === 'prompts'} aria-label={promptsTitle}
           title={promptsTitle} className={triggerStyle} onClick={() => setLibrary('prompts')}>
           <Search className="h-3.5 w-3.5" aria-hidden="true" />
-          {placement !== 'rail' && (english ? 'Prompts' : '提示词')}
+          {placement !== 'rail' && <span className={triggerLabelStyle}>{english ? 'Prompts' : '提示词'}</span>}
         </button>
         <button type="button" aria-haspopup="dialog" aria-expanded={library === 'agents'} aria-label={agentsTitle}
           title={agentsTitle} className={triggerStyle} onClick={() => setLibrary('agents')}>
           <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-          {placement !== 'rail' && agentsTitle}
+          {placement !== 'rail' && <span className={triggerLabelStyle}>{agentsTitle}</span>}
         </button>
         <button type="button" aria-haspopup="dialog" aria-expanded={library === 'skills'} aria-label={skillsTitle}
           title={skillsTitle} className={triggerStyle} onClick={() => setLibrary('skills')}>
           <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-          {placement !== 'rail' && skillsTitle}
+          {placement !== 'rail' && <span className={triggerLabelStyle}>{skillsTitle}</span>}
         </button>
       </div>
       <DialogContent aria-labelledby={titleId} wrapperClassName={placement === 'composer' ? undefined : 'z-[60]'}
@@ -204,7 +231,7 @@ export function ComposerPromptLibrary({ locale, provider, workspacePath, insertT
                 </button>
               ))}
             </div>
-            <PromptPreview key={selected.id} prompt={selected} language={language}
+            <PromptPreview key={selected.id} prompt={selected} language={language} inserted={isInserted(selected)}
               onInsert={insertPrompt} />
           </div>
         ) : (

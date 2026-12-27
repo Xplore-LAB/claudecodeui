@@ -4,6 +4,12 @@
  <p>A desktop and mobile UI for <a href="https://docs.anthropic.com/en/docs/claude-code">Claude Code</a>, <a href="https://docs.cursor.com/en/cli/overview">Cursor CLI</a>, and <a href="https://developers.openai.com/codex">Codex</a>.<br>Use it locally or remotely to view your active projects and sessions from everywhere.</p>
 </div>
 
+### Paper figure · 论文绘图
+
+> 用 $paperbanana，按照顶会画廊反推案例的设计深度，帮我画一张精美的论文方法图，画风优先，自主设计复杂提示词并迭代审图。
+
+Attach a paper or describe the method in a Codex chat. **Paper figure** above the composer appends this request and its drawing instructions to your draft. Review it and press **Send** to run it. This workflow uses the `$paperbanana` and `$research-figure` skills, a figure gallery and image generation on the agent host. [中文使用说明](docs/README.zh-CN.md#论文绘图)
+
 <p align="center">
  <a href="https://cloudcli.ai">CloudCLI Cloud</a> · <a href="https://cloudcli.ai/docs">Documentation</a> · <a href="https://discord.gg/buxwujPNRE">Discord</a> · <a href="https://github.com/siteboon/claudecodeui/issues">Bug Reports</a> · <a href="CONTRIBUTING.md">Contributing</a>
 </p>

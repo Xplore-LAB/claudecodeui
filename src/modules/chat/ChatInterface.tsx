@@ -644,7 +644,7 @@ function ChatInterface({
 
           {isActive && !editingAnchorId && (
             <DshGoComposerActions key={currentSessionId || selectedSession?.id || 'new'}
-              sessionId={currentSessionId || selectedSession?.id} provider={provider}
+              sessionId={currentSessionId || selectedSession?.id} provider={provider} draft={input}
               workspacePath={selectedProject?.fullPath || selectedProject?.path}
               hidden={isProcessing || terminalStarting || Boolean(terminalComposer.composerProps.submissionPending)} insertText={insertComposerText} />
           )}

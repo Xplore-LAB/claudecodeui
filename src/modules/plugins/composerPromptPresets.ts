@@ -11,10 +11,10 @@ export const COMPOSER_PROMPT_CATEGORIES = [
   { id: 'verification', zh: '核查', en: 'Verification' },
 ] as const;
 
-/** Source translations and localized adaptations used by the composer shortcuts and library. */
+/** Library order stays stable. Numeric pin positions put the first shortcuts within reach on narrow screens. */
 export const COMPOSER_PROMPT_PRESETS = [
   {
-    id: 'summary', category: 'organize', pinned: true,
+    id: 'summary', category: 'organize', pinned: 2,
     aliases: '总结 摘要 纪要 近况 交接 recap summarize handoff executive summary',
     source: {
       label: 'OpenAI Academy · Write an executive summary',
@@ -35,7 +35,26 @@ export const COMPOSER_PROMPT_PRESETS = [
     },
   },
   {
-    id: 'research', category: 'verification', pinned: true,
+    id: 'paper-figure', category: 'science', pinned: 1,
+    aliases: '论文配图 科研绘图 生图 画图 画廊 方法图 原理图 机制图 框架图 流程图 画论文图 PaperBanana PaperVizAgent research-figure pipeline diagram illustration',
+    source: { kind: 'builtin', label: 'Codex · PaperBanana' },
+    zh: {
+      label: '论文绘图', description: '用方法段或附件设计论文主图，插入草稿后可继续编辑',
+      text: '用 $paperbanana，按照顶会画廊反推案例的设计深度，帮我画一张精美的论文方法图，画风优先，自主设计复杂提示词并迭代审图。\n\n' +
+        '结合 $research-figure，以我指定的材料、附件或当前讨论为准。若缺少方法内容，先问我最关键的一个问题。不得编造机制或实验数据。\n' +
+        '从画廊选取机制相近的实例，只借鉴构图与画风。先锁定输入、输出、关键连线和禁连关系。用同一个例子贯穿各阶段，放大核心操作，逐区设计比例、微型插画和配色含义。写明每个短标签的位置和次数、每条关键箭头的起点与终点。\n' +
+        '用 Codex 内置绘图工具实际出图。除非我另有指定，首稿只传完整文字提示词。对照原文逐项核对标签、箭头方向和实例变化，局部修正后复查。保留最佳图稿、plan.json 和 prompt.txt，注明仍待核对之处。若工具不可用，交付可复用的设计与提示词并说明缺少的能力。',
+    },
+    en: {
+      label: 'Paper figure', description: 'Draft an editable request for a paper figure from a method or attachment',
+      text: 'Use $paperbanana to design a polished paper figure with the level of detail of the reverse-engineered conference gallery examples. Prioritize the artwork, write a structured prompt, and review and refine the result.\n\n' +
+        'Use $research-figure with the material I specify, my attachments or this discussion. If the method is missing, ask the single most important question first. Never invent mechanisms or experimental data.\n' +
+        'Choose a gallery example with a similar mechanism for layout and style only. Fix the inputs, outputs, required connections and forbidden links. Track one example across stages, magnify the key operation, and specify proportions, miniature illustrations and color meanings for each region. Specify the position and count of each short label and both endpoints of each key arrow.\n' +
+        'Generate the artwork with the built-in Codex image tool. Unless instructed otherwise, send only the complete text prompt for the first draft. Check labels, arrow directions and changes to the example against the source. Correct locally and recheck. Keep the best image, plan.json and prompt.txt, and flag any remaining issues. If a tool is unavailable, provide the reusable plan and prompt and explain the limitation.',
+    },
+  },
+  {
+    id: 'research', category: 'verification', pinned: 3,
     aliases: '搜索 搜资料 联网 查证 事实核查 参考文献 来源 web search fact check sources evidence Ai2 Allen Institute DR Tulu',
     source: {
       label: 'Ai2 · DR Tulu, Figure 16 §1.1',
@@ -61,7 +80,7 @@ export const COMPOSER_PROMPT_PRESETS = [
     },
   },
   {
-    id: 'tasks', category: 'organize', pinned: true,
+    id: 'tasks', category: 'organize', pinned: 4,
     aliases: '清单 行动项 执行计划 后续步骤 明日任务 todo action items checklist',
     source: {
       label: 'OpenAI Academy · Create an action items list',
@@ -82,7 +101,7 @@ export const COMPOSER_PROMPT_PRESETS = [
     },
   },
   {
-    id: 'polish', category: 'writing', pinned: true,
+    id: 'polish', category: 'writing', pinned: 5,
     aliases: '改写 优化文案 表达 清晰 精简 改上一版 edit polish rewrite plain language',
     source: {
       label: 'OpenAI Academy · Rewrite a process document',

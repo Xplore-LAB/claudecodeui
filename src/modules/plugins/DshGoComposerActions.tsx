@@ -21,8 +21,9 @@ type Capsule = { key: string; label: string; source: string; text?: string; pkg:
 const REPLACED_ACTIONS = new Set(['dsh-go-example-quick/summarize', 'dsh-go-example-quick/translate']);
 
 /** Displays prompt shortcuts and plugin-provided composer actions in ChatInterface. */
-export function DshGoComposerActions({ hidden, insertText, sessionId, provider, workspacePath }: {
+export function DshGoComposerActions({ hidden, insertText, sessionId, provider, workspacePath, draft }: {
   hidden: boolean;
+  draft?: string;
   sessionId?: string;
   provider: LLMProvider;
   workspacePath?: string;
@@ -89,7 +90,7 @@ export function DshGoComposerActions({ hidden, insertText, sessionId, provider, 
   if (hidden) return null;
   return (
     <>
-    <ComposerPromptLibrary locale={locale} provider={provider} workspacePath={workspacePath} insertText={insertText}>
+    <ComposerPromptLibrary locale={locale} provider={provider} workspacePath={workspacePath} draft={draft} insertText={insertText}>
       {capsules.map(capsule => (
         <button key={capsule.key} type="button" title={capsule.source}
           onClick={() => {

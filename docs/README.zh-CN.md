@@ -4,6 +4,14 @@
  <p><a href="https://docs.anthropic.com/en/docs/claude-code">Claude Code</a>、<a href="https://docs.cursor.com/en/cli/overview">Cursor CLI</a>、<a href="https://developers.openai.com/codex">Codex</a> 的桌面和移动端 UI。可在本地或远程使用，从任何地方查看激活的项目与会话。</p>
 </div>
 
+### 论文绘图
+
+> 用 $paperbanana，按照顶会画廊反推案例的设计深度，帮我画一张精美的论文方法图，画风优先，自主设计复杂提示词并迭代审图。
+
+在 Codex 会话里附上论文或写下方法，点输入框上方的 **论文绘图**。按钮会在草稿后追加这句口令和绘图细则，保留材料，点 **发送** 后才运行。也可在 **提示词库 → 科研 → 论文绘图** 预览完整指令。
+
+运行环境需提供 `$paperbanana`、`$research-figure`、顶会图例库和生图工具。默认由助手查看图例，首稿只向绘图模型提交文字。保留的 `plan.json` 和 `prompt.txt` 可用于返修。需要直接拖动箭头时，可补充要求交付 draw.io 源文件。
+
 <p align="center">
  <a href="https://cloudcli.ai">CloudCLI Cloud</a> · <a href="https://cloudcli.ai/docs">文档</a> · <a href="https://discord.gg/buxwujPNRE">Discord</a> · <a href="https://github.com/siteboon/claudecodeui/issues">Bug 报告</a> · <a href="../CONTRIBUTING.md">贡献指南</a>
 </p>

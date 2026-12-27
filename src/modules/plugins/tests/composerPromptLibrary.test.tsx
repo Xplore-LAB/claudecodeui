@@ -39,6 +39,75 @@ test('curated shortcuts insert editable prompts and keep custom plugin actions',
   expect(requests).toHaveBeenCalledOnce();
 });
 
+test('paper figure inserts a complete Codex drawing request once and follows the active draft', () => {
+  const insertText = vi.fn((_text: string, _gap?: string) => true);
+  const renderActions = (draft: string, hidden = false) => (
+    <DshGoComposerActions provider="codex" hidden={hidden} draft={draft} insertText={insertText} />
+  );
+  const method = '保留原文里的 Q、K、V，画出各自的箭头。';
+  const { rerender } = render(renderActions(method));
+  const shortcut = () => within(screen.getByRole('group', { name: '常用提示词' }))
+    .getByRole('button', { name: '论文绘图' });
+  expect(shortcut().parentElement?.firstElementChild).toBe(shortcut());
+  expect(shortcut().getAttribute('type')).toBe('button');
+  expect(insertText).not.toHaveBeenCalled();
+  fireEvent.click(shortcut());
+  const [prompt, gap] = insertText.mock.calls[0];
+  expect(gap).toBe('\n\n');
+  expect(prompt.split('\n')[0]).toBe('用 $paperbanana，按照顶会画廊反推案例的设计深度，帮我画一张精美的论文方法图，画风优先，自主设计复杂提示词并迭代审图。');
+  for (const instruction of ['$research-figure', '不得编造', '位置和次数', '起点与终点', '首稿只传完整文字提示词', 'plan.json', 'prompt.txt']) {
+    expect(prompt).toContain(instruction);
+  }
+  rerender(renderActions(method + gap + prompt + '\n图中文字用英文。'));
+  expect(shortcut().hasAttribute('disabled')).toBe(true);
+  fireEvent.click(shortcut());
+  expect(insertText).toHaveBeenCalledOnce();
+  rerender(renderActions('', true));
+  expect(screen.queryByRole('button', { name: '论文绘图' })).toBeNull();
+  rerender(renderActions(''));
+  expect(shortcut().hasAttribute('disabled')).toBe(false);
+  fireEvent.click(shortcut());
+  expect(insertText.mock.calls[1]).toEqual([prompt, gap]);
+});
+
+test('the research picker previews the same built-in prompt without a spurious external source', () => {
+  const insertText = vi.fn((_text: string, _gap?: string) => true);
+  const renderLibrary = (draft: string) => (
+    <ComposerPromptLibrary provider="codex" locale="zh-CN" draft={draft} insertText={insertText} />
+  );
+  const { rerender } = render(renderLibrary(''));
+  fireEvent.click(screen.getByRole('button', { name: '论文绘图' }));
+  const [prompt] = insertText.mock.calls[0];
+  const preview = () => {
+    fireEvent.click(screen.getByRole('button', { name: '提示词库' }));
+    const dialog = within(screen.getByRole('dialog', { name: '提示词库' }));
+    fireEvent.click(dialog.getByRole('button', { name: '科研' }));
+    fireEvent.change(dialog.getByRole('searchbox'), { target: { value: 'PaperBanana 方法图' } });
+    expect(dialog.getByRole('button', { name: '论文绘图', pressed: true })).toBeTruthy();
+    expect(dialog.queryByRole('link')).toBeNull();
+    return dialog;
+  };
+  fireEvent.click(preview().getByRole('button', { name: '插入草稿' }));
+  expect(insertText.mock.calls[1]).toEqual([prompt, '\n\n']);
+  rerender(renderLibrary(prompt));
+  expect(preview().getByRole('button', { name: '已在草稿中' }).hasAttribute('disabled')).toBe(true);
+  expect(insertText).toHaveBeenCalledTimes(2);
+});
+
+test('the English figure shortcut and library work without the plugin bridge', () => {
+  const insertText = vi.fn(() => false);
+  render(<ComposerPromptLibrary provider="codex" locale="en-US" insertText={insertText} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Paper figure' }));
+  expect(insertText).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Use $paperbanana'), '\n\n');
+  fireEvent.click(screen.getByRole('button', { name: 'Prompt library' }));
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.change(dialog.getByRole('searchbox'), { target: { value: 'research-figure' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Insert into draft' }));
+  expect(dialog.getByRole('alert').textContent).toContain('Open a chat');
+  expect(insertText.mock.calls[1]).toEqual(insertText.mock.calls[0]);
+  expect(requests).not.toHaveBeenCalled();
+});
+
 test('the library finds a prompt by alias and shows its source before insertion', () => {
   const insertText = vi.fn(() => true);
   render(<DshGoComposerActions provider="codex" hidden={false} insertText={insertText} />);
