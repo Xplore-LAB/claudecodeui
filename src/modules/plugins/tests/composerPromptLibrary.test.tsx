@@ -54,8 +54,8 @@ test('paper figure inserts a complete Codex drawing request once and follows the
   fireEvent.click(shortcut());
   const [prompt, gap] = insertText.mock.calls[0];
   expect(gap).toBe('\n\n');
-  expect(prompt.split('\n')[0]).toBe('用 $paperbanana，按照顶会画廊反推案例的设计深度，帮我画一张精美的论文方法图，画风优先，自主设计复杂提示词并迭代审图。先交付高清 PNG，等我确认无误后，再按确认稿制作可编辑 PPTX。');
-  for (const instruction of ['$research-figure', '不得编造', '位置和次数', '起点与终点', '首稿只传完整文字提示词', 'plan.json', 'prompt.txt', '改图后重新发图', '只转换我确认的版本', 'PPT 原生对象']) {
+  expect(prompt.split('\n')[0]).toBe('用 $paperbanana 画论文图。复现时按原图锁定版式、标注和连线，原创时按顶会论文的设计深度展现原理。先交付高清 PNG，等我确认无误后，再按确认稿制作可编辑 PPTX。');
+  for (const instruction of ['$research-figure', '不得编造', '位置和次数', '起点与终点', '复现指定原图时，一图一稿', '不得合图', '矢量结构', '按原图同宽', '原创首稿默认只传文字', '无参考图、盲画或对照', 'plan.json', 'prompt.txt', '改图后重新发图', '只转换我确认的版本', 'PPT 原生对象']) {
     expect(prompt).toContain(instruction);
   }
   rerender(renderActions(method + gap + prompt + '\n图中文字用英文。'));
@@ -95,9 +95,13 @@ test('the research picker previews the same built-in prompt without a spurious e
 });
 
 test('the English figure shortcut and library work without the plugin bridge', () => {
-  const insertText = vi.fn(() => false);
+  const insertText = vi.fn((_text: string, _gap?: string) => false);
   render(<ComposerPromptLibrary provider="codex" locale="en-US" insertText={insertText} />);
   fireEvent.click(screen.getByRole('button', { name: 'Paper figure' }));
+  const [brief] = insertText.mock.calls[0];
+  for (const part of ['one numbered figure', 'native vector structure', 'text alone by default for new designs', 'blind or comparison']) {
+    expect(brief).toContain(part);
+  }
   expect(insertText).toHaveBeenCalledExactlyOnceWith(
     expect.stringMatching(/Use \$paperbanana.*PNG first\. Wait for my approval before creating an editable PPTX.*[\s\S]*native PowerPoint text, shapes and arrows/),
     '\n\n',

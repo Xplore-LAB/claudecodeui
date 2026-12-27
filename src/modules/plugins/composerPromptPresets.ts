@@ -36,23 +36,25 @@ export const COMPOSER_PROMPT_PRESETS = [
   },
   {
     id: 'paper-figure', category: 'science', pinned: 1,
-    aliases: '论文配图 科研绘图 生图 画图 画廊 方法图 原理图 机制图 框架图 流程图 画论文图 PaperBanana PaperVizAgent research-figure pipeline diagram illustration PNG PPTX PowerPoint',
+    aliases: '忠实复现 复刻 原创 重绘 原图 replica reproduce 论文配图 科研绘图 生图 画图 画廊 方法图 原理图 机制图 框架图 流程图 画论文图 PaperBanana PaperVizAgent research-figure pipeline diagram illustration PNG PPTX PowerPoint',
     source: { kind: 'builtin', label: 'Codex · PaperBanana' },
     zh: {
-      label: '论文绘图', description: '先看高清图片，确认后再按原图制作可编辑 PPT',
-      text: '用 $paperbanana，按照顶会画廊反推案例的设计深度，帮我画一张精美的论文方法图，画风优先，自主设计复杂提示词并迭代审图。先交付高清 PNG，等我确认无误后，再按确认稿制作可编辑 PPTX。\n\n' +
-        '结合 $research-figure，以我指定的材料、附件或当前讨论为准。若缺少方法内容，先问我最关键的一个问题。不得编造机制或实验数据。\n' +
-        '从画廊选取机制相近的实例，只借鉴构图与画风。先锁定输入、输出、关键连线和禁连关系。用同一个例子贯穿各阶段，放大核心操作，逐区设计比例、微型插画和配色含义。写明每个短标签的位置和次数、每条关键箭头的起点与终点。\n' +
-        '用 Codex 内置绘图工具实际出图。除非我另有指定，首稿只传完整文字提示词。对照原文核对标签、箭头和实例变化，局部修正后复查。保留图稿、plan.json、prompt.txt 和分层素材。若工具不可用，提供设计与提示词并说明限制。\n' +
-        '先给我带版本号的图片预览和原图下载链接，注明待核对之处，然后停下等我确认。改图后重新发图。只转换我确认的版本，保持构图和画风。文字、模块和箭头用 PPT 原生对象，复杂插画单独可替换。对照原图检查渲染效果，试改文字和箭头后交付。',
+      label: '论文绘图', description: '按原图复现或原创方法图，先审 PNG，确认后再做可编辑 PPT',
+      text: '用 $paperbanana 画论文图。复现时按原图锁定版式、标注和连线，原创时按顶会论文的设计深度展现原理。先交付高清 PNG，等我确认无误后，再按确认稿制作可编辑 PPTX。\n\n' +
+        '结合 $research-figure，按我指定的材料、附件和上下文判断任务。仅作画风参考的图不照搬内容。不得编造机制或实验数据。\n' +
+        '复现指定原图时，一图一稿。先核对图号和裁切，量取比例、区域和留白，逐字记录标签的位置和次数、公式下标、图例及每条连线的起点与终点。保留原图的字重、线宽、配色和信息密度。优先从原件读取或重建矢量结构，只在指定位置补画必要的局部。不得合图、省略回路或擅自美化。按原图同宽叠加或并排逐区复核。\n' +
+        '原创时借鉴机制相近的画廊案例，选择适合本方法的构图。用同一实例贯穿各阶段，放大关键操作，自主设计精细的结构化提示词。用 Codex 内置绘图工具出图，原创首稿默认只传文字。指定无参考图、盲画或对照时，按我规定的输入范围执行。\n' +
+        '从输出反查每条路径，检查多余箭头、格子数量和标记落点。局部修改后复查其余区域。保留图稿、plan.json、实际使用的 prompt.txt 和分层素材，说明参考图使用情况及未解决的问题。\n' +
+        '先发带版本号的图片预览和原尺寸下载链接，等我确认。改图后重新发图。只转换我确认的版本，文字、模块和箭头用 PPT 原生对象，复杂插画可替换。核对渲染效果并试改文字和箭头。',
     },
     en: {
-      label: 'Paper figure', description: 'Review a high-resolution image first, then get an editable PowerPoint after approval',
-      text: 'Use $paperbanana to design a polished paper figure with the level of detail of the reverse-engineered conference gallery examples. Prioritize the artwork, write a structured prompt, and review and refine the result. Deliver the high-resolution PNG first. Wait for my approval before creating an editable PPTX from that version.\n\n' +
-        'Use $research-figure with the material I specify, my attachments or this discussion. If the method is missing, ask the single most important question first. Never invent mechanisms or experimental data.\n' +
-        'Choose a gallery example with a similar mechanism for layout and style only. Fix the inputs, outputs, required connections and forbidden links. Track one example across stages, magnify the key operation, and specify proportions, miniature illustrations and color meanings for each region. Specify the position and count of each short label and both endpoints of each key arrow.\n' +
-        'Generate the artwork with the built-in Codex image tool. Unless instructed otherwise, send only the complete text prompt for the first draft. Check labels, arrow directions and changes to the example against the source. Correct locally and recheck. Keep the image, plan.json, prompt.txt and layered assets. If a tool is unavailable, provide the plan and prompt and explain the limitation.\n' +
-        'Show a versioned preview, a link to the full image and any open issues, then stop for my review. Return revisions as images for fresh approval. Convert only the versions I approve. Preserve the composition and style. Use native PowerPoint text, shapes and arrows, with separate replaceable illustrations. Compare the rendered slide with the approved image and test label and arrow edits before delivery.',
+      label: 'Paper figure', description: 'Reproduce a source figure or design a new one. Review the PNG before an editable PPT.',
+      text: 'Use $paperbanana for a paper figure. Reproduce a specified figure with its layout, labels and connections intact. For a new design, illustrate the mechanism with the detail of a carefully crafted conference paper. Deliver the high-resolution PNG first. Wait for my approval before creating an editable PPTX from that version.\n\n' +
+        'Use $research-figure and the materials, attachments and context I specify. Keep style examples separate from content. Do not invent mechanisms or experimental data.\n' +
+        'For faithful reproduction, work from one numbered figure at a time. Check the crop and measure proportions, regions and whitespace. Record exact labels, positions, multiplicities, subscripts, legends and both endpoints of every connection. Preserve type weight, line widths, palette and density. Prefer native vector structure and reserve generation for necessary local artwork. Preserve all loops. Compare with the source region by region at the same width.\n' +
+        'For an original design, borrow composition from a related mechanism. Follow one example through the stages, magnify the key operation and write a detailed structured prompt. Use the built-in Codex image tool with text alone by default for new designs. Respect any explicit text-only, blind or comparison conditions.\n' +
+        'Trace each path backwards, looking for extra arrows, cell count errors and misplaced markers. Repair locally and recheck unaffected regions. Keep the figure, plan.json, actual prompt.txt when used and layered assets. Report visual inputs and unresolved issues.\n' +
+        'Show a versioned preview and a full-resolution download for approval. Return revisions as images for fresh approval. Convert only approved versions. Use native PowerPoint text, shapes and arrows, with replaceable artwork. Check the render and try editing a label and an arrow.',
     },
   },
   {

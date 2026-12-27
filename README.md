@@ -6,11 +6,11 @@
 
 ### Paper figure · 论文绘图
 
-> 用 $paperbanana，按照顶会画廊反推案例的设计深度，帮我画一张精美的论文方法图，画风优先，自主设计复杂提示词并迭代审图。先交付高清 PNG，等我确认无误后，再按确认稿制作可编辑 PPTX。
+> 用 $paperbanana 画论文图。复现时按原图锁定版式、标注和连线，原创时按顶会论文的设计深度展现原理。先交付高清 PNG，等我确认无误后，再按确认稿制作可编辑 PPTX。
 
-Attach a paper or describe the method in a Codex chat. **Paper figure** adds the drawing request to your draft. Press **Send** for a high-resolution PNG. Request changes or approve a specific version in chat. The agent then rebuilds the approved figure with editable PowerPoint labels, shapes and arrows. Complex illustrations remain replaceable images.
+Name the figure to reproduce, or describe the method for a new design in a Codex chat. **Paper figure** adds the drawing request to your draft. Press **Send** for a high-resolution PNG. Request changes or approve a specific version in chat. The agent then rebuilds the approved figure with editable PowerPoint labels, shapes and arrows. Complex illustrations remain replaceable images.
 
-This workflow uses the `$paperbanana` and `$research-figure` skills, a figure gallery, image generation and PowerPoint editing tools on the agent host. [中文使用说明](docs/README.zh-CN.md#论文绘图)
+Install `$paperbanana` and `$research-figure` on the Codex host. Reproductions preserve the layout, labels and connectors of the selected original. For a new figure, the agent can consult a gallery and send a text brief to the image model. PDF inspection, image generation and PowerPoint editing each require the corresponding tools. [中文使用说明](docs/README.zh-CN.md#论文绘图)
 
 <p align="center">
  <a href="https://cloudcli.ai">CloudCLI Cloud</a> · <a href="https://cloudcli.ai/docs">Documentation</a> · <a href="https://discord.gg/buxwujPNRE">Discord</a> · <a href="https://github.com/siteboon/claudecodeui/issues">Bug Reports</a> · <a href="CONTRIBUTING.md">Contributing</a>
