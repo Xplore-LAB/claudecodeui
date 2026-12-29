@@ -195,8 +195,8 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     isCustomModelsOnly(provider),
   );
 
-  const getProviderModels = async (provider: LLMProvider): Promise<ProviderModelsDefinition> => {
-    const predefined = await resolveProvider(provider).models.getSupportedModels();
+  const getProviderModels = async (provider: LLMProvider, sessionId?: string): Promise<ProviderModelsDefinition> => {
+    const predefined = await resolveProvider(provider).models.getSupportedModels(sessionId);
     return readMergedCatalog(provider, predefined);
   };
 
@@ -456,7 +456,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
         };
       }
 
-      const predefined = await resolveProvider(provider).models.getSupportedModels();
+      const predefined = await resolveProvider(provider).models.getSupportedModels(normalizedSessionId);
       const providerCatalog = readMergedCatalog(provider, predefined);
       const providerModel = await getCurrentActiveModel(provider, normalizedSessionId);
       const resolvedProviderModel = providerModel.model?.trim();

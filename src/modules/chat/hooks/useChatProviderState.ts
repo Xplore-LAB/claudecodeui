@@ -37,7 +37,7 @@ const FALLBACK_DEFAULT_MODEL: Record<LLMProvider, string> = {
   opencode: 'anthropic/claude-sonnet-4-5',
 };
 
-const PROVIDERS: LLMProvider[] = ['claude', 'cursor', 'codex', 'opencode', 'acp'];
+const PROVIDERS: LLMProvider[] = ['claude', 'cursor', 'codex', 'opencode'];
 
 /** localStorage key holding the user's default model for one provider. */
 const providerModelStorageKey = (provider: LLMProvider): string => `${provider}-model`;
@@ -137,14 +137,14 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
   // Every provider's chosen model, not just the active one: switching provider
   // must restore the model that provider was last used with, and the catalogue
   // that validates them arrives asynchronously per provider.
-  const [providerModels, setProviderModels] = useState<Record<LLMProvider, string>>(() => {
+  const [nativeModels, setProviderModels] = useState<Record<LLMProvider, string>>(() => {
     return PROVIDERS.reduce<Record<LLMProvider, string>>((acc, targetProvider) => {
       acc[targetProvider] = localStorage.getItem(providerModelStorageKey(targetProvider))
         || FALLBACK_DEFAULT_MODEL[targetProvider];
       return acc;
     }, { acp: '' } as Record<LLMProvider, string>);
   });
-  const [providerEfforts, setProviderEfforts] = useState<Partial<Record<LLMProvider, string>>>(() => {
+  const [nativeEfforts, setProviderEfforts] = useState<Partial<Record<LLMProvider, string>>>(() => {
     return PROVIDERS.reduce<Partial<Record<LLMProvider, string>>>((acc, targetProvider) => {
       acc[targetProvider] = localStorage.getItem(`${targetProvider}-effort`) || DEFAULT_EFFORT_VALUE;
       return acc;
@@ -162,10 +162,44 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     Partial<Record<LLMProvider, ProviderCapabilities>> | null
   >(null);
 
-  const [providerModelCatalog, setProviderModelCatalog] = useState<
+  const [nativeCatalog, setProviderModelCatalog] = useState<
     Partial<Record<LLMProvider, ProviderModelsDefinition>>
   >({});
-  const [providerModelsLoading, setProviderModelsLoading] = useState(true);
+  const [nativeLoading, setProviderModelsLoading] = useState(true);
+
+  const acpSessionId = (selectedSession?.__provider ?? selectedSession?.provider) === 'acp' ? selectedSession?.id : undefined;
+  const agentKey = acpSessionId ? 'acp:' + (selectedSession?.agentId || acpSessionId) : '';
+  // Only publish a catalog once it belongs to the selected ACP agent. Late replies must never change another chat.
+  const [agentModels, setAgentModels] = useState<{
+    key: string; catalog?: ProviderModelsDefinition; model: string; effort: string;
+  } | null>(null);
+  const activeAgent = agentKey && agentModels?.key === agentKey ? agentModels : null;
+  const providerModelsLoading = agentKey ? !activeAgent : nativeLoading;
+  const providerModels = useMemo(() => ({ ...nativeModels, acp: activeAgent?.model ?? '' }), [nativeModels, activeAgent]);
+  const providerEfforts = useMemo(() => ({ ...nativeEfforts, acp: activeAgent?.effort }), [nativeEfforts, activeAgent]);
+  const providerModelCatalog = useMemo(() => ({ ...nativeCatalog, acp: activeAgent?.catalog }), [nativeCatalog, activeAgent]);
+
+  useEffect(() => {
+    if (!agentKey || !acpSessionId) return;
+    let cancelled = false;
+    async function loadAgentModels() {
+      let catalog: ProviderModelsDefinition | undefined;
+      try {
+        const response = await api.providers.models('acp', acpSessionId);
+        const body = await response.json() as ProviderModelsApiResponse;
+        if (body.success) catalog = body.data?.models;
+      } catch {
+        // An agent with no discoverable catalog can still use its native default.
+      }
+      if (cancelled) return;
+      const saved = localStorage.getItem(agentKey + '-model');
+      const model = saved && catalog?.OPTIONS.some((option) => option.value === saved) ? saved : catalog?.DEFAULT ?? '';
+      const effort = localStorage.getItem(agentKey + '-effort') ?? DEFAULT_EFFORT_VALUE;
+      setAgentModels({ key: agentKey, catalog, model, effort });
+    }
+    void loadAgentModels();
+    return () => { cancelled = true; };
+  }, [agentKey, acpSessionId]);
 
   const providerModelsRequestIdRef = useRef(0);
   const sessionSelectionLoadRequestIdRef = useRef(0);
@@ -173,22 +207,36 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
   const sessionEffortMutationIdRef = useRef(0);
 
   const setStoredProviderModel = useCallback((targetProvider: LLMProvider, model: string) => {
+    if (targetProvider === 'acp') {
+      if (agentKey) {
+        localStorage.setItem(agentKey + '-model', model);
+        setAgentModels((current) => current?.key === agentKey ? { ...current, model } : current);
+      }
+      return;
+    }
     setProviderModels((previous) => (
       previous[targetProvider] === model
         ? previous
         : { ...previous, [targetProvider]: model }
     ));
     localStorage.setItem(providerModelStorageKey(targetProvider), model);
-  }, []);
+  }, [agentKey]);
 
   const setStoredProviderEffort = useCallback((targetProvider: LLMProvider, effort: string) => {
+    if (targetProvider === 'acp') {
+      if (agentKey) {
+        localStorage.setItem(agentKey + '-effort', effort);
+        setAgentModels((current) => current?.key === agentKey ? { ...current, effort } : current);
+      }
+      return;
+    }
     setProviderEfforts((previous) => (
       previous[targetProvider] === effort
         ? previous
         : { ...previous, [targetProvider]: effort }
     ));
     localStorage.setItem(`${targetProvider}-effort`, effort);
-  }, []);
+  }, [agentKey]);
 
   const loadProviderModels = useCallback(async () => {
     const requestId = providerModelsRequestIdRef.current + 1;
@@ -422,12 +470,13 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
       setProvider(readSelectedProvider());
       return;
     }
-    if (!selectedSession?.__provider || selectedSession.__provider === provider) {
+    const nextProvider = selectedSession?.__provider ?? selectedSession?.provider;
+    if (!nextProvider || nextProvider === provider) {
       return;
     }
 
-    setProvider(selectedSession.__provider);
-    if (selectedSession.__provider !== 'acp') writeSelectedProvider(selectedSession.__provider);
+    setProvider(nextProvider);
+    if (nextProvider !== 'acp') writeSelectedProvider(nextProvider);
   }, [provider, selectedSession]);
 
   // Permission prompts belong to a session, not to the transient provider
@@ -484,7 +533,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
   /** Model and reasoning effort recorded for the open session by the backend. */
   const [sessionSelection, setSessionSelection] = useState<SessionProviderSelection | null>(null);
   const selectedSessionId = selectedSession?.id?.trim() || null;
-  const selectedSessionProvider = selectedSession?.__provider ?? provider;
+  const selectedSessionProvider = selectedSession?.__provider ?? selectedSession?.provider ?? provider;
   const selectedSessionKey = selectedSessionId
     ? getSessionSelectionKey(selectedSessionProvider, selectedSessionId)
     : null;

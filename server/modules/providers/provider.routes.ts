@@ -18,7 +18,7 @@ import { userDb } from '@/modules/database/index.js';
 import { terminalResources } from '@/modules/providers/services/terminal-resources.service.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import { queueSessionRecentTopic } from '@/modules/providers/services/session-recent-topic.service.js';
-import { listConversationAgents } from '@/modules/websocket/index.js';
+import { discoverConversationAgents } from '@/modules/websocket/index.js';
 import type {
   CustomProviderModelEffort,
   CustomProviderModelInput,
@@ -35,7 +35,8 @@ const router = express.Router();
 const gzipHistory = promisify(gzip);
 
 router.get('/workspace-agents', (_req, res) => {
-  res.json(createApiSuccessResponse(listConversationAgents()));
+  const { installed, missing } = discoverConversationAgents();
+  res.json({ ...createApiSuccessResponse(installed), missing });
 });
 
 const readPathParam = (value: unknown, name: string): string => {
@@ -735,7 +736,8 @@ router.get(
   '/:provider/models',
   asyncHandler(async (req: Request, res: Response) => {
     const provider = parseProvider(req.params.provider);
-    const models = await providerModelsService.getProviderModels(provider);
+    const sessionId = provider === 'acp' && typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : undefined;
+    const models = await providerModelsService.getProviderModels(provider, sessionId);
     res.json(createApiSuccessResponse({ provider, models }));
   }),
 );

@@ -1,12 +1,13 @@
-import { spawn } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
+import crossSpawn from 'cross-spawn';
+
 import { sessionsDb } from '@/modules/database/index.js';
-import { broadcastSessionUpserted, listConversationAgents, resolveConversationAgent } from '@/modules/websocket/index.js';
+import { broadcastSessionUpserted, resolveConversationAgent } from '@/modules/websocket/index.js';
 import type { IProviderRuntime, IProviderSessions } from '@/shared/interfaces.js';
 import type {
   NormalizedMessage,
@@ -22,7 +23,7 @@ type RpcRecord = Record<string, unknown>;
 
 /** One bounded stdio connection per turn. The Agent owns the resumable session. */
 function openAcpConnection(agentId: string, command: string, args: string[], cwd: string, receive: (message: RpcRecord) => void) {
-  const child = spawn(command, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const child = crossSpawn.spawn(command, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   // Agent diagnostics may contain local configuration. Keep them out of the chat transport.
   let regionRejected = false;
   if (agentId === 'agy') {
@@ -47,7 +48,8 @@ function openAcpConnection(agentId: string, command: string, args: string[], cwd
   child.stdin.on('error', () => fail(new Error('The conversation agent closed its connection.')));
   child.on('close', (code) => fail(new Error(code === 69 && regionRejected
     ? 'Antigravity 启动失败，专用代理未通过美国（US）或新加坡（SG）出口核验。请检查 AGY 专用代理。'
-    : 'The conversation agent exited before replying.')));
+    : agentId === 'openclaw' ? 'OpenClaw 连接已关闭，请检查该服务器的 Gateway 是否正在运行并已授权。'
+      : 'The conversation agent exited before replying.')));
   reader.on('line', (line) => {
     if (closed) return;
     let frame: RpcRecord | null;
@@ -61,6 +63,10 @@ function openAcpConnection(agentId: string, command: string, args: string[], cwd
     if (!request) return;
     const error = readObjectRecord(frame.error);
     if (error) {
+      if (error.code === -32000) {
+        request.reject(new Error('请先在运行 CloudCLI 的服务器上登录 ' + agentId + '，再重试。'));
+        return;
+      }
       const message = typeof error.message === 'string' ? error.message.slice(0, 300) : '';
       const safeMessage = message.replace(/(?:Bearer\s+|(?:api[_ -]?key|token)[=: ]+)[^\s,;]+/gi, '[redacted]');
       request.reject(new Error(safeMessage || 'The conversation agent rejected the request.'));
@@ -120,8 +126,9 @@ type FoldedAcpCatalogState = {
   rawToFolded: Map<string, { model: string; effort: string }>;
 };
 
-let cachedAcpModels: (FoldedAcpCatalogState & { expiresAt: number }) | undefined;
-let pendingAcpModelsProbe: Promise<ProviderModelsDefinition> | undefined;
+// Model identifiers and reasoning variants are private to each conversation adapter.
+const acpCatalogs = new Map<string, FoldedAcpCatalogState & { expiresAt: number }>();
+const acpProbes = new Map<string, Promise<ProviderModelsDefinition>>();
 
 type ExtractedAcpModels = {
   options: ProviderModelOption[];
@@ -404,26 +411,14 @@ function extractAcpModelsFromSessionResult(result: RpcRecord | null): ExtractedA
   return { options, currentModelId: currentModelId || options[0]?.value || '' };
 }
 
-function recordDiscoveredAcpModels(extracted: ExtractedAcpModels | null): FoldedAcpCatalogState | undefined {
-  if (!extracted || extracted.options.length === 0) return cachedAcpModels;
-  const folded = foldDiscoveredAcpModels(extracted);
-  cachedAcpModels = {
-    ...folded,
-    expiresAt: Date.now() + ACP_MODELS_CACHE_MS,
-  };
-  return cachedAcpModels;
+function recordDiscoveredAcpModels(agentId: string, extracted: ExtractedAcpModels | null) {
+  if (!extracted?.options.length) return acpCatalogs.get(agentId);
+  const entry = { ...foldDiscoveredAcpModels(extracted), expiresAt: Date.now() + ACP_MODELS_CACHE_MS };
+  acpCatalogs.set(agentId, entry);
+  return entry;
 }
 
-function resolveDefaultAcpAgent() {
-  const configured = listConversationAgents().filter((agent) => agent.provider === 'acp');
-  const preferred = configured.find((agent) => agent.id === 'agy') ?? configured[0];
-  return preferred ? resolveConversationAgent(preferred.id) : null;
-}
-
-async function probeAcpSupportedModels(): Promise<ProviderModelsDefinition> {
-  const agent = resolveDefaultAcpAgent();
-  if (!agent) return { OPTIONS: [], DEFAULT: '' };
-
+async function probeAcpSupportedModels(agent: NonNullable<ReturnType<typeof resolveConversationAgent>>): Promise<ProviderModelsDefinition> {
   const cwd = os.tmpdir();
   const connection = openAcpConnection(agent.id, agent.command, agent.args, cwd, () => {});
   let nativeId: string | null = null;
@@ -448,12 +443,12 @@ async function probeAcpSupportedModels(): Promise<ProviderModelsDefinition> {
       nativeId = created.sessionId;
     }
     const extracted = extractAcpModelsFromSessionResult(created);
-    recordDiscoveredAcpModels(extracted);
-    return cachedAcpModels?.catalog ?? { OPTIONS: [], DEFAULT: '' };
+    recordDiscoveredAcpModels(agent.id, extracted);
+    return acpCatalogs.get(agent.id)?.catalog ?? { OPTIONS: [], DEFAULT: '' };
   } catch (error) {
     const reason = error instanceof Error ? error.message.slice(0, 200) : 'unknown error';
     console.warn('[acp-models] Failed to discover ACP models:', reason);
-    return cachedAcpModels?.catalog ?? { OPTIONS: [], DEFAULT: '' };
+    return acpCatalogs.get(agent.id)?.catalog ?? { OPTIONS: [], DEFAULT: '' };
   } finally {
     if (nativeId && supportsClose) {
       await connection.request('session/close', { sessionId: nativeId }, 2500).catch(() => {});
@@ -462,32 +457,42 @@ async function probeAcpSupportedModels(): Promise<ProviderModelsDefinition> {
   }
 }
 
-/** Used by AcpProvider to discover available models from the host ACP agent (e.g. AGY). */
-export async function getAcpSupportedModels(): Promise<ProviderModelsDefinition> {
-  if (cachedAcpModels && cachedAcpModels.expiresAt > Date.now() && cachedAcpModels.catalog.OPTIONS.length > 0) {
-    return cachedAcpModels.catalog;
-  }
-  pendingAcpModelsProbe ??= probeAcpSupportedModels().finally(() => {
-    pendingAcpModelsProbe = undefined;
-  });
-  return pendingAcpModelsProbe;
+// Legacy requests without a session may only inspect the original Antigravity integration.
+function acpAgentForSession(sessionId?: string) {
+  if (!sessionId) return 'agy';
+  const session = sessionsDb.getSessionById(sessionId);
+  return session?.provider === 'acp' && !session.isArchived ? session.agent_id : null;
 }
 
-/** Used by AcpProvider to report the current session's active model or the agent default. */
+/** Provides the model catalog for the agent bound to this session, sharing only same-agent probes. */
+export async function getAcpSupportedModels(sessionId?: string): Promise<ProviderModelsDefinition> {
+  const id = acpAgentForSession(sessionId);
+  const agent = id && resolveConversationAgent(id);
+  if (!agent) return { OPTIONS: [], DEFAULT: '' };
+  const cached = acpCatalogs.get(agent.id);
+  if (cached && cached.expiresAt > Date.now()) return cached.catalog;
+  // A Gateway session is persistent. Only create one when the user sends a message.
+  if (agent.id === 'openclaw') return cached?.catalog ?? { OPTIONS: [], DEFAULT: '' };
+  const existing = acpProbes.get(agent.id);
+  if (existing) return existing;
+  const probe = probeAcpSupportedModels(agent).finally(() => acpProbes.delete(agent.id));
+  acpProbes.set(agent.id, probe);
+  return probe;
+}
+
+/** Reports the stored model or the active session's own agent default. */
 export async function getAcpCurrentActiveModel(sessionId?: string): Promise<ProviderCurrentActiveModel> {
-  const catalog = await getAcpSupportedModels();
+  const agentId = acpAgentForSession(sessionId);
+  if (!agentId) return { model: '' };
   const saved = sessionId ? sessionsDb.getSessionById(sessionId)?.model?.trim() : '';
-  if (saved) {
-    const mapped = cachedAcpModels?.rawToFolded.get(saved)?.model ?? saved;
-    return { model: mapped };
-  }
-  return { model: catalog.DEFAULT };
+  if (saved) return { model: acpCatalogs.get(agentId)?.rawToFolded.get(saved)?.model ?? saved };
+  return { model: (await getAcpSupportedModels(sessionId)).DEFAULT };
 }
 
 /** Used by ACP unit tests to isolate cached model discovery between runs. */
 export function resetAcpModelsCache(): void {
-  cachedAcpModels = undefined;
-  pendingAcpModelsProbe = undefined;
+  acpCatalogs.clear();
+  acpProbes.clear();
 }
 
 function readToolOutput(update: RpcRecord, isShell: boolean): string | undefined {
@@ -698,8 +703,11 @@ export const acpRuntime: IProviderRuntime = {
       const capabilities = readObjectRecord(hello?.agentCapabilities);
       const sessionCaps = readObjectRecord(capabilities?.sessionCapabilities);
       supportsClose = Boolean(sessionCaps?.close);
-      const reload = sessionCaps?.resume ? 'session/resume' : capabilities?.loadSession === true ? 'session/load' : null;
-      if (hello?.protocolVersion !== 1 || !reload) throw new Error('This agent must support ACP v1 and session resume or load.');
+      // OpenClaw's load path recovers the Gateway key from its ledger across stdio processes.
+      const canLoad = capabilities?.loadSession === true;
+      const reload = canLoad && (agent.id === 'openclaw' || !sessionCaps?.resume)
+        ? 'session/load' : sessionCaps?.resume ? 'session/resume' : null;
+      if (hello?.protocolVersion !== 1 || !reload) throw new Error(agent.label + ' 需要支持 ACP v1 和会话恢复（session/load 或 session/resume），请检查 CLI 版本。');
       const setup = { cwd, mcpServers: [] };
       let sessionResult: RpcRecord | null = null;
       if (session.provider_session_id) {
@@ -722,7 +730,7 @@ export const acpRuntime: IProviderRuntime = {
       if (aborted) return;
 
       const discoveredModels = extractAcpModelsFromSessionResult(sessionResult);
-      const catalogState = recordDiscoveredAcpModels(discoveredModels);
+      const catalogState = recordDiscoveredAcpModels(agent.id, discoveredModels);
       const requestedModel = typeof options.model === 'string' && options.model.trim()
         ? options.model.trim()
         : session.model?.trim() || '';

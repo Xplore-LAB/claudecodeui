@@ -307,3 +307,63 @@ test('ACP model discovery folds effort variants into base models and switches na
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('parallel ACP catalogs stay scoped and a load-only agent resumes without duplicating its replay', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-acp-multi-'));
+  const env = { HOME: directory, DATABASE_PATH: path.join(directory, 'app.db'),
+    CLOUDCLI_WORKSPACE_AGENTS_FILE: path.join(directory, 'agents.json') };
+  const previous = { ...process.env };
+  closeConnection();
+  resetAcpModelsCache();
+  Object.assign(process.env, env);
+  try {
+    const fixture = path.join(directory, 'agent.cjs');
+    await writeFile(env.DATABASE_PATH, '');
+    await writeFile(env.CLOUDCLI_WORKSPACE_AGENTS_FILE, JSON.stringify(['kimi', 'qwen'].map((id) =>
+      ({ id, label: id, protocol: 'acp', command: process.execPath, args: [fixture, id] }))));
+    await writeFile(fixture, `
+      const id = process.argv[2];
+      const out = data => console.log(JSON.stringify({ jsonrpc: '2.0', ...data }));
+      const chunk = text => out({ method:'session/update', params:{ sessionId:id, update:{
+        sessionUpdate:'agent_message_chunk', content:{type:'text', text} } } });
+      let loaded = false;
+      require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+        const req = JSON.parse(line);
+        let result = {};
+        if (req.method === 'initialize') result = {protocolVersion:1,agentCapabilities:{loadSession:true}};
+        if (req.method === 'session/new') result = {sessionId:id, models:{
+          currentModelId:id,availableModels:[{modelId:id,name:id}]}};
+        if (req.method === 'session/load') {
+          if (req.params.sessionId !== id) process.exit(2);
+          loaded = true;
+          chunk('old replay');
+        }
+        if (req.method === 'session/prompt') {
+          chunk((loaded ? 'resumed ' : 'new ') + id);
+          result = {stopReason:'end_turn'};
+        }
+        out({id:req.id,result});
+      });
+    `);
+    await initializeDatabase();
+    const first = sessionsService.createAppSession('acp', directory, '', 'kimi');
+    const second = sessionsService.createAppSession('acp', directory, '', 'qwen');
+    const catalogs = await Promise.all([first, second, first].map((session) => getAcpSupportedModels(session.sessionId)));
+    assert.deepEqual(catalogs.map((catalog) => catalog.DEFAULT), ['kimi', 'qwen', 'kimi']);
+    assert.deepEqual((await getAcpSupportedModels('unknown')).OPTIONS, []);
+    for (const session of [first, second, first]) {
+      await acpRuntime.run('hello', { sessionId: session.sessionId }, { send() {} }, {} as ProviderRuntimeContext);
+    }
+    const transcript = await sessionsService.fetchHistory(first.sessionId);
+    assert.deepEqual(transcript.messages.filter((message) => message.role === 'assistant' && message.kind === 'text')
+      .map((message) => message.content), ['new kimi', 'resumed kimi']);
+    assert.equal((await getAcpSupportedModels(second.sessionId)).DEFAULT, 'qwen');
+  } finally {
+    closeConnection();
+    resetAcpModelsCache();
+    for (const key of Object.keys(env)) {
+      if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});

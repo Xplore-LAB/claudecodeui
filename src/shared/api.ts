@@ -620,7 +620,8 @@ export const api = {
       del(`/api/providers/codex/accounts/${encodeURIComponent(slot)}`),
     agyQuota: (signal: AbortSignal) => get('/api/providers/agy/quota', { signal }),
 
-    models: (provider: string) => get(`/api/providers/${provider}/models`),
+    models: (provider: string, sessionId?: string) =>
+      get(`/api/providers/${provider}/models${sessionId ? '?sessionId=' + encodeURIComponent(sessionId) : ''}`),
     createModel: (provider: string, input: unknown) =>
       post(`/api/providers/${provider}/models`, input),
     updateModel: (provider: string, recordId: string | number, input: unknown) =>

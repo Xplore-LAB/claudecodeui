@@ -146,3 +146,43 @@ test('the active provider’s model is what currentProviderModel reports', async
   });
   assert.equal(result.current.currentProviderModel, 'cursor-active');
 });
+
+test('ACP only loads the active agent and ignores an earlier agent’s delayed catalog', async () => {
+  const { api } = await import('@/shared/api');
+  const { useChatProviderState } = await import('@/modules/chat/hooks/useChatProviderState');
+  const catalog = (model: string) => Response.json({ success: true, data: {
+    models: { OPTIONS: [{ label: model, value: model }, { label: 'Alternate', value: model + '-alt' }], DEFAULT: model },
+  } });
+  let release!: (response: Response) => void;
+  const slow = new Promise<Response>((resolve) => { release = resolve; });
+  const calls = vi.spyOn(api.providers, 'models').mockImplementation(async (provider, id) => {
+    if (provider !== 'acp') return Response.json({ success: true, data: null });
+    if (id === 'first') return slow;
+    return catalog(id === 'second' ? 'kimi-model' : 'qwen-model');
+  });
+  const session = (id: string, agentId: string) => ({ id, agentId, __provider: 'acp' as const });
+  localStorage.setItem('acp-model', 'stale-global');
+  const { result, rerender, unmount } = renderHook(
+    (selectedSession: ReturnType<typeof session> | null) => useChatProviderState({ selectedSession, selectedProject: null }),
+    { initialProps: null as ReturnType<typeof session> | null },
+  );
+  try {
+    assert.equal(calls.mock.calls.some(([id]) => id === 'acp'), false);
+    rerender(session('first', 'qwen'));
+    await waitFor(() => assert.equal(result.current.provider, 'acp'));
+    rerender(session('second', 'kimi'));
+    await waitFor(() => assert.equal(result.current.currentProviderModel, 'kimi-model'));
+    await act(async () => { release(catalog('old')); await slow; });
+    assert.equal(result.current.currentProviderModelOptions[0].value, 'kimi-model');
+    act(() => result.current.setStoredProviderModel('acp', 'kimi-model-alt'));
+    assert.equal(localStorage.getItem('acp:kimi-model'), 'kimi-model-alt');
+    rerender(session('third', 'qwen'));
+    assert.equal(result.current.currentProviderModel, '');
+    await waitFor(() => assert.equal(result.current.currentProviderModel, 'qwen-model'));
+    rerender(session('second', 'kimi'));
+    await waitFor(() => assert.equal(result.current.currentProviderModel, 'kimi-model-alt'));
+  } finally {
+    unmount();
+    calls.mockRestore();
+  }
+});

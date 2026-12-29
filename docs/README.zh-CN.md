@@ -12,6 +12,25 @@
 
 在支持主机监控的自托管环境，启动服务时设置 CLOUDCLI_HOST_PANEL=1 可开启资源中心。重启后刷新页面即可显示入口，无需重建网页。仅工作台所有者有权操作。远程桌面和外部工具沿用各机器自己的配置。
 
+### 工作空间智能体
+
+点项目名旁的「切换工作空间」，选项目目录和 Agent。「打开工作空间」优先续接这个目录下该 Agent 的最近会话。「新建会话」分配独立的会话。不同 Agent 的模型和历史分别保存。
+
+在原有 Codex、Claude Code、Cursor、OpenCode 和 DSH 之外，工作空间会检测下列命令。展开「未检测到的 Agent」可查看官方说明。请在运行 CloudCLI 服务的电脑上安装并登录，让服务进程能找到对应命令，然后点「重新检测」。若更改了服务的 PATH，先重启服务。检测到命令只表示文件可执行，使用时还需支持 ACP v1 和会话恢复。
+
+| 智能体 | 会话启动命令 |
+| --- | --- |
+| Antigravity | `agy acp` |
+| Gemini CLI | `gemini --acp` |
+| GitHub Copilot CLI | `copilot --acp --stdio` |
+| Kimi Code CLI | `kimi acp` |
+| Qwen Code | `qwen --acp` |
+| Kiro CLI | `kiro-cli acp` |
+| Hermes Agent | `hermes acp` |
+| OpenClaw | `openclaw acp`，需先开启并授权 Gateway |
+
+已有的 `~/.cloudcli/workspace-agents.json` 同名配置优先。服务端决定启动命令，网页只传 Agent ID。安装包不附带第三方 CLI、账号或密钥。工具权限、模型列表、会话恢复和附件能力受具体 CLI 的版本与授权影响。
+
 ### 论文绘图
 
 > 用 $paperbanana 画论文图。复现时按原图锁定版式、标注和连线，原创时按顶会论文的设计深度展现原理。先交付高清 PNG，等我确认无误后，再按确认稿制作可编辑 PPTX。

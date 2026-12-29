@@ -8,7 +8,7 @@ import { api, readApiJson } from '@/shared/api';
 import { useBrowserUseEnabled } from '@/modules/browser-use';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import { useTaskMasterProjectSync, useTasksSettings } from '@/modules/task-master';
-import type { AppTab, DirectoryRevealRequest, PaperEvidence, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab, WorkspaceConversationAgent } from '@/shared/types';
+import type { AppTab, DirectoryRevealRequest, PaperEvidence, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab, WorkspaceConversationAgent, WorkspaceTerminalAgent } from '@/shared/types';
 import { useFileOpenResolver } from '@/modules/project-workspace/hooks/useFileOpenResolver';
 import { useTerminalSessionStatus } from '@/modules/project-workspace/hooks/useTerminalSessionStatus';
 import { useEditorSidebar } from '@/modules/code-editor';
@@ -142,21 +142,43 @@ function WorkspaceMain({
 
   // The host decides which CLI programs are installed and can be launched.
   const [workspaceAgents, setWorkspaceAgents] = useState<WorkspaceConversationAgent[]>([]);
+  // The server reports public presets separately from agents that can be selected.
+  const [missingAgents, setMissingAgents] = useState<WorkspaceTerminalAgent[]>([]);
+  // Keep the last good list visible if a refresh fails.
+  const [agentCheck, setAgentCheck] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const agentRequest = useRef<AbortController | null>(null);
   const selectionKey = `${selectedProject?.projectId ?? ''}:${selectedSession?.id ?? ''}`;
   const currentSelection = useRef<string | null>(null);
   useLayoutEffect(() => {
     currentSelection.current = selectionKey;
     return () => { currentSelection.current = null; };
   }, [selectionKey]);
-  useEffect(() => {
-    if (isLoading) return;
+  const refreshAgents = useCallback(() => {
+    agentRequest.current?.abort();
     const controller = new AbortController();
+    agentRequest.current = controller;
     void api.providers.workspaceAgents({ signal: controller.signal })
-      .then((response) => readApiJson<{ data: WorkspaceConversationAgent[] }>(response))
-      .then(({ data }) => { if (!controller.signal.aborted) setWorkspaceAgents(Array.isArray(data) ? data : []); })
-      .catch(() => { if (!controller.signal.aborted) setWorkspaceAgents([]); });
-    return () => controller.abort();
-  }, [isLoading]);
+      .then((response) => readApiJson<{ data: WorkspaceConversationAgent[]; missing?: WorkspaceTerminalAgent[] }>(response))
+      .then(({ data, missing }) => {
+        if (controller.signal.aborted) return;
+        if (!Array.isArray(data)) throw new Error('Invalid workspace agent list');
+        setWorkspaceAgents(data);
+        setMissingAgents(Array.isArray(missing) ? missing : []);
+        setAgentCheck('ready');
+      })
+      .catch(() => { if (!controller.signal.aborted) setAgentCheck('failed'); });
+  }, []);
+  useEffect(() => {
+    if (!isLoading) refreshAgents();
+    return () => agentRequest.current?.abort();
+  }, [isLoading, refreshAgents]);
+  const agentProps = {
+    agents: workspaceAgents, missingAgents, agentCheck,
+    refreshAgents: () => {
+      setAgentCheck('loading');
+      refreshAgents();
+    },
+  };
   const workspaceAgent = workspaceAgents.find((agent) => agent.id === selectedSession?.agentId);
   const isAcpSession = selectedSession?.__provider === 'acp' || selectedSession?.provider === 'acp';
 
@@ -303,7 +325,7 @@ function WorkspaceMain({
 
   if (!selectedProject) {
     return <WorkspaceStateView mode="empty" isMobile={isMobile} onMenuClick={onMenuClick} mobileHeaderAction={mobileHeaderAction}
-      workspaceAction={<WorkspaceSwitcher projects={projects} agents={workspaceAgents} selectedProject={null}
+      workspaceAction={<WorkspaceSwitcher projects={projects} {...agentProps} selectedProject={null}
         preferredAgentId={selectedProvider} onOpenWorkspace={openWorkspace} onProjectsRefresh={onProjectsRefresh} />} />;
   }
 
@@ -312,7 +334,7 @@ function WorkspaceMain({
       <WorkspaceHeader
         activeTab={activeTab}
         workspaceAgentLabel={workspaceAgent?.label}
-        workspaceAction={<WorkspaceSwitcher projects={projects} agents={workspaceAgents} selectedProject={selectedProject}
+        workspaceAction={<WorkspaceSwitcher projects={projects} {...agentProps} selectedProject={selectedProject}
           preferredAgentId={selectedSession?.agentId ?? selectedSession?.__provider ?? selectedProvider} compact={isMobile}
           onOpenWorkspace={openWorkspace} onProjectsRefresh={onProjectsRefresh} />}
         hideLiveTerminal={isAcpSession}

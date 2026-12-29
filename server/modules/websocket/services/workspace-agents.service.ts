@@ -16,6 +16,19 @@ const BUILT_IN_AGENTS: AgentCommand[] = [
   { id: 'gemini', label: 'Gemini CLI', command: 'gemini', args: [] },
 ];
 
+// Conversation adapters use stdio. Only the server may supply commands or arguments.
+const ACP_AGENTS: AgentCommand[] = [
+  { id: 'dsh', label: 'DSH', command: 'dsh', args: ['--profile', 'acp'] },
+  { id: 'agy', label: 'Antigravity', command: 'agy', args: ['acp'] },
+  { id: 'gemini', label: 'Gemini CLI', command: 'gemini', args: ['--acp'] },
+  { id: 'copilot', label: 'GitHub Copilot CLI', command: 'copilot', args: ['--acp', '--stdio'] },
+  { id: 'kimi', label: 'Kimi Code CLI', command: 'kimi', args: ['acp'] },
+  { id: 'qwen', label: 'Qwen Code', command: 'qwen', args: ['--acp'] },
+  { id: 'kiro', label: 'Kiro CLI', command: 'kiro-cli', args: ['acp'] },
+  { id: 'hermes', label: 'Hermes Agent', command: 'hermes', args: ['acp'] },
+  { id: 'openclaw', label: 'OpenClaw', command: 'openclaw', args: ['acp'] },
+];
+
 function parseAgent(value: unknown): AgentCommand | null {
   const agent = readObjectRecord(value);
   if (!agent) return null;
@@ -73,25 +86,40 @@ export function resolveWorkspaceAgent(id: string): AgentCommand | null {
   return agent && command ? { ...agent, command } : null;
 }
 
-/** Used by the ACP runtime to resolve a registered conversation agent to its stdio executable. */
-export function resolveConversationAgent(id: string): AgentCommand | null {
-  const agent = readHostAgents().reverse().find((candidate) => candidate.id === id && candidate.protocol === 'acp')
-    ?? (id === 'dsh' ? { id: 'dsh', label: 'DSH', command: 'dsh', args: ['--profile', 'acp'] } : null);
-  const command = agent && findExecutable(agent.command);
-  return agent && command ? { ...agent, command } : null;
+function conversationCommands(): Map<string, AgentCommand> {
+  const commands = new Map(ACP_AGENTS.map((agent) => [agent.id, agent]));
+  for (const agent of readHostAgents()) {
+    // An explicit host binding wins even when unavailable. Never launch a different binary as a fallback.
+    if (agent.protocol === 'acp') commands.set(agent.id, agent);
+    else commands.delete(agent.id);
+  }
+  return commands;
 }
 
-/** Used by the provider session picker to list real conversation integrations available on the host. */
-export function listConversationAgents(): Array<{ id: string; label: string; provider: LLMProvider }> {
+/** Used by the ACP runtime to resolve a registered conversation agent to its stdio executable. */
+export function resolveConversationAgent(id: string): AgentCommand | null {
+  const agent = conversationCommands().get(id);
+  const command = agent && findExecutable(agent.command);
+  return agent && command ? { ...agent, protocol: 'acp', command } : null;
+}
+
+/** The workspace picker can show missing built-ins without exposing private registrations or launch arguments. */
+export function discoverConversationAgents() {
   const entries = new Map<string, { id: string; label: string; provider: LLMProvider }>();
+  const missing: Array<{ id: string; label: string }> = [];
   for (const id of ['codex', 'claude', 'opencode', 'cursor'] as const) {
     const agent = BUILT_IN_AGENTS.find((entry) => entry.id === id);
     if (agent && findExecutable(agent.command)) entries.set(id, { id, label: agent.label.replace(/ CLI$/, ''), provider: id });
   }
-  const external = readHostAgents().filter((agent) => agent.protocol === 'acp');
-  for (const id of new Set(['dsh', ...external.map((agent) => agent.id)])) {
-    const agent = resolveConversationAgent(id);
-    if (agent) entries.set(id, { id, label: agent.label, provider: 'acp' });
+  for (const agent of conversationCommands().values()) {
+    const { id, label } = agent;
+    if (findExecutable(agent.command)) entries.set(id, { id, label, provider: 'acp' });
+    else if (ACP_AGENTS.includes(agent) && id !== 'dsh') missing.push({ id, label });
   }
-  return [...entries.values()];
+  return { installed: [...entries.values()], missing };
+}
+
+/** Used by provider status and model discovery for installed conversation integrations. */
+export function listConversationAgents() {
+  return discoverConversationAgents().installed;
 }

@@ -12,6 +12,12 @@ Settings → About checks for stable Xplore Web releases. The update command sho
 
 On supported self-hosted systems, start the server with CLOUDCLI_HOST_PANEL=1 to enable the owner-only resource center. Refresh the page after restarting. No client rebuild is required. Remote desktop and external tools require local configuration.
 
+### Workspace agents
+
+Open **Switch workspace** beside the project title. Select a directory and an installed agent, then reopen its latest conversation or create a new one. The picker also lists undetected integrations with official setup guides. Install and sign in on the host running CloudCLI. Choose **Check again** after the executable becomes available to the service. A detected command still requires working authentication and ACP v1 with session load or resume.
+
+Alongside Codex, Claude Code, Cursor, OpenCode and DSH, CloudCLI detects Antigravity, Gemini CLI, GitHub Copilot CLI, Kimi Code CLI, Qwen Code, Kiro CLI, Hermes Agent and OpenClaw. OpenClaw needs its Gateway. Existing private registrations in `~/.cloudcli/workspace-agents.json` take precedence. No agent, login or API key is bundled.
+
 ### Paper figure · 论文绘图
 
 > 用 $paperbanana 画论文图。复现时按原图锁定版式、标注和连线，原创时按顶会论文的设计深度展现原理。先交付高清 PNG，等我确认无误后，再按确认稿制作可编辑 PPTX。
