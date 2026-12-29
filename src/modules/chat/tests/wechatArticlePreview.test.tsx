@@ -26,6 +26,7 @@ vi.mock('@/shared/api', () => ({
 
 beforeAll(async () => {
   await i18n.changeLanguage('en');
+  await i18n.loadNamespaces(['common', 'chat']);
 });
 
 beforeEach(() => {

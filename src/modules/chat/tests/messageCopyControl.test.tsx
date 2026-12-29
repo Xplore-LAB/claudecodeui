@@ -64,3 +64,19 @@ test('success feedback expires and unmount clears its timer', async () => {
   view.unmount();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+test('the portalled format picker returns focus to its trigger on Escape or selection', async () => {
+  render(<MessageCopyControl content="**answer**" messageType="assistant" />);
+  const trigger = screen.getByRole('button', { name: /select copy format/i });
+  fireEvent.click(trigger);
+  expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(trigger);
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole('button', { name: /copy as (plain )?text/i }));
+  expect(document.activeElement).toBe(trigger);
+  copy.mockResolvedValueOnce(true);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy message' })); });
+  expect(copy).toHaveBeenCalledWith('answer');
+});

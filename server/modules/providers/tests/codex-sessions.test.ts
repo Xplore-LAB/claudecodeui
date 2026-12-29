@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -147,6 +147,34 @@ test('Codex synchronizer preserves the title assigned when CloudCLI creates a se
   } finally {
     restoreHomeDir();
     await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('Codex catches up a missed write to an existing rollout behind the scan cursor', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'codex-missed-write-'));
+  const restoreHomeDir = patchHomeDir(root);
+  try {
+    const old = await writeCodexTranscript(root, 'resumed', root);
+    const archived = await writeCodexTranscript(root, 'archived', root);
+    const initial = new Date('2025-01-01T00:00:00Z');
+    await utimes(old, initial, initial);
+    await utimes(archived, initial, initial);
+    await withIsolatedDatabase(async () => {
+      const sync = new CodexSessionSynchronizer();
+      await sync.synchronize();
+      sessionsDb.updateSessionIsArchived('archived', true);
+      const resumed = new Date('2025-02-01T00:00:00Z');
+      await utimes(old, resumed, resumed);
+      await utimes(archived, resumed, resumed);
+      const cursor = new Date('2100-01-01');
+      assert.equal(await sync.synchronize(cursor), 1);
+      assert.equal(sessionsDb.getSessionById('resumed')?.updated_at, (await stat(old)).mtime.toISOString());
+      assert.ok(sessionsDb.getSessionById('archived')?.isArchived);
+      assert.equal(await sync.synchronize(cursor), 0);
+    });
+  } finally {
+    restoreHomeDir();
+    await rm(root, { recursive: true, force: true });
   }
 });
 

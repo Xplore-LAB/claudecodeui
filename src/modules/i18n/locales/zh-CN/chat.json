@@ -60,6 +60,31 @@
     "failed": "账号切换失败。"
   },
   "terminalChat": {
+    "queue": "排队",
+    "steer": "插队",
+    "followUpHint": "排队等下轮，插队补充到当前任务",
+    "steerHint": "现在补充到当前任务",
+    "queueHint": "本轮结束后，按顺序自动发送。关闭网页也会保留队列。",
+    "pendingCount": "{{count}} 条排队中",
+    "receipts": {
+      "queued": "已排队",
+      "steered": "已插队",
+      "sent": "已发送",
+      "waiting": "等待 AI 处理…"
+    },
+    "moveFirst": "移到最前",
+    "cancelQueue": "取消排队",
+    "queuedInput": "待发送内容",
+    "queueChanged": "队列有变化，请核对最新顺序。",
+    "turnChanged": "任务状态已变化，消息还没发出。请核对后再发。",
+    "commandBusy": "本轮进行中，命令请在终端操作。",
+    "saveFailed": "草稿未同步，已在本机保留",
+    "retrySave": "重新保存",
+    "viewTerminal": "去终端查看",
+    "waitToSend": "先写下一条，本轮结束后可发送",
+    "busyBeforeSend": "这条还没发出。请等本轮结束后再点发送。",
+    "confirmBeforeSend": "这条还没发出。请先去终端完成确认。",
+    "checkFailed": "暂时无法确认终端状态，未发送。请稍后重试。",
     "resumeOnSend": "发送时接续原 Codex 会话",
     "threadOccupied": "原会话正在另一个 Codex 进程中打开。请退出原进程或等它释放会话后重试，草稿仍在。",
     "sessionStatus": "会话状态",
@@ -310,8 +335,8 @@
   },
   "session": {
     "continue": {
-      "title": "继续您的对话",
-      "description": "询问有关代码的问题、请求更改或获取开发任务的帮助"
+      "title": "从这里开始",
+      "description": "写下想做的事，或添加文件一起讨论。"
     },
     "loading": {
       "olderMessages": "正在加载更早的消息...",
@@ -344,6 +369,8 @@
       "disconnectTitle": "断开 Shell 连接",
       "restart": "重启",
       "restartTitle": "重启 Shell（请先断开连接）",
+      "reconnect": "重新连接",
+      "reconnectTitle": "重新连接当前终端，保留后台任务",
       "connect": "在 Shell 中继续",
       "connectTitle": "连接到 Shell",
       "bypass": "绕过",
@@ -353,7 +380,7 @@
     "loading": "正在加载终端...",
     "connecting": "正在连接到 Shell...",
     "startSession": "启动新的 Claude 会话",
-    "resumeSession": "恢复会话：{{displayName}}...",
+    "resumeSession": "恢复会话：{{displayName}}",
     "runCommand": "在 {{projectName}} 中运行 {{command}}",
     "openAgent": "在 {{projectName}} 中打开 {{agent}}",
     "startCli": "在 {{projectName}} 中启动 Claude CLI",
@@ -444,6 +471,9 @@
   },
   "export": {
     "trigger": "导出对话",
+    "failed": "未能导出完整对话",
+    "metadata": "{{count}} 条消息 · 导出于 {{date}}",
+    "toggleTheme": "切换深浅色",
     "heading": "导出为",
     "untitled": "对话",
     "html": {

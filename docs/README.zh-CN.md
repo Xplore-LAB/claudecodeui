@@ -4,6 +4,14 @@
  <p><a href="https://docs.anthropic.com/en/docs/claude-code">Claude Code</a>、<a href="https://docs.cursor.com/en/cli/overview">Cursor CLI</a>、<a href="https://developers.openai.com/codex">Codex</a> 的桌面和移动端 UI。可在本地或远程使用，从任何地方查看激活的项目与会话。</p>
 </div>
 
+### CloudCLI Xplore 定制版
+
+通过 [Xplore 发布页](https://github.com/Xplore-LAB/claudecodeui/releases/latest) 获取 Web 安装包。先按 SHA256SUMS 核对文件，解压到空目录。使用 Node.js 22 或以上版本，运行 npm ci，再运行 npm run server。升级时先备份数据库和配置，保留原目录，沿用原系统账户及数据路径。部署在子路径时，沿用原 VITE_BASE_PATH 重新构建网页。
+
+在「设置 → 关于」检查 Xplore 正式版。cloudcli update 显示下载地址。请勿使用上游 npm 包覆盖本定制版。
+
+在支持主机监控的自托管环境，启动服务时设置 CLOUDCLI_HOST_PANEL=1 可开启资源中心。重启后刷新页面即可显示入口，无需重建网页。仅工作台所有者有权操作。远程桌面和外部工具沿用各机器自己的配置。
+
 ### 论文绘图
 
 > 用 $paperbanana 画论文图。复现时按原图锁定版式、标注和连线，原创时按顶会论文的设计深度展现原理。先交付高清 PNG，等我确认无误后，再按确认稿制作可编辑 PPTX。

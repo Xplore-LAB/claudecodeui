@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { createPortal } from 'react-dom';
 
+import { useLayerPresence } from '@/shared/hooks/useLayerPresence';
 import { cn } from '@/shared/utils';
 
 type DialogContextValue = {
@@ -26,6 +27,7 @@ type DialogProps = {
 
 /** Used by the chat, command-palette, sidebar and skills modules as the modal container. */
 export const Dialog: React.FC<DialogProps> = ({ open: controlledOpen, onOpenChange: controlledOnOpenChange, defaultOpen = false, children }) => {
+  // Uncontrolled consumers open and close through the trigger and content.
   const [internalOpen, setInternalOpen] = React.useState(defaultOpen);
   const triggerRef = React.useRef<HTMLElement | null>(null) as React.MutableRefObject<HTMLElement | null>;
   const isControlled = controlledOpen !== undefined;
@@ -104,6 +106,7 @@ const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled
 export const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps>(
   ({ className, children, onEscapeKeyDown, onPointerDownOutside, wrapperClassName, animationClassName, ...props }, ref) => {
     const { open, onOpenChange, triggerRef } = useDialog();
+    const present = useLayerPresence(open);
     const contentRef = React.useRef<HTMLDivElement | null>(null);
     const previousFocusRef = React.useRef<HTMLElement | null>(null);
 
@@ -124,6 +127,10 @@ export const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps
 
       const handleKeyDown = (e: KeyboardEvent) => {
         if (e.key === 'Escape') {
+          // Give this dialog's open action menu the first Escape, even when portalled.
+          const trigger = contentRef.current?.querySelector('[aria-haspopup="menu"][aria-expanded="true"][aria-controls]');
+          const controls = trigger?.getAttribute('aria-controls');
+          if (controls && document.getElementById(controls)?.hasAttribute('data-escape-layer')) return;
           e.stopPropagation();
           onEscapeKeyDown?.();
           onOpenChange(false);
@@ -173,13 +180,14 @@ export const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps
       }
     }, [open]);
 
-    if (!open) return null;
+    if (!present) return null;
 
     return createPortal(
-      <div className={cn('fixed inset-0 z-50', wrapperClassName)}>
+      <div className={cn('fixed inset-0 z-50', wrapperClassName, !open && 'motion-dialog-exit')}
+        {...(!open && { inert: '', 'aria-hidden': true })}>
         {/* Overlay */}
         <div
-          className="fixed inset-0 motion-overlay-enter bg-black/50 backdrop-blur-sm"
+          className="motion-overlay-enter fixed inset-0 bg-black/50 backdrop-blur-sm"
           onClick={() => {
             onPointerDownOutside?.();
             onOpenChange(false);
@@ -193,8 +201,8 @@ export const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps
             if (typeof ref === 'function') ref(node);
             else if (ref) (ref as React.MutableRefObject<HTMLDivElement | null>).current = node;
           }}
-          role="dialog"
-          aria-modal="true"
+          role={open ? 'dialog' : undefined}
+          aria-modal={open || undefined}
           className={cn(
             'fixed left-1/2 top-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2',
             'rounded-xl border bg-popover text-popover-foreground shadow-lg',

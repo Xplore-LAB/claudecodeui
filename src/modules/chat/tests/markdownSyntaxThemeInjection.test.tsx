@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 
-import { test, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { beforeAll, test, vi } from 'vitest';
+import { render, waitFor } from '@testing-library/react';
 
+import { i18n } from '@/modules/i18n';
 import { Markdown } from '@/modules/chat/transcript/Markdown';
+
+beforeAll(async () => { await i18n.loadNamespaces(['common', 'chat']); });
 
 /**
  * Regression coverage for the `<style id="cc-syntax-theme">` element that
@@ -60,8 +63,9 @@ const injectedCss = (): string => {
   return elements[0].textContent ?? '';
 };
 
-test('the dark block declares every custom property a rendered code block references', () => {
+test('the dark block declares every custom property a rendered code block references', async () => {
   const { container } = renderMarkdown();
+  await waitFor(() => assert.ok(container.querySelector('pre code')));
 
   const referenced = referencedVariables(container);
   assert.ok(referenced.size > 0, 'the rendered code block referenced no --cc-syntax variable');
@@ -71,8 +75,9 @@ test('the dark block declares every custom property a rendered code block refere
   assert.deepEqual(missing, [], 'variables used by the rendered code block are undeclared in .dark');
 });
 
-test('the root block declares the property the highlighted <pre> reads its colour from', () => {
+test('the root block declares the property the highlighted <pre> reads its colour from', async () => {
   const { container } = renderMarkdown();
+  await waitFor(() => assert.ok(container.querySelector('pre code')));
 
   const pre = container.querySelector('pre');
   assert.ok(pre, 'expected the fenced block to render a highlighted <pre>');

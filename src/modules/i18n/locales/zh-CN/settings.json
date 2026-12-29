@@ -115,6 +115,9 @@
     "escape": "Escape",
     "tab": "Tab",
     "shiftTab": "Shift+Tab",
+    "arrowLeft": "左箭头",
+    "arrowRight": "右箭头",
+    "pasteFailed": "无法粘贴，请检查剪贴板内容和权限。点此关闭。",
     "arrowUp": "上箭头",
     "arrowDown": "下箭头",
     "scrollDown": "滚动到底部",
@@ -186,6 +189,7 @@
     "about": "关于"
   },
   "notifications": {
+    "unavailable": "通知设置同步失败，请重试以读取服务器上的设置。",
     "android": {"denied": "安卓通知权限已关闭，请在系统通知设置中允许。", "openSettings": "打开系统通知设置", "title": "提醒这台安卓设备", "description": "通过常驻后台连接接收任务结束和待确认提醒。可在此处或常驻通知中关闭；手机省电设置可能限制提醒。"},
     "test": {"button": "发送测试通知", "sent": "已请求发送，请查看系统通知栏。", "failed": "测试通知发送失败。"},
     "title": "通知",

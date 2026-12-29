@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { AgentTerminalBootstrap } from '@/modules/shell';
 import { StandaloneShell } from '@/modules/standalone-shell';
 import { api } from '@/shared/api';
+import { readDraftText, writeDraftText } from '@/shared/chatDrafts';
 import { writeSelectedProvider } from '@/shared/selectedProvider';
 import type { LLMProvider, Project, ProjectSession, SessionEstablishedContext } from '@/shared/types';
 
@@ -15,6 +16,7 @@ type TerminalSessionWorkspaceProps = {
   onNavigateToSession: (id: string) => void;
   /** Starts Codex behind the chat while the terminal tab remains an explicit choice. */
   autoStartProvider?: 'codex';
+  initialDraft?: string;
   background?: boolean;
   reconnectVersion?: number;
   onReady?: () => void;
@@ -22,7 +24,7 @@ type TerminalSessionWorkspaceProps = {
 
 /** Used by WorkspaceMain for its terminal tab and to bootstrap a native conversation behind chat. */
 export default function TerminalSessionWorkspace({
-  project, session, isActive, onSessionEstablished, onNavigateToSession, autoStartProvider, background = false, reconnectVersion = 0, onReady,
+  project, session, isActive, onSessionEstablished, onNavigateToSession, autoStartProvider, initialDraft, background = false, reconnectVersion = 0, onReady,
 }: TerminalSessionWorkspaceProps) {
   const { t } = useTranslation();
   // Disable duplicate creation while the server allocates the shared terminal id.
@@ -31,6 +33,9 @@ export default function TerminalSessionWorkspace({
   const [error, setError] = useState('');
   // Remount only the bootstrap transport when the user retries a failed launch.
   const [retry, setRetry] = useState(0);
+  // A pending creation may finish after a tab change. Only its active view may navigate.
+  const [allocation, setAllocation] = useState<{ id: string; provider: LLMProvider; projectId: string; summary?: string }>();
+  const openedId = useRef<string>();
   const creating = useRef(false);
   const autoStartRequested = useRef(false);
 
@@ -45,16 +50,25 @@ export default function TerminalSessionWorkspace({
       const body = await response.json();
       const id = body?.data?.sessionId;
       if (!id) throw new Error(t('terminalSession.createFailed'));
-      writeSelectedProvider(provider);
-      onSessionEstablished(id, { project, provider, summary: body.data.sessionName });
-      onNavigateToSession(id);
+      setAllocation({ id, provider, projectId: project.projectId, summary: body.data.sessionName });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
       creating.current = false;
       setStarting(false);
     }
-  }, [onNavigateToSession, onSessionEstablished, project, t]);
+  }, [project, t]);
+
+  useEffect(() => {
+    if (!allocation || !isActive || session || project.projectId !== allocation.projectId || openedId.current === allocation.id) return;
+    const { id, provider, summary } = allocation;
+    openedId.current = id;
+    // The native bootstrap replaces the unallocated project scope before the user can edit it.
+    if (initialDraft && !readDraftText(id)) writeDraftText(id, initialDraft);
+    writeSelectedProvider(provider);
+    onSessionEstablished(id, { project, provider, summary });
+    onNavigateToSession(id);
+  }, [allocation, initialDraft, isActive, onNavigateToSession, onSessionEstablished, project, session]);
 
   useEffect(() => {
     if (session || !isActive || !autoStartProvider || autoStartRequested.current) return;

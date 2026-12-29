@@ -67,6 +67,7 @@ export default function Shell({
 
   const {
     terminalContainerRef,
+    inputModifierRef,
     terminalRef,
     wsRef,
     isConnected,
@@ -204,11 +205,11 @@ export default function Shell({
     [selectedSession],
   );
   const sessionDisplayNameShort = useMemo(
-    () => (sessionDisplayName ? sessionDisplayName.slice(0, 30) : null),
+    () => (sessionDisplayName && sessionDisplayName.length > 30 ? sessionDisplayName.slice(0, 30) + '…' : sessionDisplayName),
     [sessionDisplayName],
   );
   const sessionDisplayNameLong = useMemo(
-    () => (sessionDisplayName ? sessionDisplayName.slice(0, 50) : null),
+    () => (sessionDisplayName && sessionDisplayName.length > 50 ? sessionDisplayName.slice(0, 50) + '…' : sessionDisplayName),
     [sessionDisplayName],
   );
 
@@ -272,18 +273,24 @@ export default function Shell({
 
   if (minimal) {
     return (
-      <>
-        <ShellMinimalView terminalContainerRef={terminalContainerRef} />
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="min-h-0 flex-1">
+          <ShellMinimalView terminalContainerRef={terminalContainerRef} />
+        </div>
         <TerminalShortcutsPanel
           wsRef={wsRef}
           terminalRef={terminalRef}
-          isConnected={isConnected}
-          bottomOffset="bottom-0"
+          isConnected={isConnected && isActive}
+          inputModifierRef={inputModifierRef}
         />
-      </>
+      </div>
     );
   }
 
+  // Managed Codex attaches to the retained process even on a fresh client connection.
+  const reconnectOnly = persistent && !isPlainShell && shellProvider === 'codex' && !!selectedSession;
+  const reconnectLabel = t('shell.actions.reconnect', { defaultValue: 'Reconnect' });
+  const reconnectTitle = t('shell.actions.reconnectTitle', { defaultValue: 'Reconnect to the existing terminal' });
   const readyDescription = workspaceAgent ? t('shell.openAgent', { agent: workspaceAgent.label, projectName: selectedProject.displayName }) : isPlainShell
     ? t('shell.runCommand', {
         command: initialCommand || t('shell.defaultCommand'),
@@ -320,8 +327,9 @@ export default function Shell({
         themeRestartHintText={t('shell.status.themeRestartHint')}
         disconnectLabel={t('shell.actions.disconnect')}
         disconnectTitle={t('shell.actions.disconnectTitle')}
-        restartLabel={t('shell.actions.restart')}
-        restartTitle={t('shell.actions.restartTitle')}
+        hideRestart={reconnectOnly && !isConnected}
+        restartLabel={reconnectOnly ? reconnectLabel : t('shell.actions.restart')}
+        restartTitle={reconnectOnly ? reconnectTitle : t('shell.actions.restartTitle')}
         disableRestart={isRestarting || !isInitialized}
         showBypassToggle={!workspaceAgent && shellProvider === 'claude'}
         bypassEnabled={bypassPermissions}
@@ -349,8 +357,8 @@ export default function Shell({
             mode={overlayMode}
             description={overlayDescription}
             loadingLabel={t('shell.loading')}
-            connectLabel={t('shell.actions.connect')}
-            connectTitle={t('shell.actions.connectTitle')}
+            connectLabel={reconnectOnly ? reconnectLabel : t('shell.actions.connect')}
+            connectTitle={reconnectOnly ? reconnectTitle : t('shell.actions.connectTitle')}
             connectingLabel={t('shell.connecting')}
             onConnect={() => connectToShell()}
           />
@@ -392,9 +400,10 @@ export default function Shell({
       </div>
 
       <TerminalShortcutsPanel
+        inputModifierRef={inputModifierRef}
         wsRef={wsRef}
         terminalRef={terminalRef}
-        isConnected={isConnected}
+        isConnected={isConnected && isActive}
       />
 
     </div>

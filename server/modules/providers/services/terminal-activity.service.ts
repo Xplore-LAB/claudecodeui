@@ -5,6 +5,8 @@ type TerminalActivity = {
   startedAt: number | null;
   updatedAt: number | null;
   submittedAt: number | null;
+  /** Brief public assistant update, scoped to the current Codex turn. */
+  progress?: string;
   /** Elapsed time recorded by the provider when the turn settled. */
   durationMs?: number;
   modelSelection?: { model: string; effort?: string; observedAt: number };
@@ -12,6 +14,20 @@ type TerminalActivity = {
 
 const MAX_ACTIVITY_TAIL_BYTES = 256 * 1024;
 const cache = new Map<string, { signature: string; identity: string; size: number; activity: TerminalActivity }>();
+
+// Only the assistant's user-visible commentary is eligible for the sidebar.
+// Never substitute a prompt, final answer, tool trace or terminal screenshot.
+function publicProgress(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return;
+  const block = content.find(part => part?.type === 'output_text' && typeof part.text === 'string');
+  const text = block?.text.trim().replace(/\s+/g, ' ') as string | undefined;
+  if (!text || text.length > 1200 || /[<>@/\x60\\]|https?:|www\.|(?:\d[ -]?){7,}|(?:\d{1,3}\.){3}\d{1,3}|[a-z0-9_-]{26,}/i.test(text)
+    || /密码|口令|密钥|凭据|令牌|访问码|验证码|授权码|身份证|银行卡|手机号码|邮箱|私钥|api[ _-]?key|token|secret|bearer|password|passcode|cookie|(?:sk-|gh[pousr]_)[\w-]+/i.test(text)) return;
+  const plain = text.replace(/\*{1,2}/g, '');
+  const sentence = plain.match(/^.{10,60}?[。！？]/u)?.[0] ?? plain;
+  const chars = Array.from(sentence);
+  return chars.length > 72 ? chars.slice(0, 71).join('') + '…' : sentence;
+}
 
 function classifyTail(provider: string, lines: string[]): TerminalActivity {
   const activity: TerminalActivity = { state: 'unknown', startedAt: null, updatedAt: null, submittedAt: null };
@@ -23,6 +39,7 @@ function classifyTail(provider: string, lines: string[]): TerminalActivity {
     const parsedTime = Date.parse(row.timestamp);
     const timestamp = Number.isFinite(parsedTime) ? parsedTime : null;
     const running = (explicitStart = false) => {
+      if (explicitStart) delete activity.progress;
       if (explicitStart || (activity.state !== 'running' && activity.state !== 'action_required')) {
         activity.startedAt = explicitStart ? timestamp : null;
         delete activity.durationMs;
@@ -31,6 +48,7 @@ function classifyTail(provider: string, lines: string[]): TerminalActivity {
       activity.updatedAt = timestamp;
     };
     const end = (state: 'completed' | 'interrupted' | 'failed', durationMs?: unknown) => {
+      delete activity.progress;
       activity.state = state;
       activity.updatedAt = timestamp;
       if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) activity.durationMs = durationMs;
@@ -38,6 +56,15 @@ function classifyTail(provider: string, lines: string[]): TerminalActivity {
     if (provider === 'codex') {
       const payload = row.payload;
       if (!payload || typeof payload !== 'object') continue;
+      if (row.type === 'response_item' && payload.type === 'message') {
+        if (payload.role === 'user' || (payload.role === 'assistant' && payload.phase === 'final_answer')) {
+          delete activity.progress;
+        } else if (payload.role === 'assistant' && payload.phase === 'commentary') {
+          const progress = publicProgress(payload.content);
+          if (progress) activity.progress = progress;
+          else delete activity.progress;
+        }
+      }
       if (row.type === 'turn_context' && typeof payload.model === 'string' && payload.model.trim() && timestamp !== null) {
         activity.modelSelection = { model: payload.model, observedAt: timestamp,
           ...(typeof payload.effort === 'string' ? { effort: payload.effort } : {}) };
@@ -116,7 +143,11 @@ export async function readTerminalActivity(input: {
         // tail. Keep an already observed start until an end event arrives;
         // never carry it over a replaced or truncated transcript.
         if (activity.state === 'unknown' && known && ['running', 'action_required'].includes(known.activity.state)
-          && known.identity === identity && metadata.size >= known.size) activity = { ...known.activity };
+          && known.identity === identity && metadata.size >= known.size) {
+          activity = { ...known.activity };
+          // A large tool result could have obscured a turn boundary.
+          delete activity.progress;
+        }
         if (!activity.modelSelection && known?.identity === identity && metadata.size >= known.size) {
           activity.modelSelection = known.activity.modelSelection;
         }
@@ -128,6 +159,8 @@ export async function readTerminalActivity(input: {
     }
   }
   activity.submittedAt = input.submittedAt;
+  if (!input.terminalActive || !['running', 'action_required'].includes(activity.state)
+    || (input.submittedAt !== null && input.submittedAt > (activity.updatedAt ?? 0))) delete activity.progress;
   if (!input.terminalActive) return { ...activity, state: 'stopped' };
   if (activity.state !== 'running' && input.submittedAt !== null && input.submittedAt > (activity.updatedAt ?? 0)) {
     return { ...activity, state: now - input.submittedAt > 30_000 ? 'unconfirmed' : 'awaiting', startedAt: input.submittedAt };

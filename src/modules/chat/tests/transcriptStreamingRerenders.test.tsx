@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 
 import { createRef } from 'react';
 import { render } from '@testing-library/react';
-import { test, vi } from 'vitest';
+import { beforeAll, test, vi } from 'vitest';
 
+import { i18n } from '@/modules/i18n';
 import ChatMessagesPane from '@/modules/chat/transcript/ChatMessagesPane';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
 import type { ChatMessage } from '@/shared/types';
+
+beforeAll(async () => { await i18n.loadNamespaces(['common', 'chat']); });
 
 /**
  * A provider run flushes roughly ten times a second, and every flush re-renders

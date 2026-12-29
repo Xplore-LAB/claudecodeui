@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 
 import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import { beforeEach, test, vi } from 'vitest';
+import { beforeAll, beforeEach, test, vi } from 'vitest';
 
-import '@/modules/i18n';
+import { i18n } from '@/modules/i18n';
 import ModelLibraryPanel from '@/modules/chat/modals/ModelLibraryPanel';
 import { resetUserPreferences } from '@/shared/userSettings';
 import type {
@@ -13,6 +13,8 @@ import type {
   ProviderModelOption,
   ProviderModelsDefinition,
 } from '@/shared/types';
+
+beforeAll(async () => { await i18n.loadNamespaces(['common', 'chat']); });
 
 /**
  * Custom models used to carry no effort metadata, so the composer hid its

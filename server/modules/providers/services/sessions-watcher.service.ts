@@ -2,8 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fsPromises } from 'node:fs';
 
-import chokidar, { type FSWatcher } from 'chokidar';
-
+import { watchSessionFiles } from '@/shared/utils.js';
 import { sessionSynchronizerService } from '@/modules/providers/services/session-synchronizer.service.js';
 import { queueSessionRecentTopic } from '@/modules/providers/services/session-recent-topic.service.js';
 import { broadcastSessionUpserted, broadcastSessionUpsertedBatch } from '@/modules/websocket/index.js';
@@ -48,7 +47,7 @@ const WATCHER_IGNORED_PATTERNS = [
 const PROJECTS_UPDATE_DEBOUNCE_MS = 500;
 const PROJECTS_UPDATE_MAX_WAIT_MS = 2_000;
 
-const watchers: FSWatcher[] = [];
+const watchers: ReturnType<typeof watchSessionFiles>[] = [];
 const codexNames = new CodexSessionNames();
 let codexTitleRefresh: ReturnType<typeof setTimeout> | undefined;
 
@@ -208,6 +207,7 @@ export async function initializeSessionsWatcher(): Promise<void> {
   console.log('Setting up session watchers');
   watchers.push(await initializeTerminalNotificationHooks());
 
+  const since = Date.now();
   const initialSync = await sessionSynchronizerService.synchronizeSessions();
   console.log('Initial session synchronization complete', {
     processedByProvider: initialSync.processedByProvider,
@@ -218,11 +218,13 @@ export async function initializeSessionsWatcher(): Promise<void> {
   // Renaming a native thread updates metadata, not its rollout. Watch the WAL
   // too: an active Codex process may not checkpoint the main SQLite file yet.
   const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-  const metadataWatcher = chokidar.watch(codexHome, {
-    depth: 0, ignoreInitial: true, followSymlinks: false,
-  });
-  const refreshTitles = (filePath: string): void => {
-    if (!/^(session_index\.jsonl|state_\d+\.sqlite(?:-wal)?)$/.test(path.basename(filePath))) return;
+  const isTitleFile = (file: string) => /^(session_index\.jsonl|state_\d+\.sqlite(?:-wal)?)$/.test(path.basename(file));
+  const metadataWatcher = watchSessionFiles(codexHome, {
+    depth: 0,
+    since,
+    ignored: (file, stats) => Boolean(stats?.isFile() && !isTitleFile(file)),
+  }, (_event, file) => {
+    if (!isTitleFile(file)) return;
     if (codexTitleRefresh) return;
     codexTitleRefresh = setTimeout(() => {
       codexTitleRefresh = undefined;
@@ -230,37 +232,20 @@ export async function initializeSessionsWatcher(): Promise<void> {
         ids.map((id) => broadcastSessionUpserted(id, { metadataOnly: true })),
       )).catch((error: unknown) => console.error('Codex title synchronization failed', error));
     }, PROJECTS_UPDATE_DEBOUNCE_MS);
-  };
-  metadataWatcher.on('add', refreshTitles).on('change', refreshTitles)
-    .on('error', (error: unknown) => console.error('Codex metadata watcher failed', error));
+  });
   watchers.push(metadataWatcher);
 
   for (const { provider, rootPath } of PROVIDER_WATCH_PATHS) {
     try {
       await fsPromises.mkdir(rootPath, { recursive: true });
 
-      const watcher = chokidar.watch(rootPath, {
-        ignored: WATCHER_IGNORED_PATTERNS,
-        persistent: true,
-        ignoreInitial: true,
-        followSymlinks: false,
+      const watcher = watchSessionFiles(rootPath, {
+        ignored: [...WATCHER_IGNORED_PATTERNS, (file, stats) => Boolean(stats?.isFile() && !isWatcherTargetFile(provider, file))],
+        since,
         depth: 6,
-        // Local transcripts should notify chat as they are written. Polling
-        // delayed terminal progress by up to six seconds on every update.
-        usePolling: false,
+      }, (event, file) => {
+        void onUpdate(event, file, provider);
       });
-
-      watcher
-        .on('add', (filePath: string) => {
-          void onUpdate('add', filePath, provider);
-        })
-        .on('change', (filePath: string) => {
-          void onUpdate('change', filePath, provider);
-        })
-        .on('error', (error: unknown) => {
-          const message = error instanceof Error ? error.message : String(error);
-          console.error(`Session watcher error for provider "${provider}"`, { error: message });
-        });
 
       watchers.push(watcher);
     } catch (error) {

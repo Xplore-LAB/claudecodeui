@@ -6,6 +6,7 @@ import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
+import { idleMcpCommand } from '@/modules/websocket/services/idle-mcp.service.js';
 import type { TerminalSubmission } from '@/shared/types.js';
 import { AppError, normalizeTerminalMessage, readObjectRecord } from '@/shared/utils.js';
 
@@ -134,18 +135,30 @@ function requireCodexStartupReview(screen: string): void {
   }
 }
 
-async function waitForCodexPrompt(socket: string, pane: string): Promise<void> {
+async function waitForCodexPrompt(socket: string, pane: string, nativeId?: string): Promise<void> {
   // A live pane can still be initializing. Wait for the first input prompt
   // before pasting anything, including when Codex uses its inline layout.
   const deadline = performance.now() + 8000;
   let emptySince: number | null = null;
+  let retriedLockDialog = false;
   do {
     const [screen, cursorPosition] = await Promise.all([
       runTmux('tmux', ['-L', socket, 'capture-pane', '-e', '-p', '-t', pane], { timeout: 1000 }),
       runTmux('tmux', ['-L', socket, 'display-message', '-p', '-t', pane, '#{cursor_x} #{cursor_y}'], { timeout: 1000 }),
     ]);
     requireCodexStartupReview(screen.stdout);
-    if (CODEX_LOCKED_CONVERSATION.test(screen.stdout)) throw occupiedCodexThread();
+    if (CODEX_LOCKED_CONVERSATION.test(screen.stdout)) {
+      if (!nativeId || !retriedLockDialog && !await isThreadWriterLockFree(nativeId)) {
+        throw occupiedCodexThread();
+      }
+      if (!retriedLockDialog) {
+        await runTmux('tmux', ['-L', socket, 'send-keys', '-t', pane, 'r'], { timeout: 1000 });
+        retriedLockDialog = true;
+      }
+      emptySince = null;
+      await delay(100);
+      continue;
+    }
     const [column, row] = cursorPosition.stdout.trim().split(' ');
     const currentLine = screen.stdout.split('\n')[Number(row)] ?? '';
     if (column === '2' && isEmptyCodexComposerLine(currentLine)) {
@@ -427,7 +440,7 @@ export async function reconnectCodexTerminal<T>(
   }
 }
 
-async function resumeCodexPane(input: TerminalSubmission, nativeId: string, socket: string): Promise<void> {
+async function resumeCodexPane(input: Pick<TerminalSubmission, 'sessionId' | 'projectPath'>, nativeId: string, socket: string, model?: { model: string; effort?: string }): Promise<void> {
   if (!NATIVE_CODEX_ID.test(nativeId)) {
     throw new AppError('The native Codex conversation ID is unavailable.', {
       code: 'TERMINAL_INPUT_FAILED', statusCode: 409, details: { delivery: 'not-started' },
@@ -439,10 +452,13 @@ async function resumeCodexPane(input: TerminalSubmission, nativeId: string, sock
   const cwd = path.resolve(input.projectPath);
   const { args } = buildPersistentTerminalLaunch({
     key: JSON.stringify([cwd, 'codex', input.sessionId, '']),
-    command: `exec codex --no-daemon resume "${nativeId}"`,
+    command: `exec codex --no-daemon resume "${nativeId}"`
+      + (model && TERMINAL_MODEL_ID.test(model.model) ? ` -m ${model.model}` : '')
+      + (model?.effort && TERMINAL_REASONING_EFFORT.test(model.effort) ? ` -c model_reasoning_effort=${model.effort}` : ''),
     cwd, cols: 100, rows: 30, restart: false,
     environment: {
       PATH: [process.env.PATH, path.join(os.homedir(), '.npm-global', 'bin')].filter(Boolean).join(path.delimiter),
+      CODEX_INTERNAL_ORIGINATOR_OVERRIDE: `cloudcli-terminal:${input.sessionId}`,
       TERM: 'xterm-256color',
     },
   }, { socket, detached: true });
@@ -491,12 +507,21 @@ async function sendAgentTerminalInput(input: TerminalSubmission, socket: string,
       try {
         dead = paneState();
       } catch (error) {
-        if (input.provider !== 'codex' || !input.codexThreadToResume) throw error;
+        if (input.followUp || input.provider !== 'codex' || !input.codexThreadToResume) throw error;
         await resumeCodexPane(input, input.codexThreadToResume, socket);
         dead = paneState();
       }
       if (dead !== '0') throw new Error('Terminal exited');
-      if (input.waitForCodexPrompt) await waitForCodexPrompt(socket, pane);
+      if (input.waitForCodexPrompt) await waitForCodexPrompt(socket, pane, input.codexThreadToResume);
+      if (input.followUp === 'steer') {
+        const [program, , row] = cursor();
+        const lines = capture().split('\n');
+        if (!isCodexForegroundProcess(program) || !lines.slice(0, Number(row)).some(line => /esc to interrupt/i.test(line))) {
+          throw new AppError('This turn is no longer accepting input.', {
+            code: 'TERMINAL_TURN_CHANGED', statusCode: 409, details: { delivery: 'not-started' },
+          });
+        }
+      }
       let before = { confirmed: 0, unavailable: 0 };
       if (selection) {
         const [program, column, row, width] = cursor();
@@ -539,6 +564,15 @@ async function sendAgentTerminalInput(input: TerminalSubmission, socket: string,
         const screen = capture();
         requireCodexStartupReview(screen);
         if (CODEX_LOCKED_CONVERSATION.test(screen)) throw occupiedCodexThread();
+        if (input.followUp === 'steer') {
+          // A prompt or an approval may have replaced the running turn while
+          // pasting. Require the live Codex composer footer before Enter.
+          const [program, , row] = cursor();
+          const footer = screen.split('\n').slice(Number(row) + 1).join(' ');
+          if (!isCodexForegroundProcess(program) || !/tab to queue/i.test(footer)) {
+            throw new Error('Steering prompt changed after paste');
+          }
+        }
       }
       run(['send-keys', '-t', pane, 'Enter']);
       if (selection) {
@@ -586,7 +620,8 @@ function terminalName(key: string): string {
   return `agent-${createHash('sha256').update(key).digest('hex').slice(0, 24)}`;
 }
 
-function agentTerminalName(projectPath: string, provider: string, sessionId: string): string {
+/** Providers use the exact server-side hash to join resource samples to indexed sessions. */
+export function agentTerminalName(projectPath: string, provider: string, sessionId: string): string {
   return terminalName(JSON.stringify([path.resolve(projectPath), provider, sessionId, '']));
 }
 
@@ -657,10 +692,71 @@ export function buildPersistentTerminalLaunch(input: {
   const environment = Object.entries(mergedEnvironment).map(([key, value]) => quote(`${key}=${value}`)).join(' ');
   // new-session -A is atomic: another browser or a service restart attaches
   // instead of creating a competing agent. The tmux daemon owns the process.
-  const command = `exec env ${environment} bash -c ${quote(input.command)}`;
+  const launch = input.environment.CODEX_INTERNAL_ORIGINATOR_OVERRIDE?.startsWith('cloudcli-terminal:')
+    ? idleMcpCommand(input.command) : input.command;
+  const command = `exec env ${environment} bash -c ${quote(launch)}`;
   return {
     args: ['-L', socket, 'new-session', ...(detached ? ['-d'] : []), '-A', '-s', sessionName,
       '-c', input.cwd, '-x', String(input.cols), '-y', String(input.rows), command],
     attachCommand: `tmux -L ${socket} attach-session -t ${sessionName}`,
   };
+}
+
+/** Providers serialize sleep and resume with pastes and account switches. Never force an exit or touch another writer. */
+export async function manageCodexPane(input: {
+  projectPath: string; sessionId: string; nativeId: string;
+  sleepPid?: number; validate: () => Promise<void>;
+  model?: { model: string; effort?: string };
+}) {
+  const name = agentTerminalName(input.projectPath, 'codex', input.sessionId);
+  const key = 'cloudcli:' + name;
+  const pane = '=' + name + ':0.0';
+  const blocked = () => new AppError('The original terminal is busy or could not be verified.', {
+    code: 'TERMINAL_PROTECTED', statusCode: 409,
+  });
+  if (terminalInputs.has(key) || !NATIVE_CODEX_ID.test(input.nativeId)) throw blocked();
+  const tmux = async (...args: string[]) => (await runTmux('tmux', ['-L', 'cloudcli', ...args], { timeout: 2000 })).stdout;
+  const operation = Promise.resolve().then(async () => {
+    if (!input.sleepPid) {
+      await input.validate();
+      await resumeCodexPane(input, input.nativeId, 'cloudcli', input.model);
+      await waitForCodexPrompt('cloudcli', pane, input.nativeId);
+      return;
+    }
+    // The active cursor must be at the start of an empty, single-line composer. A
+    // detached pane alone says nothing about ongoing work, dialogs or drafts.
+    const format = '#{pane_pid} #{pane_id} #{session_attached} #{pane_current_command} #{cursor_x} #{cursor_y} #{pane_height} #{pane_in_mode} #{session_windows} #{window_panes}';
+    const info = (await tmux('display-message', '-p', '-t', pane, format)).trim();
+    const [pid, target, attached, program, x, y, height, mode, windows, panes] = info.split(' ');
+    if (Number(pid) !== input.sleepPid || !/^%\d+$/.test(target) || attached !== '0' || program !== 'codex'
+      || mode !== '0' || windows !== '1' || panes !== '1' || x !== '2' || Number(height) - Number(y) > 6) throw blocked();
+    const raw = await tmux('capture-pane', '-ep', '-t', target);
+    const lines = raw.split('\n');
+    const prompt = lines[Number(y)] ?? '';
+    const footer = lines.slice(Number(y) + 1).join('\n').replace(ANSI_STYLE, '');
+    if (!isEmptyCodexComposerLine(prompt) || /esc to interrupt|tab to queue|background terminal|running in background|queued message/i.test(raw.slice(-1500))
+      || !/^[ ─]*$/.test(footer.split('\n')[0]) || CODEX_LOCKED_CONVERSATION.test(raw)) throw blocked();
+    await input.validate();
+    if ((await tmux('display-message', '-p', '-t', target, format)).trim() !== info
+      || await tmux('capture-pane', '-ep', '-t', target) !== raw) throw blocked();
+    // Native EOF twice requests a clean close without typing a command, pressing
+    // Enter, sending an interrupt or killing a tmux session on timeout.
+    await tmux('if-shell', '-t', target, '-F', '#{==:#{session_attached},0}',
+      'send-keys -t ' + target + ' C-d C-d');
+    for (let i = 0; i < 40; i++) {
+      await delay(125);
+      const gone = await tmux('has-session', '-t', '=' + name).then(() => false,
+        (e: { code?: number }) => e.code === 1);
+      if (gone && await isThreadWriterLockFree(input.nativeId)) return;
+    }
+    throw blocked();
+  });
+  const lock = operation.catch(() => {});
+  terminalInputs.set(key, lock);
+  reconnectingTerminals.add(key);
+  try { await operation; }
+  finally {
+    reconnectingTerminals.delete(key);
+    if (terminalInputs.get(key) === lock) terminalInputs.delete(key);
+  }
 }

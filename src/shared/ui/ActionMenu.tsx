@@ -2,6 +2,7 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, Loader2, type LucideIcon } from 'lucide-react';
 
+import { useLayerPresence } from '@/shared/hooks/useLayerPresence';
 import { cn } from '@/shared/utils';
 import { Button } from '@/shared/ui/Button';
 
@@ -39,7 +40,7 @@ type ActionMenuProps = {
   onOpenChange?: (open: boolean) => void;
 };
 
-/** Used by the mcp and sidebar modules for the "…" overflow menu on a server or session row. */
+/** Used by the host-panel, mcp and sidebar modules for the "…" overflow menu on a server or session row. */
 export function ActionMenu({
   label,
   items,
@@ -57,7 +58,10 @@ export function ActionMenu({
   header,
   onOpenChange,
 }: ActionMenuProps) {
+  // Escape and outside clicks close the interactive menu immediately.
   const [isOpen, setIsOpen] = React.useState(false);
+  const present = useLayerPresence(isOpen);
+  // Retain the last anchor through exit. Opening recalculates it from the trigger.
   const [portalPosition, setPortalPosition] = React.useState<{ top: number; left: number } | null>(null);
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
@@ -72,9 +76,6 @@ export function ActionMenu({
 
   const setMenuOpen = React.useCallback((open: boolean) => {
     setIsOpen(open);
-    if (!open) {
-      setPortalPosition(null);
-    }
     onOpenChange?.(open);
   }, [onOpenChange]);
 
@@ -95,7 +96,9 @@ export function ActionMenu({
     };
 
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault();
+        event.stopPropagation();
         restoreFocusRef.current = true;
         setMenuOpen(false);
       }
@@ -178,17 +181,18 @@ export function ActionMenu({
     setMenuOpen(true);
   };
 
-  const menu = isOpen && (!portal || portalPosition) && (
+  const menu = present && (!portal || portalPosition) && (
     <div
       ref={menuRef}
-      id={menuId}
-      role="menu"
+      id={isOpen ? menuId : undefined}
+      role={isOpen ? 'menu' : undefined}
+      {...(!isOpen && { inert: '', 'aria-hidden': true })}
       tabIndex={-1}
-      data-escape-layer
+      data-escape-layer={isOpen || undefined}
       className={cn(
         portal ? 'fixed z-[70]' : 'absolute top-full z-50 mt-2',
         'min-w-[220px] rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg',
-        'motion-menu-enter',
+        isOpen ? 'motion-menu-enter' : 'motion-menu-exit',
         !portal && (align === 'right' ? 'right-0' : 'left-0'),
         menuClassName,
       )}

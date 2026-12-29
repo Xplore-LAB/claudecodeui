@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 
+import { PopupDetails } from '@/shared/ui';
 import type { CodexQuotaWindow } from '@/shared/types';
 import { formatQuotaDuration } from '@/shared/utils';
 import { api, ApiRequestError, readApiJson } from '@/shared/api';
@@ -398,7 +399,7 @@ export default function SidebarCodexQuota({ selectedCodexSessionId = null }: Sid
   );
 
   return (
-    <details className="group relative mb-1 text-xs">
+    <PopupDetails className="group relative mb-1 text-xs">
       <summary className="flex min-h-9 cursor-pointer list-none flex-col justify-center gap-1 rounded-lg px-2 py-1.5 hover:bg-accent [&::-webkit-details-marker]:hidden">
         <div className="flex w-full items-center gap-1.5">
           <span className="min-w-0 flex-1 truncate font-medium text-foreground">
@@ -627,6 +628,6 @@ export default function SidebarCodexQuota({ selectedCodexSessionId = null }: Sid
           </div>
         )}
       </div>
-    </details>
+    </PopupDetails>
   );
 }

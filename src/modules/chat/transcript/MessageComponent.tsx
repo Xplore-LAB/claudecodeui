@@ -136,7 +136,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
               <ChatMessageFiles files={message.files} />
             )}
             {userCopyContent.trim().length > 0 || (!message.images?.length && !message.files?.length) ? (
-              <div className="chat-user-bubble group max-w-full rounded-2xl rounded-br-md border border-border/60 bg-muted/60 px-3 py-2 text-foreground shadow-sm dark:bg-gray-800/60 sm:px-4">
+              <div className="chat-user-bubble group max-w-full rounded-2xl rounded-br-md bg-muted px-3 py-2 text-foreground sm:px-4">
                 <div dir="auto" data-quotable-message className="break-words font-serif text-sm">
                   <Markdown
                     breaks
@@ -186,7 +186,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
             )}
           </div>
           {!isGrouped && (
-            <div className="hidden h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-blue-600 text-sm text-white sm:flex">
+            <div className="hidden h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-muted text-sm text-muted-foreground sm:flex">
               U
             </div>
           )}
@@ -383,7 +383,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
               </Reasoning>
             ) : (
               <div dir="auto" data-quotable-message={message.type === 'assistant' ? true : undefined}
-                className="text-sm text-gray-700 dark:text-gray-300">
+                className="text-sm text-foreground">
                 {/* Reasoning accordion */}
                 {showThinking && message.reasoning && (
                   <Reasoning className="mb-3" defaultOpen={false}>

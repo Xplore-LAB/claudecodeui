@@ -143,7 +143,7 @@ export default function App() {
         <UiPreferencesProvider>
           <AuthProvider>
             <ProtectedRoute>
-              <Suspense fallback={<div role="status" className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">Loading CloudCLI…</div>}>
+              <Suspense fallback={<div data-launch-pending role="status" className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">Loading CloudCLI…</div>}>
                 <Router basename={routerBasename}>
                   <Routes>
                     <Route path="/viewer/:sessionId?" element={<LegacyViewerRedirect />} />

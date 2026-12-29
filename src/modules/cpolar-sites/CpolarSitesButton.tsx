@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ArrowLeft, ArrowRight, ChevronRight, Globe, RotateCw, Search, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ChevronRight, ExternalLink, Globe, LayoutDashboard, RotateCw, Search, X } from 'lucide-react';
 import { useHref } from 'react-router-dom';
 
 import { Dialog, DialogContent, DialogTrigger } from '@/shared/ui';
@@ -25,11 +25,16 @@ const CPOLAR_HOST = sites.workspace;
 const CPOLAR_ORIGIN = `https://${CPOLAR_HOST}`;
 
 // User-facing pages on the shared domain and dedicated cpolar tunnels.
+const LAB_STUDIO: Site = {
+  name: 'Lab Studio', description: '我的工作台 · 本机应用、研究项目和服务管理', path: '/',
+  aliases: ['工作中枢'],
+};
+
 const SITE_GROUPS: { title: string; sites: Site[] }[] = [
   {
     title: '工作台与工具',
     sites: [
-      { name: 'Lab Studio', description: '本机应用、研究项目和服务管理', path: '/' },
+      LAB_STUDIO,
       { name: 'KEV GUI · 决策工作台', description: '决策对话、案例和研究资料库', path: '/', origin: `https://${sites.tools}` },
       { name: 'KEV 接口文档', description: 'KEV 服务的 Swagger 文档', path: '/docs', origin: `https://${sites.docs}` },
       { name: 'Spark 服务器管理', description: '注册个人服务器、管理文件和申请资源', path: '/servers/', framePolicy: 'deny' },
@@ -90,7 +95,7 @@ function SiteCard({ site, showPath, onOpen }: { site: Site; showPath: boolean; o
 }
 
 function CpolarSiteFrame({ site, titleId, onBack, onClose }: {
-  site: Site; titleId: string; onBack: () => void; onClose: () => void;
+  site: Site; titleId: string; onBack?: () => void; onClose: () => void;
 }) {
   const routeHref = useHref(site.path);
   const url = site.internal ? routeHref : new URL(site.path, site.origin ?? CPOLAR_ORIGIN).href;
@@ -104,15 +109,19 @@ function CpolarSiteFrame({ site, titleId, onBack, onClose }: {
   return (
     <>
       <header className="flex shrink-0 items-center gap-2 border-b border-border px-2.5 py-2 sm:px-4">
-        <button type="button" autoFocus aria-label="返回站点列表" title="返回站点列表" className={toolbarButton} onClick={onBack}>
+        {onBack && <button type="button" autoFocus aria-label="返回站点列表" title="返回站点列表" className={toolbarButton} onClick={onBack}>
           <ArrowLeft aria-hidden="true" className="h-4 w-4" />
-        </button>
+        </button>}
         <h2 id={titleId} className="min-w-0 flex-1 truncate text-sm font-semibold sm:text-base">{site.name}</h2>
+        {site === LAB_STUDIO && <a href={url} target="_blank" rel="noopener noreferrer"
+          aria-label="在新标签页打开工作台" title="在新标签页打开工作台" className={toolbarButton}>
+          <ExternalLink aria-hidden="true" className="h-4 w-4" />
+        </a>}
         <button type="button" aria-label="重新加载站点" title="重新加载站点" className={toolbarButton}
           disabled={blocked} onClick={() => setRevision((value) => value + 1)}>
           <RotateCw aria-hidden="true" className="h-4 w-4" />
         </button>
-        <button type="button" aria-label="关闭站点" title="关闭站点" className={toolbarButton} onClick={onClose}>
+        <button type="button" autoFocus={!onBack} aria-label="关闭站点" title="关闭站点" className={toolbarButton} onClick={onClose}>
           <X aria-hidden="true" className="h-4 w-4" />
         </button>
       </header>
@@ -120,7 +129,8 @@ function CpolarSiteFrame({ site, titleId, onBack, onClose }: {
         {site.framePolicy === 'same-origin' ? '此站点仅允许在同域页面内嵌。使用 cpolar 公网地址打开 CloudCLI 后，可在这里查看。'
           : '此站点的安全设置限制了在当前 CloudCLI 页面内嵌。'}
       </div> : <iframe key={revision} src={url} title={site.name} tabIndex={0}
-        sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals"
+        // Lab Studio opens the Kev workbench in a separate tab. Keep other sites unchanged.
+        sandbox={`allow-scripts allow-same-origin allow-forms allow-downloads allow-modals${site === LAB_STUDIO ? ' allow-popups' : ''}`}
         allowFullScreen className="min-h-0 w-full flex-1 border-0 bg-background" />}
     </>
   );
@@ -254,6 +264,28 @@ function CpolarSitesDirectory({ titleId, query, onQuery, onSelect, onClose, togg
   );
 }
 
+const FRAME_LAYOUT = 'flex h-[94dvh] w-[calc(100vw-0.5rem)] max-w-[96vw] flex-col overflow-hidden';
+
+/** Used by the sidebar header and collapsed rail to open Lab Studio without leaving the current session. */
+export function LabStudioButton({ label, compact = false }: { label: string; compact?: boolean }) {
+  // Mount the workspace only on demand so it never polls while the user is chatting.
+  const [open, setOpen] = useState(false);
+  const titleId = useId();
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger aria-haspopup="dialog" aria-expanded={open} title={`${label} · Lab Studio`} aria-label={label}
+        className={`sidebar-lab-studio flex shrink-0 items-center justify-center rounded-lg text-foreground transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring ${compact
+          ? 'h-8 w-8' : 'h-8 gap-1 bg-primary/5 px-1.5 text-[13px] font-medium'}`}>
+        <LayoutDashboard aria-hidden="true" size={16} strokeWidth={1.8} />
+        {!compact && <span>{label}</span>}
+      </DialogTrigger>
+      <DialogContent aria-labelledby={titleId} wrapperClassName="z-[60]" className={FRAME_LAYOUT}>
+        <CpolarSiteFrame site={LAB_STUDIO} titleId={titleId} onClose={() => setOpen(false)} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /** Used by the sidebar and oxygen analysis to open the directory over the current screen. */
 export function CpolarSitesButton({ compact = false }: { compact?: boolean }) {
   // Keep the overlay independent of navigation in the underlying CloudCLI session.
@@ -278,7 +310,8 @@ export function CpolarSitesButton({ compact = false }: { compact?: boolean }) {
   }
   function changeOpen(next: boolean) {
     setOpen(next);
-    if (!next) {
+    // Reset on the next open so the directory does not flash over the site during exit.
+    if (next) {
       setSite(undefined);
       setQuery('');
       setToggledFolders(new Set());
@@ -294,8 +327,8 @@ export function CpolarSitesButton({ compact = false }: { compact?: boolean }) {
         aria-label="cpolar 站点"
         title="cpolar 站点"
         className={compact
-          ? 'flex h-8 w-8 items-center justify-center rounded-lg text-teal-700 transition-colors hover:bg-accent dark:text-teal-300'
-          : 'mb-2 flex h-10 w-full items-center gap-3 rounded-lg bg-teal-50 px-2 text-sm text-teal-800 transition-colors hover:bg-teal-100 dark:bg-teal-950/40 dark:text-teal-200'}
+          ? 'flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground'
+          : 'mb-2 flex h-10 w-full items-center gap-3 rounded-lg px-2 text-sm text-foreground transition-colors hover:bg-accent'}
       >
         <Globe aria-hidden="true" className="h-[18px] w-[18px]" strokeWidth={1.7} />
         {!compact && <span>cpolar 站点</span>}
@@ -304,7 +337,7 @@ export function CpolarSitesButton({ compact = false }: { compact?: boolean }) {
         aria-labelledby={titleId}
         wrapperClassName="z-[60]"
         className={site
-          ? 'flex h-[94dvh] w-[calc(100vw-0.5rem)] max-w-[96vw] flex-col overflow-hidden'
+          ? FRAME_LAYOUT
           : 'flex max-h-[min(84dvh,42rem)] w-[calc(100vw-1rem)] max-w-2xl flex-col overflow-hidden'}
       >
         {site

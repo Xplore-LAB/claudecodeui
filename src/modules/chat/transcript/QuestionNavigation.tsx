@@ -56,13 +56,15 @@ export default function QuestionNavigation({
     const questionTimestamps = new Set(questions.map(({ timestamp }) => timestamp));
     let frame = 0;
 
+    // Prompt wrappers are stable while scrolling. Refresh this index only when rows change.
+    let promptRows: HTMLElement[] | undefined;
     const readPosition = () => {
       frame = 0;
       if (!container.clientHeight) return;
       const top = container.getBoundingClientRect().top;
       const focusLine = top + container.clientHeight * 0.55;
       // Lazy message wrappers retain their position even before the prompt mounts.
-      const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-user-prompt]'))
+      const rows = promptRows ??= Array.from(container.querySelectorAll<HTMLElement>('[data-user-prompt]'))
         .filter(({ dataset }) => questionTimestamps.has(dataset.messageTimestamp ?? ''));
       if (rows.length === 0) return;
 
@@ -96,6 +98,15 @@ export default function QuestionNavigation({
       selectedQuestion.current = undefined;
       scheduleRead();
     };
+    const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(changes => {
+      if (changes.some(change => change.type === 'attributes'
+        || [...change.addedNodes, ...change.removedNodes].some(node => node instanceof Element
+          && (node.hasAttribute('data-user-prompt') || node.querySelector('[data-user-prompt]'))))) {
+        promptRows = undefined;
+        scheduleRead();
+      }
+    });
+    observer?.observe(container, { childList: true, subtree: true, attributeFilter: ['data-user-prompt', 'data-message-timestamp'] });
     const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleRead);
     container.addEventListener('scroll', scheduleRead, { passive: true });
     container.addEventListener('wheel', resumeTracking, { passive: true });
@@ -109,6 +120,7 @@ export default function QuestionNavigation({
       container.removeEventListener('wheel', resumeTracking);
       container.removeEventListener('touchmove', resumeTracking);
       container.removeEventListener('keydown', resumeTracking);
+      observer?.disconnect();
       resizeObserver?.disconnect();
       window.cancelAnimationFrame(frame);
     };

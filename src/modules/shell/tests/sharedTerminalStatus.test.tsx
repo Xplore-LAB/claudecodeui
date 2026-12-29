@@ -1,8 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, test, vi } from 'vitest';
-import '@/modules/i18n';
+import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 
+import { i18n } from '@/modules/i18n';
 import SharedTerminalStatus from '@/modules/shell/SharedTerminalStatus';
+
+beforeAll(async () => { await i18n.loadNamespaces(['common', 'chat']); });
 
 const mocks = vi.hoisted(() => ({ copy: vi.fn() }));
 vi.mock('@/shared/utils', () => ({ copyTextToClipboard: mocks.copy }));

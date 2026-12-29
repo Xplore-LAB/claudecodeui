@@ -8,8 +8,8 @@ import type { QueuedSendOptions } from '@/shared/types';
  * This is what lets a message half-typed on a laptop be finished on a phone —
  * the case the composer previously could not serve at all, because a draft only
  * existed on the machine it was typed on. As with the preference store, a
- * localStorage mirror is kept purely so a reload shows the draft on the first
- * paint instead of a blank composer that fills in a moment later.
+ * localStorage mirror shows the draft on first paint and keeps local edits
+ * until the server acknowledges them.
  *
  * A scope is a session id, or `project:<projectId>` for a chat that has not
  * been sent yet and so has no session. Drafts used to be keyed by project
@@ -53,7 +53,13 @@ const EMPTY_DRAFT: DraftRecord = { text: '', queuedMessage: null };
 const listeners = new Set<() => void>();
 
 let drafts = new Map<string, DraftRecord>();
+// Separate the debounce queue from unacknowledged saves so a late read cannot replace local edits.
 const pendingScopes = new Set<string>();
+const writingScopes = new Set<string>();
+const failedScopes = new Set<string>();
+let storeGeneration = 0;
+let readSequence = 0;
+let activeReadGuards = new Set<string>();
 let serverWriteTimer: ReturnType<typeof setTimeout> | null = null;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
@@ -81,6 +87,10 @@ function readMirror(): Map<string, DraftRecord> {
       if (!isRecord(value)) {
         continue;
       }
+      if (value.unsynced === true) {
+        failedScopes.add(scope);
+        if (value.text === '' && !value.queuedMessage) continue;
+      }
       restored.set(scope, {
         text: typeof value.text === 'string' ? value.text : '',
         queuedMessage: isRecord(value.queuedMessage)
@@ -96,7 +106,13 @@ function readMirror(): Map<string, DraftRecord> {
 
 function writeMirror(): void {
   try {
-    localStorage.setItem(MIRROR_STORAGE_KEY, JSON.stringify(Object.fromEntries(drafts)));
+    const mirror = new Map<string, DraftRecord & { unsynced?: boolean }>(drafts);
+    for (const scope of [...pendingScopes, ...writingScopes, ...failedScopes]) {
+      const draft = drafts.get(scope) ?? EMPTY_DRAFT;
+      // A new page must not replay a queued command whose delivery is unknown.
+      if (!draft.queuedMessage) mirror.set(scope, { ...draft, unsynced: true });
+    }
+    localStorage.setItem(MIRROR_STORAGE_KEY, JSON.stringify(Object.fromEntries(mirror)));
   } catch {
     // A full localStorage costs the first-paint restore, not the draft: the
     // server copy is authoritative and arrives on hydrate.
@@ -112,38 +128,55 @@ function notifyListeners(): void {
   }
 }
 
+async function saveScope(scope: string): Promise<void> {
+  const generation = storeGeneration;
+  const draft = drafts.get(scope);
+  pendingScopes.delete(scope);
+  writingScopes.add(scope);
+  let ok = false;
+  try {
+    const response = !draft || isEmptyDraft(draft)
+      ? await api.user.deleteDraft(scope)
+      : await api.user.saveDraft(scope, draft);
+    ok = response.ok;
+  } catch {
+    // Failed writes stay local until a user edits or explicitly retries.
+  }
+  if (generation !== storeGeneration) return;
+  writingScopes.delete(scope);
+  if (pendingScopes.has(scope)) {
+    // Keep writes to one session ordered even if the first request outlives the debounce.
+    if (serverWriteTimer === null) void saveScope(scope);
+    return;
+  }
+  if (!ok) failedScopes.add(scope);
+  writeMirror();
+  if (!ok) notifyListeners();
+}
+
+/** True while a draft saved locally still needs the user's attention. */
+export function draftSaveFailed(scope: string): boolean {
+  return failedScopes.has(scope) && !drafts.get(scope)?.queuedMessage;
+}
+
+/** Retry only a draft save. Never dispatch a queued message again after a lost response. */
+export function retryDraftSave(scope: string): void {
+  if (drafts.get(scope)?.queuedMessage || !failedScopes.delete(scope)) return;
+  activeReadGuards.add(scope);
+  void saveScope(scope);
+  notifyListeners();
+}
+
 function flushServerWrites(): void {
   serverWriteTimer = null;
-  const scopes = [...pendingScopes];
-  pendingScopes.clear();
-
-  for (const scope of scopes) {
-    const draft = drafts.get(scope);
-
-    // A save that fails must never surface as an unhandled rejection out of a
-    // timer callback: the mirror already holds the draft, and the next
-    // keystroke re-sends it.
-    try {
-      if (!draft || isEmptyDraft(draft)) {
-        void api.user.deleteDraft(scope).catch((error: unknown) => {
-          console.error('Failed to delete chat draft:', error);
-        });
-        continue;
-      }
-
-      void api.user.saveDraft(scope, {
-        text: draft.text,
-        queuedMessage: draft.queuedMessage,
-      }).catch((error: unknown) => {
-        console.error('Failed to save chat draft:', error);
-      });
-    } catch (error) {
-      console.error('Failed to save chat draft:', error);
-    }
+  for (const scope of [...pendingScopes]) {
+    if (!writingScopes.has(scope)) void saveScope(scope);
   }
 }
 
 function queueServerWrite(scope: string): void {
+  activeReadGuards.add(scope);
+  failedScopes.delete(scope);
   pendingScopes.add(scope);
 
   if (serverWriteTimer !== null) {
@@ -176,8 +209,8 @@ function updateDraft(scope: string, update: Partial<DraftRecord>): void {
   }
   drafts = nextDrafts;
 
-  writeMirror();
   queueServerWrite(scope);
+  writeMirror();
   notifyListeners();
 }
 
@@ -232,11 +265,19 @@ export function subscribeToChatDrafts(listener: () => void): () => void {
 /**
  * Loads the server's drafts and adopts them as the source of truth.
  *
- * A scope the client has typed into since this page loaded is left alone: the
- * user is looking at that composer right now, and replacing its contents with a
- * staler server copy would delete what they are in the middle of writing.
+ * Guard edits that were not acknowledged when this read began, and edits
+ * made while the read was in flight.
  */
 export async function hydrateChatDrafts(): Promise<void> {
+  const readId = ++readSequence;
+  const previouslyFailed = new Set(failedScopes);
+  const guarded = new Set([...pendingScopes, ...writingScopes, ...failedScopes]);
+  // The dispatcher may already have claimed a queued message. Never restore that
+  // command from the mirror just because the preceding save is still in flight.
+  for (const scope of guarded) {
+    if (drafts.get(scope)?.queuedMessage && !drafts.get(scope)?.text) guarded.delete(scope);
+  }
+  activeReadGuards = guarded;
   let serverDrafts: Array<{ scope?: unknown; text?: unknown; queuedMessage?: unknown }> = [];
 
   try {
@@ -256,10 +297,11 @@ export async function hydrateChatDrafts(): Promise<void> {
     return;
   }
 
+  if (readId !== readSequence) return;
   const merged = new Map<string, DraftRecord>();
   for (const draft of serverDrafts) {
     const scope = typeof draft.scope === 'string' ? draft.scope : '';
-    if (!scope || pendingScopes.has(scope)) {
+    if (!scope) {
       continue;
     }
 
@@ -271,14 +313,17 @@ export async function hydrateChatDrafts(): Promise<void> {
     });
   }
 
-  // Local edits whose debounced write has not left the browser yet win over
-  // the server snapshot. Every other missing scope was deleted remotely and
-  // must also disappear from the mirror.
-  for (const scope of pendingScopes) {
+  // Keep edits and deletions that were unconfirmed at any time during this read.
+  for (const scope of guarded) {
     const pending = drafts.get(scope);
-    if (pending) {
-      merged.set(scope, pending);
+    const remote = merged.get(scope);
+    // The write may have succeeded even if the tab closed before the response.
+    if (previouslyFailed.has(scope) && !pending?.queuedMessage && !remote?.queuedMessage
+      && pending?.text === remote?.text) {
+      failedScopes.delete(scope);
     }
+    if (pending) merged.set(scope, pending);
+    else merged.delete(scope);
   }
 
   drafts = merged;
@@ -288,6 +333,11 @@ export async function hydrateChatDrafts(): Promise<void> {
 
 /** Drops every cached draft on sign-out, so the next user sees none of them. */
 export function resetChatDrafts(): void {
+  storeGeneration++;
+  readSequence++;
+  activeReadGuards.clear();
+  writingScopes.clear();
+  failedScopes.clear();
   drafts = new Map();
   pendingScopes.clear();
   if (serverWriteTimer !== null) {

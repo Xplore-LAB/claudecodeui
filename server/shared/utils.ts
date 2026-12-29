@@ -16,6 +16,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
+import chokidar, { type ChokidarOptions } from 'chokidar';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 
 import { parseFrontMatter } from '@/shared/frontmatter.js';
@@ -30,6 +31,15 @@ import type {
   SubagentActivity,
   WorkspacePathValidationResult,
 } from '@/shared/types.js';
+
+//----------------- XPLORE RELEASES ------------
+
+/** Keep legacy Web and CLI update commands on the same release channel as the Xplore client. */
+export function xploreReleaseUrl(version: string | null): string | null {
+  return version?.includes('-xplore.') ? 'https://github.com/Xplore-LAB/claudecodeui/releases/latest' : null;
+}
+
+// ---------------------------
 
 //----------------- ENVIRONMENT UTILITIES ------------
 /**
@@ -1259,18 +1269,65 @@ export function sanitizeLeafDirectoryName(inputName: string, label = 'directory 
 // ---------------------------
 //----------------- SESSION SYNCHRONIZER FILESYSTEM HELPERS ------------
 /**
+ * Watch session artifacts and CLI notification signals. Switch just the affected
+ * tree to stat polling if the OS refuses new watches. Initial enumeration covers
+ * writes made during setup or handover without replaying every old transcript.
+ * Omit since for signals whose consumer already filters stale files.
+ */
+export function watchSessionFiles(
+  root: string,
+  options: Pick<ChokidarOptions, 'depth' | 'ignored'> & { since?: number },
+  onFile: (event: 'add' | 'change', file: string) => void,
+) {
+  const { since, ...watchOptions } = options;
+  const start = (polling: boolean, catchUpFrom?: number) => {
+    let ready = false;
+    const watcher = chokidar.watch(root, {
+      ...watchOptions,
+      followSymlinks: false,
+      usePolling: polling,
+      interval: 1000,
+      binaryInterval: 1000,
+    });
+    watcher.once('ready', () => { ready = true; });
+    watcher.on('add', (file, stats) => {
+      if (ready || catchUpFrom === undefined || !stats || stats.mtimeMs >= catchUpFrom) {
+        onFile('add', file);
+      }
+    });
+    watcher.on('change', (file) => onFile('change', file));
+    watcher.on('error', (error: unknown) => {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (polling || (code !== 'ENOSPC' && code !== 'EMFILE')) {
+        console.error('Session file watcher failed', root, error);
+        return;
+      }
+      console.warn(`Session watcher limit (${code}), switching to polling for ${root}`);
+      // close() removes listeners synchronously, preventing a second switch.
+      void watcher.close();
+      const boundary = ready && since !== undefined ? Date.now() - 2000 : since;
+      current = start(true, boundary);
+    });
+    return watcher;
+  };
+  let current = start(false, since);
+  return { close: () => current.close() };
+}
+
+/**
  * Recursively discovers files that match one extension, with optional incremental filtering.
  *
  * Provider synchronizers call this to find transcript artifacts under provider
- * home directories. Pass `lastScanAt` to include only files created after the
- * previous scan, or pass `null` to perform a full rescan. Missing directories
- * are treated as empty because not every provider exists on every machine.
+ * home directories. An incremental scan includes newly created files and, when
+ * indexed times are supplied, known files modified since their own last update.
+ * This catches missed writes even if another scan already advanced the cursor.
  */
 export async function findFilesRecursivelyCreatedAfter(
   rootDir: string,
   extension: string,
   lastScanAt: Date | null,
-  fileList: string[] = []
+  fileList: string[] = [],
+  indexedTimes?: ReadonlyMap<string, number>,
 ): Promise<string[]> {
   try {
     const entries = await readdir(rootDir, { withFileTypes: true });
@@ -1278,7 +1335,7 @@ export async function findFilesRecursivelyCreatedAfter(
       const fullPath = path.join(rootDir, entry.name);
 
       if (entry.isDirectory()) {
-        await findFilesRecursivelyCreatedAfter(fullPath, extension, lastScanAt, fileList);
+        await findFilesRecursivelyCreatedAfter(fullPath, extension, lastScanAt, fileList, indexedTimes);
         continue;
       }
 
@@ -1292,7 +1349,8 @@ export async function findFilesRecursivelyCreatedAfter(
       }
 
       const fileStat = await stat(fullPath);
-      if (fileStat.birthtime > lastScanAt) {
+      const indexedTime = indexedTimes?.get(fullPath);
+      if (fileStat.birthtime > lastScanAt || (indexedTime !== undefined && fileStat.mtime.getTime() > indexedTime)) {
         fileList.push(fullPath);
       }
     }

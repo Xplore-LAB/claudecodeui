@@ -12,6 +12,7 @@ import type {
 } from 'react';
 import { PlusIcon, PaperclipIcon, ImagePlusIcon, MessageSquareIcon, XIcon, Loader2, MoreHorizontal, PencilIcon } from 'lucide-react';
 
+import { PopupDetails } from '@/shared/ui';
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
 import { CHAT_INLINE_TEXT_BYTES, MAX_CHAT_DRAFT_BYTES } from '@/shared/constants';
@@ -74,6 +75,9 @@ type ChatComposerProps = {
   isLoading: boolean;
   onAbortSession: () => void;
   canQueueWhileRunning?: boolean;
+  terminalBusy?: boolean;
+  onSteer?: (text: string) => void;
+  queueContent?: ReactNode;
   permissionMode: PermissionMode;
   availablePermissionModes: PermissionMode[];
   onSelectPermissionMode: (mode: PermissionMode) => void;
@@ -160,6 +164,9 @@ export default function ChatComposer({
   isLoading,
   onAbortSession,
   canQueueWhileRunning = true,
+  terminalBusy = false,
+  onSteer,
+  queueContent,
   permissionMode,
   availablePermissionModes,
   onSelectPermissionMode,
@@ -292,6 +299,7 @@ export default function ChatComposer({
 
   const hasQueuedDraft = Boolean(queuedDraft);
   const canQueueDraft = canQueueWhileRunning && isLoading && Boolean(input.trim() || hasAttachments);
+  const waitingHint = onSteer ? t('terminalChat.followUpHint') : t('terminalChat.waitToSend', { defaultValue: 'Write now, send after this turn' });
   const submitHint = canQueueDraft
     ? hasQueuedDraft
       ? t('input.hintText.updateQueued', { defaultValue: 'Enter to update queued message' })
@@ -299,9 +307,17 @@ export default function ChatComposer({
     : sendByCtrlEnter
       ? t('input.hintText.ctrlEnter')
       : t('input.hintText.enter');
-  const submitAriaLabel = isLoading ? t('input.stop')
+  const showStop = isLoading && !terminalBusy;
+  const submitAriaLabel = showStop ? t('input.stop')
     : submissionPending ? t('terminalChat.states.sending')
-      : isTranscribing ? t('voice.transcribing') : t('input.send');
+      : isTranscribing ? t('voice.transcribing') : onSteer && !isRecording ? t('terminalChat.queue') : t('input.send');
+  const showFollowUp = Boolean(onSteer && !isRecording && !isTranscribing);
+  const sendDisabled = submissionPending || isTranscribing || (!isRecording && !input.trim() && !hasAttachments);
+  // Keep the mobile keyboard up until the click. Blurring on pointer down can
+  // move the target before the browser finishes dispatching a tap.
+  const keepEditorFocus = (event: MouseEvent<HTMLButtonElement>) => {
+    if (event.button === 0 && document.activeElement === textareaRef.current) event.preventDefault();
+  };
 
   return (
     <div className="chat-composer-shell relative flex-shrink-0 px-2 pb-2 pt-0 sm:px-4 sm:pb-4 md:px-4 md:pb-6">
@@ -343,6 +359,7 @@ export default function ChatComposer({
         </div>
       )}
 
+      {queueContent}
       {queuedDraft && (
         <QueuedMessageCard
           content={queuedDraft.content}
@@ -398,7 +415,7 @@ export default function ChatComposer({
 
         <PromptInput
           onSubmit={onSubmit as (event: FormEvent<HTMLFormElement>) => void}
-          status={isLoading ? 'streaming' : submissionPending ? 'submitted' : 'ready'}
+          status={showStop ? 'streaming' : submissionPending ? 'submitted' : 'ready'}
           {...getRootProps()}
         >
           {isDragActive && (
@@ -466,7 +483,8 @@ export default function ChatComposer({
               onPaste={onTextareaPaste}
               onScroll={(event) => onTextareaScrollSync(event.target as HTMLTextAreaElement)}
               onInput={onTextareaInput}
-              placeholder={placeholder}
+              placeholder={terminalBusy ? waitingHint : placeholder}
+              rows={1}
             />
         </PromptInputBody>
 
@@ -493,7 +511,7 @@ export default function ChatComposer({
           </button>
         </div>}
 
-        <PromptInputFooter className="flex-wrap gap-y-1">
+        <PromptInputFooter data-recording={isRecording || isTranscribing} data-follow-up={showFollowUp || undefined} className="flex-wrap gap-y-1">
           <PromptInputTools className="min-w-0 flex-1 flex-wrap">
             <PromptInputButton aria-label={t('input.addAttachments', { defaultValue: 'Add attachments' })}
               aria-expanded={attachmentChoicesOpen} onClick={() => setAttachmentChoicesOpen(open => !open)}>
@@ -515,6 +533,7 @@ export default function ChatComposer({
               tooltip={{ content: t('input.showAllCommands') }}
               onClick={onToggleCommandMenu}
               className="relative"
+              aria-label={t('input.showAllCommands')}
             >
               <MessageSquareIcon />
               {slashCommandsCount > 0 && (
@@ -550,7 +569,7 @@ export default function ChatComposer({
           <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
             {terminalAction}
             {(!runtimeActions || runtimeMoreActions || tokenBudget || onVoiceTranscript) && (
-              <details className="relative">
+              <PopupDetails className="relative">
                 <summary
                   aria-label={t('input.moreActions', { defaultValue: 'More actions' })}
                   className="flex size-9 cursor-pointer list-none items-center justify-center rounded-lg text-muted-foreground hover:bg-accent [&::-webkit-details-marker]:hidden"
@@ -573,37 +592,43 @@ export default function ChatComposer({
                     />
                   </>}
                 </div>
-              </details>
+              </PopupDetails>
             )}
 
+            {showFollowUp && <button type="button" disabled={sendDisabled} onMouseDown={keepEditorFocus}
+              title={t('terminalChat.steerHint')} onClick={() => onSteer?.(input)}
+              className="h-10 min-w-12 rounded-xl px-2 text-sm font-medium text-primary transition-colors hover:bg-accent active:bg-accent disabled:text-muted-foreground disabled:opacity-60">
+              {t('terminalChat.steer')}
+            </button>}
             <PromptInputSubmit
+              onMouseDown={keepEditorFocus}
               onClick={
-                isLoading ? onAbortSession
+                showStop ? onAbortSession
                   : isRecording ? (e: MouseEvent<HTMLButtonElement>) => {
                       e.preventDefault();
                       voiceStop({ send: true });
                     } : undefined
               }
-              disabled={!isLoading && (submissionPending || isTranscribing || (!isRecording && !input.trim() && !hasAttachments))}
+              disabled={!showStop && sendDisabled}
               aria-label={submitAriaLabel}
-              aria-busy={!isLoading && (submissionPending || isTranscribing)}
-              type={isLoading || submissionPending ? "button" : "submit"}
-              title={submitAriaLabel}
-              className="chat-composer-send h-10 w-10 sm:h-10 sm:w-10"
+              aria-busy={!showStop && (submissionPending || isTranscribing)}
+              type={showStop || submissionPending ? "button" : "submit"}
+              title={showFollowUp ? t('terminalChat.queueHint') : submitAriaLabel}
+              className={showFollowUp ? 'chat-composer-send h-10 w-auto min-w-14 px-3 text-sm' : 'chat-composer-send h-10 w-10 sm:h-10 sm:w-10'}
             >
-              {!isLoading && (submissionPending || isTranscribing) ? (
+              {!showStop && (submissionPending || isTranscribing) ? (
                 <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />
-              ) : undefined}
+              ) : showFollowUp ? t('terminalChat.queue') : undefined}
             </PromptInputSubmit>
           </div>
 
-          <div
-            className={`chat-composer-shortcuts order-last hidden basis-full px-2 text-center text-xs leading-4 text-muted-foreground/50 transition-opacity duration-200 lg:block ${
+          {!terminalBusy && <div
+            className={`chat-composer-shortcuts order-last hidden basis-full px-2 text-center text-xs leading-4 text-muted-foreground transition-opacity duration-200 lg:block ${
               input.trim() && !canQueueDraft ? 'opacity-0' : 'opacity-100'
             }`}
           >
             {submitHint}
-          </div>
+          </div>}
         </PromptInputFooter>
       </PromptInput>
       </div>}

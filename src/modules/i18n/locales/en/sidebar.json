@@ -68,6 +68,8 @@
     "tasks": "Tasks"
   },
   "actions": {
+    "shortNewSession": "New",
+    "labStudio": "Studio",
     "remoteBrowser": "Server browser",
     "remoteBrowserConnecting": "Connecting to the server browser…",
     "remoteBrowserUnavailable": "Server browser unavailable for this workspace or account.",
@@ -232,6 +234,7 @@
     "idle": "Idle"
   },
   "recent": {
+    "previousTurn": "Previous",
     "title": "Recent conversations",
     "untitled": "Untitled conversation",
     "categoryTasks": "Tasks",

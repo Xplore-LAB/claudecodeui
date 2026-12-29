@@ -11,7 +11,7 @@ import type { ReactNode } from 'react';
 import {
   useSessionProtection,
 } from '@/shared/hooks/useSessionProtection';
-import type { BackgroundTaskSummary, GetSessionActivity, IsSessionProcessing, MarkSessionBackground, MarkSessionIdle, MarkSessionProcessing, SessionActivity, SessionActivityMap, SyncProcessingSessions } from '@/shared/types';
+import type { BackgroundTaskSummary, GetSessionActivity, IsSessionProcessing, MarkSessionBackground, MarkSessionIdle, MarkSessionProcessing, ProjectFocusSession, SessionActivity, SessionActivityMap, SyncProcessingSessions } from '@/shared/types';
 import { api } from '@/shared/api';
 
 type RunningSessionApiItem = {
@@ -28,6 +28,7 @@ type RunningSessionsApiPayload = {
     sessions?: RunningSessionApiItem[];
     terminalSessionIds?: unknown;
     terminalStates?: unknown;
+    focusSessions?: ProjectFocusSession[];
   };
 };
 
@@ -42,6 +43,16 @@ type SessionProtectionActions = {
 
 type TerminalTurnState = 'action_required' | 'completed' | 'interrupted' | 'failed';
 const TerminalTurnStatesContext = createContext<ReadonlyMap<string, TerminalTurnState>>(new Map());
+const ProjectFocusContext = createContext<readonly ProjectFocusSession[]>([]);
+
+/** Used by the workspace to prioritize live sessions without polling every row separately. */
+export function useProjectActivity() {
+  return {
+    focus: useContext(ProjectFocusContext),
+    busy: useContext(BusySessionIdsContext),
+    states: useContext(TerminalTurnStatesContext),
+  };
+}
 
 /** Sidebar rows use observed outcomes without treating a waiting or finished terminal as busy. */
 export function useTerminalTurnState(sessionId: string) {
@@ -146,6 +157,8 @@ const parseBackgroundTasks = (value: unknown): BackgroundTaskSummary[] | undefin
 export function SessionProtectionProvider({ children }: { children: ReactNode }) {
   // Terminal turns inform the sidebar without being cleared by SDK chat acknowledgements.
   const [terminalStates, setTerminalStates] = useState(() => new Map<string, TerminalTurnState>());
+  // Include sessions outside the first page and queue counts from the same server snapshot.
+  const [focusSessions, setFocusSessions] = useState<ProjectFocusSession[]>([]);
   const [terminalSessionIds, setTerminalSessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const {
     processingSessions,
@@ -167,6 +180,8 @@ export function SessionProtectionProvider({ children }: { children: ReactNode })
       const payload = (await response.json()) as RunningSessionsApiPayload;
       const sessions = Array.isArray(payload.data?.sessions) ? payload.data.sessions : [];
       const nextStates = parseTerminalStates(payload.data?.terminalStates);
+      const focus = Array.isArray(payload.data?.focusSessions) ? payload.data.focusSessions : [];
+      setFocusSessions(previous => JSON.stringify(previous) === JSON.stringify(focus) ? previous : focus);
       setTerminalStates((previous) => previous.size === nextStates.size
         && [...nextStates].every(([id, state]) => previous.get(id) === state) ? previous : nextStates);
       const terminalIds = payload.data?.terminalSessionIds;
@@ -238,7 +253,7 @@ export function SessionProtectionProvider({ children }: { children: ReactNode })
         <BackgroundSessionIdsContext.Provider value={backgroundSessionIds}>
           <SessionProtectionStateContext.Provider value={processingSessions}>
             <TerminalTurnStatesContext.Provider value={terminalStates}>
-              {children}
+              <ProjectFocusContext.Provider value={focusSessions}>{children}</ProjectFocusContext.Provider>
             </TerminalTurnStatesContext.Provider>
           </SessionProtectionStateContext.Provider>
         </BackgroundSessionIdsContext.Provider>

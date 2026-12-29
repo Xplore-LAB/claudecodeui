@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Activity, ArrowLeft, ArrowRight, Cpu, HardDrive, MemoryStick, Microchip, X } from 'lucide-react';
 
+import { ResourceCenter } from '@/modules/host-panel/ResourceCenter';
 import { manageHostPanel, readHostSnapshot, type HostSnapshot } from '@/shared/api';
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/shared/ui';
 
@@ -29,7 +31,8 @@ function ResourceCards({ data }: { data: HostSnapshot }) {
     </div>)}</div>;
 }
 
-function Dashboard({ detail, showDetails }: { detail: boolean; showDetails: () => void }) {
+function Dashboard({ detail, showDetails, showResources }: { detail: boolean; showDetails: () => void; showResources: () => void }) {
+  const { t } = useTranslation('common');
   // Keep the last successful snapshot visible between samples.
   const [data, setData] = useState<HostSnapshot>();
   // Show the current connection failure without hiding the close control.
@@ -78,6 +81,9 @@ function Dashboard({ detail, showDetails }: { detail: boolean; showDetails: () =
         <strong>{data.host}</strong><span className="text-xs text-muted-foreground">更新于 {new Date(data.time).toLocaleTimeString()} · 每 5 秒</span>
       </div>
       <ResourceCards data={data} />
+      <button onClick={showResources} type="button" className="mt-4 flex min-h-11 w-full items-center justify-between rounded-xl border px-3 text-sm font-medium hover:bg-muted">
+        {t('resourceCenter.title')}<ArrowRight size={16} />
+      </button>
       <button onClick={showDetails} type="button" className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-primary p-3 text-sm font-medium text-primary-foreground">
         详细管理 · Cockpit <ArrowRight size={16} />
       </button>
@@ -86,28 +92,37 @@ function Dashboard({ detail, showDetails }: { detail: boolean; showDetails: () =
   </div>;
 }
 
-/** Shared desktop and mobile sidebar entry for owner monitoring and Cockpit. */
-export function HostPanelButton({ compact = false }: { compact?: boolean }) {
+/** Sidebar host dashboard and project overview shortcut to owner-only session controls. */
+export function HostPanelButton({ compact = false, resourcesOnly = false }: { compact?: boolean; resourcesOnly?: boolean }) {
+  const { t } = useTranslation('common');
+  // Direct entries skip the dashboard without creating a second, nested modal.
+  const [resources, setResources] = useState(resourcesOnly);
+  const title = resources ? t('resourceCenter.title') : '服务器管理';
   // Closing the dialog releases the panel and stops polling.
   const [open, setOpen] = useState(false);
   // Keep the selected page independent of sidebar re-renders.
   const [detail, setDetail] = useState(false);
-  function change(next: boolean) { setOpen(next); if (!next) setDetail(false); }
+  function change(next: boolean) {
+    // Let the current panel exit before a future open returns to the overview.
+    if (next) { setDetail(false); setResources(resourcesOnly); }
+    setOpen(next);
+  }
   return <Dialog open={open} onOpenChange={change}>
-    <DialogTrigger aria-label="服务器管理" title="服务器管理" className={compact
+    <DialogTrigger aria-label={resourcesOnly ? title : '服务器管理'} title={resourcesOnly ? title : '服务器管理'} className={resourcesOnly
+      ? 'inline-flex min-h-10 items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm hover:bg-accent' : compact
       ? 'flex size-8 shrink-0 items-center justify-center rounded-md hover:bg-muted'
       : 'mb-1 flex h-10 w-full items-center gap-3 rounded-lg px-2 text-sm hover:bg-accent'}>
-      <Activity size={18} aria-hidden="true" className="text-teal-600 dark:text-teal-400" />
-      {!compact && '服务器管理'}
+      <Activity size={18} aria-hidden="true" className="text-muted-foreground" />
+      {!compact && (resourcesOnly ? title : '服务器管理')}
     </DialogTrigger>
-    <DialogContent aria-label="服务器管理" wrapperClassName="z-[200]" className={'flex flex-col gap-0 overflow-hidden bg-background p-0 ' +
-      (detail ? 'h-[100dvh] w-screen max-w-none rounded-none sm:h-[96dvh] sm:w-[97vw] sm:max-w-none' : 'max-h-[94dvh] w-[94vw] max-w-lg')}>
+    <DialogContent aria-label={title} wrapperClassName="z-[200]" className={'flex flex-col gap-0 overflow-hidden bg-background p-0 ' +
+      (resources ? 'h-[min(92dvh,820px)] w-[96vw] max-w-xl' : detail ? 'h-[100dvh] w-screen max-w-none rounded-none sm:h-[96dvh] sm:w-[97vw] sm:max-w-none' : 'max-h-[94dvh] w-[94vw] max-w-lg')}>
       <div className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5">
-        {detail && <button type="button" aria-label="返回概览" onClick={() => setDetail(false)} className="rounded-lg p-2 hover:bg-muted"><ArrowLeft size={20} /></button>}
-        <DialogTitle className="flex-1 pl-1 text-base">{detail ? 'Cockpit' : '服务器管理'}</DialogTitle>
-        <button type="button" aria-label="关闭服务器管理" className="rounded-lg p-2 hover:bg-muted" onClick={() => change(false)}><X size={20} /></button>
+        {(detail || (resources && !resourcesOnly)) && <button type="button" aria-label="返回概览" onClick={() => { setDetail(false); setResources(false); }} className="rounded-lg p-2 hover:bg-muted"><ArrowLeft size={20} /></button>}
+        <DialogTitle className="not-sr-only flex-1 pl-1 text-base">{detail ? 'Cockpit' : title}</DialogTitle>
+        <button type="button" aria-label={resources ? t('resourceCenter.close') : '关闭服务器管理'} className="rounded-lg p-2 hover:bg-muted" onClick={() => change(false)}><X size={20} /></button>
       </div>
-      {open && <Dashboard detail={detail} showDetails={() => setDetail(true)} />}
+      {resources ? <ResourceCenter /> : <Dashboard detail={detail} showDetails={() => setDetail(true)} showResources={() => setResources(true)} />}
     </DialogContent>
   </Dialog>;
 }

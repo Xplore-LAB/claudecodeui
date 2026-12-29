@@ -144,11 +144,12 @@ public final class MainActivity extends Activity {
         screens.setDisplayedChild(CONNECTION_SCREEN);
         setContentView(screens);
         dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        int surface = Color.parseColor(dark ? "#141622" : "#F5F6FA");
-        foreground = Color.parseColor(dark ? "#F2F1FA" : "#20233A");
-        muted = Color.parseColor(dark ? "#B2B6CC" : "#62677E");
-        accent = Color.parseColor(dark ? "#BCB4FF" : "#5346B7");
-        outline = Color.parseColor(dark ? "#34374B" : "#DFE2EC");
+        int surface = getColor(R.color.launchSurface);
+        getWindow().setBackgroundDrawableResource(R.color.launchSurface);
+        foreground = getColor(R.color.ink);
+        muted = getColor(R.color.inkMuted);
+        accent = getColor(R.color.action);
+        outline = getColor(R.color.outline);
         screens.setBackgroundColor(surface);
         getWindow().setStatusBarColor(surface);
         getWindow().setNavigationBarColor(surface);
@@ -156,13 +157,8 @@ public final class MainActivity extends Activity {
         toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
         toolbar.setPadding(dp(16), 0, dp(8), 0);
-        TextView mark = new TextView(this);
-        mark.setText("C");
-        mark.setTextSize(20);
-        mark.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        mark.setGravity(Gravity.CENTER);
-        mark.setTextColor(dark ? Color.parseColor("#211C3B") : Color.WHITE);
-        mark.setBackground(rounded(accent, 11));
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.terminal_mark);
         toolbar.addView(mark, new LinearLayout.LayoutParams(dp(34), dp(34)));
         LinearLayout brand = new LinearLayout(this);
         brand.setOrientation(LinearLayout.VERTICAL);
@@ -237,6 +233,9 @@ public final class MainActivity extends Activity {
         serverUrl = serverProfiles.selectedUrl();
         createWorkspaceView();
         showServerPicker(false);
+        if (savedState == null && Intent.ACTION_MAIN.equals(getIntent().getAction())) {
+            Motion.launch(this, screens, mark, surface);
+        }
         openNotification(getIntent());
     }
 
@@ -586,7 +585,7 @@ public final class MainActivity extends Activity {
         downloadBanner = new LinearLayout(this);
         downloadBanner.setOrientation(LinearLayout.VERTICAL);
         downloadBanner.setPadding(dp(12), dp(8), dp(12), dp(8));
-        downloadBanner.setBackgroundColor(Color.parseColor(dark ? "#222D3C" : "#EAF2FF"));
+        downloadBanner.setBackgroundColor(getColor(R.color.surfaceSelected));
         downloadFilename = new TextView(this);
         downloadFilename.setTextColor(foreground);
         downloadFilename.setSingleLine();
@@ -731,7 +730,7 @@ public final class MainActivity extends Activity {
         return background;
     }
     private RippleDrawable touchSurface(int color, int radius) {
-        return new RippleDrawable(ColorStateList.valueOf(dark ? 0x28ffffff : 0x241b1646),
+        return new RippleDrawable(ColorStateList.valueOf(getColor(R.color.ripple)),
                 rounded(color, radius), rounded(Color.WHITE, radius));
     }
 
@@ -812,7 +811,7 @@ public final class MainActivity extends Activity {
         sshBanner = new LinearLayout(this);
         sshBanner.setGravity(Gravity.CENTER_VERTICAL);
         sshBanner.setPadding(dp(12), dp(4), dp(6), dp(4));
-        sshBanner.setBackgroundColor(Color.parseColor(dark ? "#222D3C" : "#EAF2FF"));
+        sshBanner.setBackgroundColor(getColor(R.color.surfaceSelected));
         sshBannerStatus = new TextView(this);
         sshBannerStatus.setTextColor(foreground);
         sshBannerStatus.setTextSize(13);
@@ -852,8 +851,8 @@ public final class MainActivity extends Activity {
             boolean active = profile.url.equals(serverUrl);
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
-            int cardColor = Color.parseColor(dark ? "#202331" : "#FFFFFF");
-            GradientDrawable surface = serverGlass(20, active);
+            int cardColor = getColor(R.color.surfaceCard);
+            GradientDrawable surface = serverSurface(20, active);
             card.setBackground(surface);
             card.setClipToOutline(true);
             LinearLayout.LayoutParams cardLayout = new LinearLayout.LayoutParams(-1, -2);
@@ -895,7 +894,7 @@ public final class MainActivity extends Activity {
                 badge.setTextSize(11);
                 badge.setTextColor(accent);
                 badge.setPadding(dp(7), dp(3), dp(7), dp(3));
-                badge.setBackground(rounded(Color.parseColor(dark ? "#353054" : "#EFEDFF"), 7));
+                badge.setBackground(rounded(getColor(R.color.surfaceInset), 7));
                 identity.addView(badge);
             }
             TextView url = new TextView(this);
@@ -963,7 +962,7 @@ public final class MainActivity extends Activity {
             LinearLayout details = new LinearLayout(this);
             details.setOrientation(LinearLayout.VERTICAL);
             details.setPadding(dp(14), dp(8), dp(14), dp(8));
-            details.setBackground(serverGlass(16, true));
+            details.setBackground(serverSurface(16, true));
             details.setVisibility(View.GONE);
             LinearLayout.LayoutParams detailLayout = new LinearLayout.LayoutParams(-1, -2);
             detailLayout.setMargins(dp(16), 0, dp(16), dp(16));
@@ -993,7 +992,7 @@ public final class MainActivity extends Activity {
             connect.setTextColor(primary ? cardColor : accent);
             connect.setBackground(touchSurface(primary ? accent : panelColor(), 12));
             toggle.setBackground(new RippleDrawable(
-                    ColorStateList.valueOf(dark ? 0x28ffffff : 0x241b1646), serverGlass(14, true), null));
+                    ColorStateList.valueOf(getColor(R.color.ripple)), serverSurface(14, true), null));
             boolean stack = compactMetrics();
             if (stack) buttons.setOrientation(LinearLayout.VERTICAL);
             for (Button button : new Button[]{connect, toggle}) {
@@ -1043,11 +1042,11 @@ public final class MainActivity extends Activity {
     }
 
     private int panelColor() {
-        return Color.parseColor(dark ? "#292D40" : "#F4F5FA");
+        return getColor(R.color.surfaceInset);
     }
 
     private int warningColor() {
-        return Color.parseColor(dark ? "#FFB467" : "#B45C09");
+        return Color.parseColor(dark ? "#FFB467" : "#944709");
     }
 
     private TextView detailRow(LinearLayout parent, String title) {
@@ -1107,14 +1106,11 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private GradientDrawable serverGlass(int radius, boolean highlighted) {
-        int[] colors = dark
-                ? new int[] {0xff32364b, 0xf2202330, highlighted ? 0xff292841 : 0xff202331}
-                : new int[] {0xffffffff, 0xf7f7f8ff, highlighted ? 0xffeae7fc : 0xfff6f7fc};
-        GradientDrawable glass = new GradientDrawable(GradientDrawable.Orientation.TL_BR, colors);
-        glass.setCornerRadius(dp(radius));
-        glass.setStroke(dp(1), dark ? 0xff45485f : 0xffe3e4f0);
-        return glass;
+    private GradientDrawable serverSurface(int radius, boolean highlighted) {
+        int fill = getColor(highlighted ? R.color.surfaceSelected : R.color.surfaceCard);
+        GradientDrawable panel = rounded(fill, radius);
+        panel.setStroke(dp(1), outline);
+        return panel;
     }
 
     private View metricTile(String label, int value, int color) {
@@ -1133,7 +1129,7 @@ public final class MainActivity extends Activity {
         amount.setTextColor(value >= 90 ? warningColor() : foreground);
         tile.addView(amount);
         LinearLayout track = new LinearLayout(this);
-        track.setBackground(rounded(Color.parseColor(dark ? "#41465D" : "#DFE2ED"), 3));
+        track.setBackground(rounded(outline, 3));
         track.setWeightSum(100);
         LinearLayout.LayoutParams trackLayout = new LinearLayout.LayoutParams(-1, dp(5));
         trackLayout.topMargin = dp(8);

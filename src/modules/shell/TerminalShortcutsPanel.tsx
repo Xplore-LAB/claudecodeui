@@ -1,4 +1,4 @@
-import { type MutableRefObject, useCallback, useState } from 'react';
+import { type MutableRefObject, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import {
   Clipboard,
   ArrowDownToLine,
@@ -41,76 +41,102 @@ type TerminalShortcutsPanelProps = {
   wsRef: MutableRefObject<WebSocket | null>;
   terminalRef: MutableRefObject<Terminal | null>;
   isConnected: boolean;
-  bottomOffset?: string;
+  inputModifierRef: MutableRefObject<((data: string) => string) | null>;
 };
 
 const preventFocusSteal = (e: React.PointerEvent) => e.preventDefault();
 
 const KEY_BTN =
-  'shrink-0 rounded-md border border-border bg-muted px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors select-none active:bg-blue-600 active:text-white active:border-blue-600 disabled:cursor-not-allowed disabled:opacity-40';
+  'min-h-10 min-w-10 shrink-0 rounded-md border border-border bg-muted px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors select-none active:bg-blue-600 active:text-white active:border-blue-600 disabled:cursor-not-allowed disabled:opacity-40';
 const KEY_BTN_ACTIVE =
-  'shrink-0 rounded-md border border-blue-500 bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white transition-colors select-none disabled:cursor-not-allowed disabled:opacity-40';
+  'min-h-10 min-w-10 shrink-0 rounded-md border border-blue-500 bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white transition-colors select-none disabled:cursor-not-allowed disabled:opacity-40';
 const ICON_BTN =
-  'shrink-0 rounded-md border border-border bg-muted p-1.5 text-foreground transition-colors select-none active:bg-blue-600 active:text-white active:border-blue-600 disabled:cursor-not-allowed disabled:opacity-40';
+  'min-h-10 min-w-10 shrink-0 rounded-md border border-border bg-muted p-1.5 text-foreground transition-colors select-none active:bg-blue-600 active:text-white active:border-blue-600 disabled:cursor-not-allowed disabled:opacity-40';
 
 /** Rendered by Shell's full and minimal views to send keys a mobile keyboard cannot produce, such as Esc, Tab, Ctrl and the arrows. */
-export default function TerminalShortcutsPanel({
+export default function TerminalShortcutsPanel(props: TerminalShortcutsPanelProps) {
+  // A new connection starts with no pending shortcut or clipboard operation.
+  return <ShortcutKeys key={props.isConnected ? 'connected' : 'idle'} {...props} />;
+}
+
+function ShortcutKeys({
   wsRef,
   terminalRef,
   isConnected,
-  bottomOffset = 'bottom-0',
+  inputModifierRef,
 }: TerminalShortcutsPanelProps) {
   const { t } = useTranslation('settings');
+  // Reflect the pending modifiers until the next key or disconnect.
   const [ctrlActive, setCtrlActive] = useState(false);
+  // Alt can be combined with Ctrl for modified cursor keys.
   const [altActive, setAltActive] = useState(false);
 
-  const sendInput = useCallback(
-    (data: string) => {
-      sendSocketMessage(wsRef.current, { type: 'input', data });
-    },
-    [wsRef],
-  );
+  // Clipboard permission failures need visible feedback on mobile WebViews.
+  const [pasteError, setPasteError] = useState(false);
+  const pendingPaste = useRef<WebSocket | null>(null);
+
+  useLayoutEffect(() => () => { pendingPaste.current = null; }, []);
+
+  useLayoutEffect(() => {
+    if (!isConnected || (!ctrlActive && !altActive)) return;
+    inputModifierRef.current = data => {
+      // Consume synchronously: xterm can emit two input frames before React renders.
+      inputModifierRef.current = null;
+      setCtrlActive(false);
+      setAltActive(false);
+      const arrow = /^\x1b(?:\[|O)([ABCD])$/.exec(data);
+      if (arrow) {
+        const modifier = 1 + (ctrlActive ? 4 : 0) + (altActive ? 2 : 0);
+        return `\x1b[1;${modifier}${arrow[1]}`;
+      }
+      // Do not rewrite multi-character IME, paste, or terminal protocol frames.
+      if (data.length !== 1) return data;
+      let key = data;
+      if (ctrlActive) {
+        if (/^[a-zA-Z@-\x5f ]$/.test(key)) key = String.fromCharCode(key.charCodeAt(0) & 31);
+        else if (key === '?') key = '\x7f';
+      }
+      return altActive ? '\x1b' + key : key;
+    };
+    return () => { inputModifierRef.current = null; };
+  }, [ctrlActive, altActive, isConnected, inputModifierRef]);
+
+  const handleKeyPress = (sequence: string) => {
+    const data = inputModifierRef.current?.(sequence) ?? sequence;
+    sendSocketMessage(wsRef.current, { type: 'input', data });
+  };
 
   const scrollToBottom = useCallback(() => {
     terminalRef.current?.scrollToBottom();
   }, [terminalRef]);
 
-  const pasteFromClipboard = useCallback(async () => {
-    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
-      return;
-    }
-
+  const pasteFromClipboard = async () => {
+    const socket = wsRef.current;
+    if (!socket || pendingPaste.current) return;
+    pendingPaste.current = socket;
+    setPasteError(false);
+    setAltActive(false);
+    setCtrlActive(false);
     try {
       const text = await navigator.clipboard.readText();
-      if (text.length > 0) {
-        sendInput(text);
-      }
+      if (pendingPaste.current !== socket || socket !== wsRef.current) return;
+      if (text && socket.readyState === WebSocket.OPEN) sendSocketMessage(socket, { type: 'input', data: text });
+      else setPasteError(true);
     } catch {
-      // Ignore clipboard permission errors.
+      if (pendingPaste.current === socket) setPasteError(true);
+    } finally {
+      if (pendingPaste.current === socket) pendingPaste.current = null;
     }
-  }, [sendInput]);
-
-  const handleKeyPress = useCallback(
-    (seq: string) => {
-      let finalSeq = seq;
-      if (ctrlActive && seq.length === 1) {
-        const code = seq.toLowerCase().charCodeAt(0);
-        if (code >= 97 && code <= 122) {
-          finalSeq = String.fromCharCode(code - 96);
-        }
-        setCtrlActive(false);
-      }
-      if (altActive && seq.length === 1) {
-        finalSeq = '\x1b' + finalSeq;
-        setAltActive(false);
-      }
-      sendInput(finalSeq);
-    },
-    [ctrlActive, altActive, sendInput],
-  );
+  };
 
   return (
-    <div className={`pointer-events-none fixed inset-x-0 ${bottomOffset} z-20 px-2 md:hidden`}>
+    <div className="relative z-20 min-w-0 shrink-0 px-2 pb-safe-area-inset-bottom md:hidden">
+      {pasteError && (
+        <button type="button" className="absolute inset-x-2 bottom-full rounded-lg border bg-popover p-2 text-xs"
+          onClick={() => setPasteError(false)}>
+          <span role="alert">{t('terminalShortcuts.pasteFailed')}</span>
+        </button>
+      )}
       <div className="pointer-events-auto flex items-center gap-1 overflow-x-auto rounded-lg border border-border bg-card/95 px-1.5 py-1.5 shadow-lg backdrop-blur-sm [-webkit-overflow-scrolling:touch] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <button
           type="button"
@@ -139,6 +165,7 @@ export default function TerminalShortcutsPanel({
                 key={key.id}
                 onPointerDown={preventFocusSteal}
                 onClick={toggle}
+                aria-pressed={isActive}
                 disabled={!isConnected}
                 className={isActive ? KEY_BTN_ACTIVE : KEY_BTN}
               >
@@ -154,7 +181,8 @@ export default function TerminalShortcutsPanel({
                 type="button"
                 key={key.id}
                 onPointerDown={preventFocusSteal}
-                onClick={() => sendInput(key.sequence)}
+                onClick={() => handleKeyPress(key.sequence)}
+                aria-label={t(`terminalShortcuts.arrow${key.icon[0].toUpperCase()}${key.icon.slice(1)}`)}
                 disabled={!isConnected}
                 className={ICON_BTN}
               >

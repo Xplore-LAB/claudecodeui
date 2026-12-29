@@ -1,6 +1,7 @@
 import { I18nextProvider } from 'react-i18next';
 
 import { i18n } from '@/modules/i18n';
+import { SyntaxHighlighter } from '@/shared/syntaxHighlighter';
 import type { ChatMessage, DiffLine, LLMProvider, Project } from '@/shared/types';
 import { TranscriptRenderContext } from '@/modules/chat/context/TranscriptRenderContext';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
@@ -41,7 +42,7 @@ export function TranscriptExportDocument({
 
   return (
     <I18nextProvider i18n={i18n}>
-      <TranscriptRenderContext.Provider value={{ isExporting: true }}>
+      <TranscriptRenderContext.Provider value={{ isExporting: true, highlighter: SyntaxHighlighter }}>
         <div className="chat-export-transcript">
           {grouped.map((item, index) => {
             if (isToolGroupItem(item)) {

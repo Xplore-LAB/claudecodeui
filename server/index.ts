@@ -13,6 +13,7 @@ import { AppError, findApplicationRoot, getModuleDirectory, getRemoteBrowserDire
 import {
     closeSessionsWatcher,
     initializeSessionsWatcher,
+    terminalResources,
     providerRuntimeService,
 } from '@/modules/providers/index.js';
 import { chatRunRegistry, createWebSocketServer } from '@/modules/websocket/index.js';
@@ -80,6 +81,7 @@ const RUNNING_VERSION = (() => {
     }
 })();
 const systemRoutes = createSystemModule({
+    appVersion: RUNNING_VERSION,
     appRoot: APP_ROOT,
     installMode,
     isPlatform: IS_PLATFORM,
@@ -173,7 +175,8 @@ app.get('/health', (req, res) => {
         status: 'ok',
         timestamp: new Date().toISOString(),
         installMode,
-        version: RUNNING_VERSION
+        version: RUNNING_VERSION,
+        hostPanel: Boolean(hostPanel)
     });
 });
 
@@ -410,6 +413,7 @@ async function startServer() {
 
             // Start watching the projects folder for changes
             await initializeSessionsWatcher();
+            if (hostPanel) terminalResources.start();
             // Sends anything that came due while the server was not running,
             // then keeps polling.
             initializeScheduledMessageDispatcher(providerRuntimeService);
@@ -420,6 +424,7 @@ async function startServer() {
             });
         });
 
+        terminalResources.stop();
         await closeSessionsWatcher();
         closeScheduledMessageDispatcher();
         // Clean up plugin processes on shutdown

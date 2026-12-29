@@ -1,7 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 
-import '@/modules/i18n';
+import { i18n } from '@/modules/i18n';
+
+beforeAll(async () => { await i18n.loadNamespaces(['common', 'auth']); });
 
 // The git-config route hands failures to the global error middleware, which
 // answers with the structured AppError envelope.

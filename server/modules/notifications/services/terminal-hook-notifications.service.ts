@@ -2,8 +2,7 @@ import { lstat, mkdir, readFile, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import chokidar from 'chokidar';
-
+import { watchSessionFiles } from '@/shared/utils.js';
 import { notificationPreferencesDb, sessionsDb } from '@/modules/database/index.js';
 import { isAgentTerminalActive } from '@/modules/websocket/index.js';
 import { createNotificationEvent, notifyUserIfEnabled } from '@/modules/notifications/services/notification-orchestrator.service.js';
@@ -33,7 +32,9 @@ export async function consumeTerminalNotificationSignal(file: string, root = sig
 /** Used by provider watcher startup to listen for native Claude notification hooks while browser pages are closed. */
 export async function initializeTerminalNotificationHooks() {
   await mkdir(signalRoot, { recursive: true, mode: 0o700 });
-  const watcher = chokidar.watch(signalRoot, { depth: 0, ignoreInitial: false, followSymlinks: false });
-  watcher.on('add', (file) => { void consumeTerminalNotificationSignal(file).catch(() => { /* An invalid/expired signal must not affect session watching. */ }); });
-  return watcher;
+  return watchSessionFiles(signalRoot, { depth: 0 }, (event, file) => {
+    if (event === 'add') {
+      void consumeTerminalNotificationSignal(file).catch(() => { /* An invalid/expired signal must not affect session watching. */ });
+    }
+  });
 }

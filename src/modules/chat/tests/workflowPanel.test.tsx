@@ -1,12 +1,14 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
-import '@/modules/i18n';
+import { i18n } from '@/modules/i18n';
 import { TranscriptSessionContext } from '@/modules/chat/context/TranscriptSessionContext';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
 import type { LiveTaskStatus, SubagentActivity, ToolResult, WorkflowAgentProgress, WorkflowInfo } from '@/shared/types';
+
+beforeAll(async () => { await i18n.loadNamespaces(['common', 'chat']); });
 
 // What the agent-activity route answers with, keyed by agent id; a missing
 // key answers the way the server does for an agent that left no transcript.
@@ -159,7 +161,7 @@ describe('a workflow card', () => {
     expect(screen.getAllByText('Evidence-based audit of the frontend')).toHaveLength(1);
   });
 
-  it('draws a completed run: check mark, agents, phases and the pretty-printed result', () => {
+  it('draws a completed run: check mark, agents, phases and the pretty-printed result', async () => {
     renderPanel({
       toolResult: { content: '{"audits":[{"area":"src/modules/chat"}]}', isError: false },
       workflow: completedWorkflow,
@@ -179,7 +181,11 @@ describe('a workflow card', () => {
     expect(screen.getByText('Synthesize')).toBeTruthy();
 
     // JSON reads as a document, not one line: the code block is indented.
-    const code = document.querySelector('code');
+    const code = await waitFor(() => {
+      const block = document.querySelector('pre code');
+      expect(block).toBeTruthy();
+      return block;
+    });
     expect(code?.textContent).toContain('"audits": [');
     expect(code?.textContent).toContain('"area": "src/modules/chat"');
 

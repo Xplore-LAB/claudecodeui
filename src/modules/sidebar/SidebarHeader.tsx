@@ -3,6 +3,7 @@ import { FolderPlus, SquarePen, RefreshCw, Search, X, PanelLeftClose } from 'luc
 import type { TFunction } from 'i18next';
 
 import { Button, Input } from '@/shared/ui';
+import { LabStudioButton } from '@/modules/cpolar-sites';
 import { LingerNavLink } from '@/modules/linger';
 import type { SidebarSearchMode } from '@/shared/types';
 import SidebarModeTabs from '@/modules/sidebar/SidebarModeTabs';
@@ -10,6 +11,7 @@ import SidebarModeTabs from '@/modules/sidebar/SidebarModeTabs';
 type SidebarHeaderProps = {
   isPWA: boolean;
   isMobile: boolean;
+  compactTools: boolean;
   generalTools?: ReactNode;
   isLoading: boolean;
   projectsCount: number;
@@ -30,7 +32,7 @@ type SidebarHeaderProps = {
 };
 
 /** Used by SidebarContent for the folder workspace's primary navigation and search. */
-export default function SidebarHeader({ isPWA, isMobile, generalTools, isLoading, projectsCount, runningSessionsCount,
+export default function SidebarHeader({ isPWA, isMobile, compactTools, generalTools, isLoading, projectsCount, runningSessionsCount,
   archivedSessionsCount, isArchivedSessionsLoading, searchFilter, onSearchFilterChange, onClearSearchFilter,
   searchMode, onSearchModeChange, onRefresh, isRefreshing, onCreateProject, onNewChat, onCollapseSidebar, t,
 }: SidebarHeaderProps) {
@@ -38,11 +40,21 @@ export default function SidebarHeader({ isPWA, isMobile, generalTools, isLoading
   const searchPlaceholder = searchMode === 'conversations' ? t('search.conversationsPlaceholder')
     : searchMode === 'archived' ? t('search.archivedPlaceholder', 'Search archived sessions...')
       : searchMode === 'running' ? t('search.runningPlaceholder', 'Search running sessions...') : t('projects.searchPlaceholder');
+  const createChat = (
+    <button type="button" onClick={onNewChat} aria-label={t('sessions.newSession')} title={t('sessions.newSession')}
+      className={compactTools ? 'flex h-10 min-w-0 items-center gap-1 rounded-lg px-1 text-sm font-medium text-primary hover:bg-accent'
+        : 'mb-1 flex h-10 w-full items-center gap-3 rounded-lg px-2 text-sm hover:bg-accent'}>
+      <SquarePen className="h-[18px] w-[18px] shrink-0" strokeWidth={1.7} />
+      <span className="truncate">{compactTools ? t('actions.shortNewSession', { defaultValue: t('sessions.newSession') }) : t('sessions.newSession')}</span>
+    </button>
+  );
   return (
     <div className="desktop-sidebar-header shrink-0 px-2 pb-1.5 pt-2" style={isPWA && isMobile ? { paddingTop: 16 } : undefined}>
       <div className="mb-1.5 flex items-center justify-between gap-2 px-2">
         <h1 className="text-xl font-semibold tracking-tight">CloudCLI</h1>
-        <div className="flex items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1">
+          <LabStudioButton label={t('actions.labStudio')} />
+          {compactTools && createChat}
           <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground" onClick={onRefresh}
             disabled={isRefreshing} title={t('tooltips.refresh')} aria-label={t('tooltips.refresh')}>
             <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
@@ -51,11 +63,7 @@ export default function SidebarHeader({ isPWA, isMobile, generalTools, isLoading
             title={t('tooltips.hideSidebar')} aria-label={t('tooltips.hideSidebar')}><PanelLeftClose className="h-4 w-4" /></Button>
         </div>
       </div>
-      <button type="button" onClick={onNewChat} className="mb-1 flex h-10 w-full items-center gap-3 rounded-lg px-2 text-sm hover:bg-accent">
-        <SquarePen className="h-5 w-5" strokeWidth={1.7} />{t('sessions.newSession')}
-      </button>
-      {generalTools}
-      <LingerNavLink />
+      {!compactTools && <>{createChat}{generalTools}<LingerNavLink /></>}
       {showSearchTools && <div className="relative mb-1.5">
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <Input aria-label={searchPlaceholder} placeholder={searchPlaceholder} value={searchFilter}
@@ -64,7 +72,7 @@ export default function SidebarHeader({ isPWA, isMobile, generalTools, isLoading
           className="absolute right-2 top-1/2 -translate-y-1/2 p-1"><X className="h-3 w-3" /></button>}
       </div>}
       <div className="flex items-center gap-1">
-        <div className="desktop-sidebar-modes min-w-0 flex-1"><SidebarModeTabs searchMode={searchMode}
+        <div className="desktop-sidebar-modes min-w-0 flex-1"><SidebarModeTabs isMobile={isMobile} searchMode={searchMode}
           onSearchModeChange={onSearchModeChange} runningSessionsCount={runningSessionsCount} t={t} /></div>
         <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 text-muted-foreground" onClick={onCreateProject}
           title={t('tooltips.createProject')} aria-label={t('tooltips.createProject')}><FolderPlus className="h-4 w-4" /></Button>

@@ -5,7 +5,7 @@ import { useTerminalTurnState } from '@/shared/context/SessionProtectionContext'
 import { cn } from '@/shared/utils';
 
 const indicators = {
-  running: 'bg-sky-500 motion-safe:animate-pulse',
+  running: 'bg-sky-600 dark:bg-sky-400 motion-safe:animate-pulse',
   action_required: 'bg-amber-500 motion-safe:animate-pulse',
   completed: 'bg-emerald-500',
   failed: 'bg-red-500',
@@ -32,8 +32,8 @@ export default function SessionTurnStatus({ sessionId, running, attention, showL
   const status = (
     <span className={cn('inline-flex shrink-0 items-center gap-1.5', showLabel ? 'text-xs' : 'text-[11px]',
       updated && 'font-medium text-primary',
-      state === 'action_required' && 'font-medium text-amber-700 dark:text-amber-400',
-      state === 'failed' && 'text-destructive')}>
+      state === 'action_required' && 'font-medium text-amber-800 dark:text-amber-400',
+      state === 'failed' && 'text-red-700 dark:text-red-300')}>
       <span role="status" aria-label={label} className={cn('inline-block size-2 shrink-0 rounded-full',
         updated ? 'bg-primary' : indicators[state])} />
       <span aria-hidden>{label}</span>

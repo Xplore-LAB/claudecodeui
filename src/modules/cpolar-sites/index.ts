@@ -1,1 +1,1 @@
-export { CpolarSitesButton } from '@/modules/cpolar-sites/CpolarSitesButton';
+export { CpolarSitesButton, LabStudioButton } from '@/modules/cpolar-sites/CpolarSitesButton';

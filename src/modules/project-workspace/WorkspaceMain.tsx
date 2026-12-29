@@ -103,10 +103,12 @@ function WorkspaceMain({
   onRenameSession,
   onNewSession,
 }: WorkspaceMainProps) {
-  // A chat citation can open a bookmarked PDF at the position just being read.
   // Hold the selected task until the new chat composer can accept it.
-  const [researchDraft, setResearchDraft] = useState<{ projectId: string; text: string }>();
+  const [researchDraft, setResearchDraft] = useState<{ projectId: string; trigger: number; text: string }>();
   const clearResearchDraft = useCallback(() => setResearchDraft(undefined), []);
+  const pendingDraft = researchDraft?.projectId === selectedProject?.projectId && researchDraft?.trigger === newSessionTrigger
+    ? researchDraft?.text : undefined;
+  // A chat citation can open a bookmarked PDF at the position just being read.
   const [paperDestination, setPaperDestination] = useState<{ projectId: string; id: string; anchor: PaperEvidence }>();
   const projectId = selectedProject?.projectId;
   const paperTarget = paperDestination?.projectId === projectId ? paperDestination : undefined;
@@ -161,7 +163,7 @@ function WorkspaceMain({
   const { showRawParameters, showThinking, showToolActivity, sendByCtrlEnter } = useUiPreferences();
   const { tasksEnabled, isTaskMasterInstalled } = useTasksSettings();
   const browserUseEnabled = useBrowserUseEnabled();
-  const { terminalOwned, nativeSessionReady, refresh: refreshTerminalStatus } = useTerminalSessionStatus(selectedSession?.id ?? null);
+  const { terminalOwned, nativeSessionReady, refresh: refreshTerminalStatus } = useTerminalSessionStatus(selectedSession?.id ?? null, activeTab === 'chat');
   const handleTerminalReconnect = useCallback(() => {
     setTerminalReconnectVersion((version) => version + 1);
     refreshTerminalStatus();
@@ -335,7 +337,7 @@ function WorkspaceMain({
                 onOpenSession={(id) => { setActiveTab('chat'); onNavigateToSession(id); }}
                 onOpenPapers={() => setActiveTab('papers')}
                 onStartResearch={onNewSession && ((text) => {
-                  setResearchDraft({ projectId: selectedProject.projectId, text });
+                  setResearchDraft({ projectId: selectedProject.projectId, trigger: newSessionTrigger + 1, text });
                   onNewSession(selectedProject);
                 })}
                 onOpenFiles={() => setActiveTab('files')} onOpenGit={() => setActiveTab('git')} onOpenFile={openFileInEditor} />
@@ -349,6 +351,7 @@ function WorkspaceMain({
                     key={`${selectedProject.projectId}:${newSessionTrigger}`}
                     project={selectedProject} session={selectedSession}
                     isActive={activeTab === 'chat'} autoStartProvider="codex"
+                    initialDraft={pendingDraft}
                     onNavigateToSession={onNavigateToSession} onSessionEstablished={establishNativeSession}
                     background onReady={refreshTerminalStatus}
                   />
@@ -356,7 +359,7 @@ function WorkspaceMain({
               )}
               <div className="min-h-0 flex-1"><ChatInterface
                 isActive={activeTab === 'chat'}
-                researchDraft={!selectedSession && researchDraft?.projectId === selectedProject.projectId ? researchDraft?.text : undefined}
+                researchDraft={!isCodex && !selectedSession ? pendingDraft : undefined}
                 onResearchDraftInserted={clearResearchDraft}
                 selectedProject={selectedProject}
                 selectedSession={selectedSession}

@@ -1,0 +1,17 @@
+<resources>
+    <color name="launchSurface">#FFFFFF</color>
+    <color name="surfaceCard">#FFFFFF</color>
+    <color name="surfaceSelected">#F3F3F3</color>
+    <color name="surfaceInset">#F0F0F0</color>
+    <color name="ink">#202020</color>
+    <color name="inkMuted">#616161</color>
+    <color name="action">#181818</color>
+    <color name="outline">#E0E0E0</color>
+    <color name="ripple">#1A000000</color>
+    <style name="CloudCliLaunchBase" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@drawable/launch_surface</item>
+        <item name="android:statusBarColor">@color/launchSurface</item>
+        <item name="android:navigationBarColor">@color/launchSurface</item>
+    </style>
+    <style name="CloudCliLaunch" parent="@style/CloudCliLaunchBase" />
+</resources>

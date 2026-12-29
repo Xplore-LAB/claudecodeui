@@ -1,12 +1,12 @@
 import { Cloud, ExternalLink, MessageSquare, Star, Users } from 'lucide-react';
 import { useTranslation, useTranslation as useUiTranslation } from 'react-i18next';
 
-import { CLOUDCLI_WORDMARK_FONT_FAMILY } from '@/shared/constants';
+import { CLOUDCLI_WORDMARK_FONT_FAMILY, XPLORE_RELEASES_URL, XPLORE_REPOSITORY } from '@/shared/constants';
 import { IS_PLATFORM } from '@/shared/utils';
 import { useVersionCheck } from '@/shared/hooks/useVersionCheck';
 import PremiumFeatureCard from '@/modules/settings/PremiumFeatureCard';
 
-const GITHUB_REPO_URL = 'https://github.com/siteboon/claudecodeui';
+const GITHUB_REPO_URL = 'https://github.com/' + XPLORE_REPOSITORY;
 const DISCORD_URL = 'https://discord.gg/buxwujPNRE';
 const DOCS_URL = 'https://cloudcli.ai/docs/plugin-overview';
 const CLOUDCLI_URL = 'https://cloudcli.ai';
@@ -32,8 +32,8 @@ export default function AboutTab() {
   const { t: tUi } = useUiTranslation('common');
 
   const { t } = useTranslation('settings');
-  const { updateAvailable, latestVersion, currentVersion, releaseInfo } = useVersionCheck('siteboon', 'claudecodeui');
-  const releasesUrl = releaseInfo?.htmlUrl || `${GITHUB_REPO_URL}/releases`;
+  const { updateAvailable, latestVersion, currentVersion, releaseInfo, checkNow, status } = useVersionCheck();
+  const releasesUrl = releaseInfo?.htmlUrl || XPLORE_RELEASES_URL;
 
   return (
     <div className="space-y-6">
@@ -43,7 +43,7 @@ export default function AboutTab() {
           <MessageSquare className="h-5 w-5 text-primary-foreground" />
         </div>
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span
               className="text-base font-semibold text-foreground"
               style={{ fontFamily: CLOUDCLI_WORDMARK_FONT_FAMILY }}
@@ -51,7 +51,7 @@ export default function AboutTab() {
               CloudCLI
             </span>
             <a
-              href={releasesUrl}
+              href={XPLORE_RELEASES_URL + '/tag/v' + currentVersion}
               target="_blank"
               rel="noopener noreferrer"
               className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
@@ -74,6 +74,24 @@ export default function AboutTab() {
             {t('about.tagline')}
           </p>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border p-3">
+        <div className="min-w-0 flex-1 basis-44">
+          <a href={releasesUrl} target="_blank" rel="noopener noreferrer" className="text-sm font-medium hover:underline">
+            {tUi('versionUpdate.xploreChannel')} <ExternalLink className="inline size-3" aria-hidden />
+          </a>
+          <p role="status" className="mt-1 break-words text-xs text-muted-foreground">
+            {status === 'checking' ? tUi('versionUpdate.xploreChecking')
+              : status === 'unavailable' ? tUi('versionUpdate.xploreUnavailable')
+                : updateAvailable ? t('apiKeys.version.updateAvailable', { version: latestVersion })
+                  : tUi('versionUpdate.xploreCurrent')}
+          </p>
+        </div>
+        <button type="button" disabled={status === 'checking'} onClick={() => void checkNow()}
+          className="min-h-10 rounded-lg border border-border px-3 text-sm font-medium hover:bg-accent disabled:opacity-50">
+          {tUi('versionUpdate.xploreCheck')}
+        </button>
       </div>
 
       {/* Star on GitHub button */}

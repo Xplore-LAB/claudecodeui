@@ -2,6 +2,7 @@ import { ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { PopupDetails } from '@/shared/ui';
 import type { AppTab, Project, ProjectSession } from '@/shared/types';
 import { cn } from '@/shared/utils';
 import MobileMenuButton from '@/modules/project-workspace/MobileMenuButton';
@@ -118,7 +119,7 @@ export default function WorkspaceHeader({
         <PinnedReferencesMenu projectId={selectedProject.projectId} onOpenFile={onOpenFile} />
         {workspaceAction}
         {mobileHeaderAction}
-        <details className="group shrink-0" key={`${activeTab}:${shellOpen ? '1' : '0'}`}>
+        <PopupDetails closeOnSelect className="group shrink-0" key={`${activeTab}:${shellOpen ? '1' : '0'}`}>
           <summary aria-label={t('tabs.views', { defaultValue: 'Workspace views' })}
             className="flex h-9 w-9 cursor-pointer list-none items-center justify-center rounded-md hover:bg-muted [&::-webkit-details-marker]:hidden">
             <MoreHorizontal className="h-5 w-5" aria-hidden />
@@ -129,7 +130,7 @@ export default function WorkspaceHeader({
               hideLiveTerminal={hideLiveTerminal}
               showLabels />
           </div>
-        </details>
+        </PopupDetails>
       </header>
     );
   }

@@ -95,6 +95,7 @@ function resolveCodexLauncher(): string {
 async function withAppServer<T>(
   run: (call: (method: string, params: unknown) => Promise<unknown>) => Promise<T>,
   terminalCwd?: string,
+  experimentalApi = false,
 ): Promise<T> {
   // Model menus use the same installation and project configuration as the retained terminal.
   const command = terminalCwd ? 'codex' : process.execPath;
@@ -193,12 +194,10 @@ async function withAppServer<T>(
     });
 
   try {
-    // `capabilities` is deliberately empty. `thread/fork` with `lastTurnId` is
-    // in the stable protocol; only `beforeTurnId` and the turn-listing methods
-    // are gated behind `experimentalApi`, and neither is needed here.
+    // Only the native queue methods need experimental capabilities.
     await call('initialize', {
       clientInfo: { name: 'cloudcli', title: 'CloudCLI', version: '1' },
-      capabilities: {},
+      capabilities: experimentalApi ? { experimentalApi: true } : {},
     });
     child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} })}\n`);
 
@@ -241,6 +240,44 @@ async function writeThreadName(threadId: string, name: string, canReplace?: (cur
 }
 
 export const codexAppServer = {
+  /** The provider's terminal queue uses the same CLI as the live pane, without resuming its writer. */
+  async addQueuedMessage(cwd: string, threadId: string, text: string, requestId: string) {
+    return withAppServer(async call => {
+      const result = readObjectRecord(await call('thread/queue/add', {
+        threadId, input: [{ type: 'text', text, text_elements: [] }], clientUserMessageId: requestId,
+      }));
+      const queued = readObjectRecord(result?.queuedSubmission);
+      if (!queued?.id || queued.clientUserMessageId !== requestId) throw new Error('No native queue receipt');
+    }, cwd, true);
+  },
+
+  /** Re-read the native IDs immediately before a mutation. Never recreate a consumed item. */
+  async changeQueuedMessage(cwd: string, threadId: string, id: string, action: 'first' | 'cancel') {
+    return withAppServer(async call => {
+      const ids: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = readObjectRecord(await call('thread/queue/list', { threadId, cursor, limit: 100 }));
+        if (!Array.isArray(page?.data)) return false;
+        for (const row of page.data) {
+          const itemId = readObjectRecord(row)?.id;
+          if (typeof itemId !== 'string') return false;
+          ids.push(itemId);
+        }
+        cursor = readOptionalString(page.nextCursor);
+      } while (cursor);
+      if (!ids.includes(id)) return false;
+      if (action === 'cancel') {
+        const result = await call('thread/queue/delete', { threadId, queuedSubmissionId: id });
+        return readObjectRecord(result)?.deleted === true;
+      }
+      if (ids[0] !== id) await call('thread/queue/reorder', {
+        threadId, queuedSubmissionIds: [id, ...ids.filter(other => other !== id)],
+      });
+      return true;
+    }, cwd, true);
+  },
+
   /** Used by the terminal model picker to load the visible models and supported effort levels for a workspace. */
   listTerminalModels(cwd: string): Promise<ProviderModelOption[]> {
     const cached = terminalModelCatalogs.get(cwd);

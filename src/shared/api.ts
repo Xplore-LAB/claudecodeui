@@ -3,11 +3,12 @@ import {
   getStoredAuthToken,
   storeAuthToken,
 } from '@/shared/authToken';
+import { XPLORE_REPOSITORY } from '@/shared/constants';
 import { createUuid, IS_PLATFORM } from '@/shared/utils';
 import { readVoiceConfig, voiceConfigHeaders } from '@/shared/voiceConfig';
 import type {
   AgentModelChannelDraft, AgentModelChannelRequest, AndroidNotificationState, ChatAttachment, ConfigurableModelAgent,
-  PaperEvidenceNote, PaperEvidenceSource, ProjectPlan,
+  PaperEvidenceNote, PaperEvidenceSource, ProjectPlan, TerminalFollowUp,
 } from '@/shared/types';
 
 /** Used at bootstrap to keep all browser transports inside the reverse-proxy mount. */
@@ -433,12 +434,18 @@ export const api = {
   // owning project — used when a /session/<id> URL isn't in loaded payloads.
   sessionDetails: (sessionId: string, options: ApiRequestOptions = {}) =>
     get(`/api/providers/sessions/${encodeURIComponent(sessionId)}`, options),
-  terminalMessage: (sessionId: string, message: string, requestId: string, { attachments, intelligentUi, visualLocale, ...options }: ApiRequestOptions & { attachments?: ChatAttachment[]; intelligentUi?: boolean; visualLocale?: string } = {}) =>
+  terminalMessage: (sessionId: string, message: string, requestId: string, { attachments, intelligentUi, visualLocale, followUp, ...options }: ApiRequestOptions & { attachments?: ChatAttachment[]; intelligentUi?: boolean; visualLocale?: string; followUp?: TerminalFollowUp } = {}) =>
     post(`/api/providers/sessions/${encodeURIComponent(sessionId)}/terminal-messages`, {
-      message, requestId, ...(attachments?.length ? { attachments } : {}), ...(intelligentUi ? { intelligentUi, visualLocale } : {}),
+      message, requestId, ...(followUp ? { followUp } : {}), ...(attachments?.length ? { attachments } : {}), ...(intelligentUi ? { intelligentUi, visualLocale } : {}),
     }, options),
+  changeTerminalQueue: (sessionId: string, id: string, action: 'first' | 'cancel', options: ApiRequestOptions = {}) =>
+    post(`/api/providers/sessions/${encodeURIComponent(sessionId)}/terminal-queue/${encodeURIComponent(id)}`, { action }, options),
   interruptTerminalTurn: (sessionId: string) =>
     post(`/api/providers/sessions/${encodeURIComponent(sessionId)}/terminal-interrupt`, {}),
+  terminalResources: (options: ApiRequestOptions = {}) => get('/api/providers/terminal-resources', options),
+  terminalPower: (sessionId: string, action: 'sleep' | 'wake' | 'keep' | 'auto') =>
+    post(`/api/providers/sessions/${encodeURIComponent(sessionId)}/terminal-power`, { action }),
+  setTerminalAutomatic: (enabled: boolean) => post('/api/providers/terminal-resources/automatic', { enabled }),
   terminalActivity: (sessionId: string, options: ApiRequestOptions = {}) =>
     get(`/api/providers/sessions/${encodeURIComponent(sessionId)}/terminal-activity`, options),
   listTerminalModels: (sessionId: string, options: ApiRequestOptions = {}) =>
@@ -825,7 +832,11 @@ export const api = {
   },
 
   system: {
-    update: () => post('/api/system/update'),
+    health: (signal: AbortSignal) => fetch('/health', { signal, cache: 'no-store' }),
+    // Never send CloudCLI cookies, authorization or the workspace URL to the public release feed.
+    xploreRelease: (signal: AbortSignal) => fetch('https://api.github.com/repos/' + XPLORE_REPOSITORY + '/releases/latest', {
+      signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'error',
+    }),
   },
 };
 

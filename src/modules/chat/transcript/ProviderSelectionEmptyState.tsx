@@ -18,7 +18,6 @@ import {
   CommandInput,
   CommandList,
   CommandEmpty,
-  Card,
   Button,
   LLMProviderLogo,
 } from "@/shared/ui";
@@ -202,18 +201,19 @@ export default function ProviderSelectionEmptyState({
 
           <Dialog open={dialogOpen} onOpenChange={setPickerOpen}>
             <DialogTrigger asChild>
-              <Card
-                className="group mx-auto max-w-xs cursor-pointer border-border/60 transition-all duration-150 hover:border-border hover:shadow-md active:scale-[0.99]"
-                role="button"
-                tabIndex={0}
+              <button
+                className="group mx-auto block w-full max-w-xs cursor-pointer rounded-xl border border-border/60 bg-card text-left text-card-foreground shadow-sm transition-all duration-150 hover:border-border hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:scale-[0.99]"
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={dialogOpen}
               >
-                <div className="flex items-center gap-2 p-3">
+                <span className="flex items-center gap-2 p-3">
                   <LLMProviderLogo
                     provider={provider}
                     className="h-5 w-5 shrink-0"
                   />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1">
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1">
                       <span className="text-xs font-semibold text-foreground">
                         {getProviderDisplayName(provider)}
                       </span>
@@ -221,16 +221,16 @@ export default function ProviderSelectionEmptyState({
                       <span className="truncate text-xs text-foreground">
                         {currentModelLabel}
                       </span>
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-muted-foreground">
                       {t("providerSelection.clickToChange", {
                         defaultValue: "Click to change model",
                       })}
-                    </p>
-                  </div>
+                    </span>
+                  </span>
                   <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-y-0.5" />
-                </div>
-              </Card>
+                </span>
+              </button>
             </DialogTrigger>
 
             <DialogContent className="max-w-md overflow-hidden p-0">

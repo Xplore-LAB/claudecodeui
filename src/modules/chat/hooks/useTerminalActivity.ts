@@ -7,6 +7,14 @@ import type { TerminalActivity } from '@/shared/types';
 const UNKNOWN_ACTIVITY: TerminalActivity = { state: 'unknown', startedAt: null, updatedAt: null, submittedAt: null };
 const VALID_STATES = new Set(['unknown', 'awaiting', 'unconfirmed', 'running', 'action_required', 'completed', 'interrupted', 'failed', 'stopped']);
 
+/** Shared by the poll and the composer's explicit check when a tap races the end of a turn. */
+export async function fetchTerminalActivity(sessionId: string, signal: AbortSignal): Promise<TerminalActivity> {
+  const response = await api.terminalActivity(sessionId, { signal });
+  const { data } = await readApiJson<{ data: TerminalActivity }>(response);
+  if (!data || !VALID_STATES.has(data.state)) throw new Error('Invalid activity status');
+  return data;
+}
+
 /** Used by useTerminalChatComposer to restore CLI turn status across page loads, backgrounding and session changes. */
 export function useTerminalActivity(sessionId: string, enabled: boolean, onSettled: () => void) {
   const { subscribe } = useWebSocket();
@@ -42,9 +50,7 @@ export function useTerminalActivity(sessionId: string, enabled: boolean, onSettl
           controller = new AbortController();
           const timeout = window.setTimeout(() => controller?.abort(), 8000);
           try {
-            const response = await api.terminalActivity(sessionId, { signal: controller.signal });
-            const { data } = await readApiJson<{ data: TerminalActivity }>(response);
-            if (!data || !VALID_STATES.has(data.state)) throw new Error('Invalid activity status');
+            const data = await fetchTerminalActivity(sessionId, controller.signal);
             if (disposed) return;
             setSnapshot({ sessionId, activity: { ...data, clockOffsetMs: typeof data.serverTime === 'number' ? data.serverTime - Date.now() : 0 } });
             // A query begun before a send cannot acknowledge that send. The

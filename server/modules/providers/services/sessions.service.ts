@@ -5,12 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { appConfigDb, projectsDb, sessionsDb } from '@/modules/database/index.js';
-import { broadcastSessionUpserted, chatRunRegistry, interruptAgentTerminal, isAgentTerminalActive, getAgentTerminalSubmission, readAgentTerminalSnapshot, readActiveAgentTerminalLookup, reconnectCodexTerminal, resolveConversationAgent, switchAgentTerminalModel } from '@/modules/websocket/index.js';
+import { broadcastSessionUpserted, chatRunRegistry, interruptAgentTerminal, isAgentTerminalActive, getAgentTerminalSubmission, readAgentTerminalSnapshot, readActiveAgentTerminalLookup, reconnectCodexTerminal, resolveConversationAgent, sendAgentTerminalMessage, switchAgentTerminalModel } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { codexAccountsService } from '@/modules/providers/services/codex-accounts.service.js';
 import { codexAppServer } from '@/modules/providers/list/codex/codex-app-server.client.js';
+import { codexQueueCounts, codexQueuePreview } from '@/modules/providers/list/codex/codex-terminal-queue.service.js';
 import { listBusyClaudeCliSessions } from '@/modules/providers/services/claude-cli-liveness.service.js';
 import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
+import { terminalResources } from '@/modules/providers/services/terminal-resources.service.js';
 import { readTerminalActivity } from '@/modules/providers/services/terminal-activity.service.js';
 import { deliverTerminalMessageOnce } from '@/modules/providers/services/terminal-message-receipts.service.js';
 import { buildTerminalAttachmentPrompt } from '@/modules/providers/services/terminal-attachments.service.js';
@@ -96,6 +98,7 @@ type SessionDetails = {
   isArchived: boolean;
   canRestoreInWorkspace: boolean;
   terminalActive: boolean;
+  terminalSleeping?: boolean;
   /** A native record exists; a pending Codex row must still start via its CLI. */
   nativeSessionReady: boolean;
   project: {
@@ -268,24 +271,29 @@ export const sessionsService = {
     const isLive = await readActiveAgentTerminalLookup(socket);
     const terminalSessionIds: string[] = [];
     const terminalStates: Record<string, string> = {};
-    if (!isLive) return { terminalSessionIds, terminalStates };
+    const counts = codexQueueCounts();
+    const focusSessions: Array<{ id: string; projectPath: string; summary: string; provider: string; queued: number; progress?: string }> = [];
 
     const results = await Promise.all(sessionsDb.getAllSessions().map(async (session) => {
       const projectPath = session.project_path;
-      if (!projectPath || !isWorkspaceSessionVisible(session.provider, projectPath, session.agent_id)
-        || !isLive(projectPath, session.provider, session.session_id)
-        || projectsDb.getProjectPath(projectPath)?.isArchived) return null;
-
-      const { state } = await readSessionTerminalActivity(session, projectPath, true);
-      return { sessionId: session.session_id, state };
+      const queued = session.provider === 'codex' && session.provider_session_id ? counts?.get(session.provider_session_id) ?? 0 : 0;
+      if (!projectPath || !isWorkspaceSessionVisible(session.provider, projectPath, session.agent_id)) return null;
+      const live = Boolean(isLive?.(projectPath, session.provider, session.session_id));
+      if ((!live && !queued) || projectsDb.getProjectPath(projectPath)?.isArchived) return null;
+      const { state, progress } = await readSessionTerminalActivity(session, projectPath, live);
+      return { sessionId: session.session_id, state, queued, projectPath, session, progress };
     }));
     for (const result of results) {
       if (!result) continue;
       const { sessionId, state } = result;
+      if (result.queued || ['running', 'awaiting', 'action_required'].includes(state)) {
+        focusSessions.push({ id: sessionId, projectPath: result.projectPath, summary: result.session.custom_name || '',
+          provider: result.session.provider, queued: result.queued, ...(result.progress ? { progress: result.progress } : {}) });
+      }
       if (state === 'running' || state === 'awaiting') terminalSessionIds.push(sessionId);
       else if (['action_required', 'completed', 'failed', 'interrupted'].includes(state)) terminalStates[sessionId] = state;
     }
-    return { terminalSessionIds, terminalStates };
+    return { terminalSessionIds, terminalStates, focusSessions };
   },
 
   /**
@@ -724,6 +732,7 @@ export const sessionsService = {
     if (!session || session.isArchived || !session.project_path) {
       throw new AppError('Session was not found.', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
     }
+    terminalResources.visit(session.session_id);
     const terminalActive = isAgentTerminalActive(session.project_path, session.provider, session.session_id);
     const [activity, terminalSnapshot] = await Promise.all([
       readSessionTerminalActivity(session, session.project_path, terminalActive),
@@ -736,7 +745,9 @@ export const sessionsService = {
       if (selection && selection.observedAt > (modelSelection?.observedAt ?? 0)) modelSelection = selection;
     }
     modelSelection = terminalSnapshot?.modelSelection ?? modelSelection;
-    return { ...activity, ...(modelSelection ? { modelSelection } : {}),
+    const queue = session.provider === 'codex' && session.provider_session_id
+      ? codexQueuePreview(session.provider_session_id) : undefined;
+    return { ...activity, ...(queue ? { queue } : {}), ...(modelSelection ? { modelSelection } : {}),
       ...(terminalSnapshot?.outputPreview && ['running', 'completed', 'failed', 'interrupted'].includes(activity.state)
         ? { outputPreview: terminalSnapshot.outputPreview } : {}), serverTime: Date.now() };
   },
@@ -822,12 +833,21 @@ export const sessionsService = {
     return selection;
   },
 
+  /** Provider routes may change only a pending ID belonging to this session's native thread. */
+  async changeTerminalQueue(sessionId: string, itemId: string, action: 'first' | 'cancel') {
+    const { session, projectPath } = resolveCodexTerminalSession(sessionId);
+    if (session.provider_session_id && await codexAppServer.changeQueuedMessage(projectPath, session.provider_session_id, itemId, action)) return;
+    throw new AppError('The queue changed. Refresh before trying again.', { code: 'TERMINAL_QUEUE_CHANGED', statusCode: 409 });
+  },
+
   /** Used by provider routes to send chat text to a canonical retained terminal without spawning another writer. */
-  async sendTerminalMessage(sessionId: string, message: string, requestId: string, attachments?: unknown, intelligentUi = false, visualLocale?: unknown): Promise<{ submittedAt: number }> {
+  async sendTerminalMessage(sessionId: string, message: string, requestId: string, attachments?: unknown, intelligentUi = false,
+    visualLocale?: unknown, followUp?: 'queue' | 'steer') {
     const session = sessionsDb.getSessionById(sessionId) ?? sessionsDb.getSessionByProviderSessionId(sessionId);
     if (!session || session.isArchived || !session.project_path) {
       throw new AppError('Session was not found.', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
     }
+    terminalResources.guard(session.session_id);
     const originalPrompt = await buildTerminalAttachmentPrompt(message, attachments);
     // Preserve the attachment suffix and the original input budget for long messages.
     const hintedPrompt = withIntelligentUiHint(message, intelligentUi, visualLocale) + originalPrompt.slice(message.length);
@@ -845,11 +865,38 @@ export const sessionsService = {
         code: 'CODEX_THREAD_OCCUPIED', statusCode: 409,
       });
     }
+    const projectPath = session.project_path;
+    const nativeId = session.provider_session_id;
     const receipt = await deliverTerminalMessageOnce({
-      projectPath: session.project_path, provider: session.provider, sessionId: session.session_id,
+      projectPath, provider: session.provider, sessionId: session.session_id, followUp,
       message: prompt, requestId, waitForCodexPrompt: isCodex,
       ...(isCodex && session.provider_session_id ? { codexThreadToResume: session.provider_session_id } : {}),
+    }, async input => {
+      // Check after receipt lookup so a lost response is still recoverable after
+      // a turn change. Never turn an ordinary send into implicit steering.
+      terminalResources.guard(session.session_id);
+      if (isCodex && terminalResources.sleeping(session) && !followUp) {
+        try { await terminalResources.change(session.session_id, 'wake'); }
+        catch { throw new AppError('Open the original Codex session to resume.', {
+          code: 'TERMINAL_PROTECTED', statusCode: 409, details: { delivery: 'not-started' },
+        }); }
+      }
+      terminalResources.visit(session.session_id);
+      const live = isCodex && nativeId && isAgentTerminalActive(projectPath, 'codex', session.session_id);
+      const state = live ? (await readSessionTerminalActivity(session, projectPath, true)).state : undefined;
+      if (followUp ? state !== 'running' || /^[!/]/.test(input.message)
+        : state === 'running' || state === 'action_required' || state === 'awaiting') {
+        throw new AppError('Check the current turn before sending a message.', {
+          code: 'TERMINAL_TURN_CHANGED', statusCode: 409, details: { delivery: 'not-started' },
+        });
+      }
+      if (followUp === 'queue' && nativeId) {
+        return codexAppServer.addQueuedMessage(projectPath, nativeId, input.message, input.requestId);
+      }
+      return sendAgentTerminalMessage(input);
     });
+    // Queuing must not make the running turn look like a new submission.
+    if (receipt.queued) return receipt;
     const previous = Number(appConfigDb.get(`terminal-submission:${session.session_id}`)) || 0;
     appConfigDb.set(`terminal-submission:${session.session_id}`, String(Math.max(previous, receipt.submittedAt)));
     return receipt;
@@ -888,6 +935,7 @@ export const sessionsService = {
       isArchived: Boolean(session.isArchived),
       canRestoreInWorkspace: Boolean(project && !project.isArchived && !session.isArchived
         && isWorkspaceSessionVisible(session.provider, projectPath, session.agent_id)),
+      ...(terminalResources.sleeping(session) ? { terminalSleeping: true } : {}),
       terminalActive: Boolean(projectPath && isAgentTerminalActive(projectPath, session.provider, session.session_id)),
       nativeSessionReady: Boolean(session.provider_session_id),
       project: project && projectPath

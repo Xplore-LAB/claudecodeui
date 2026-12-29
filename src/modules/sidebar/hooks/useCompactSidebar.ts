@@ -1,18 +1,21 @@
 import { useSyncExternalStore } from 'react';
 
-/** Tailwind's `md` breakpoint — the width the sidebar swaps layouts at. */
-const COMPACT_QUERY = '(max-width: 767px)';
-
-let query: MediaQueryList | null = null;
-const readQuery = (): MediaQueryList => (query ??= window.matchMedia(COMPACT_QUERY));
-
-function subscribe(onChange: () => void): () => void {
-  const media = readQuery();
-  media.addEventListener('change', onChange);
-  return () => media.removeEventListener('change', onChange);
+function sidebarBreakpoint(condition: string) {
+  let query: MediaQueryList | undefined;
+  const read = () => (query ??= window.matchMedia(condition));
+  return {
+    subscribe(onChange: () => void) {
+      const media = read();
+      media.addEventListener('change', onChange);
+      return () => media.removeEventListener('change', onChange);
+    },
+    matches: () => read().matches,
+  };
 }
 
-const getSnapshot = (): boolean => readQuery().matches;
+/** Tailwind's `md` breakpoint — the width the sidebar swaps layouts at. */
+const touchLayout = sidebarBreakpoint('(max-width: 767px)');
+const shortLayout = sidebarBreakpoint('(max-height: 700px)');
 
 /**
  * True while the sidebar is in its touch layout.
@@ -28,5 +31,10 @@ const getSnapshot = (): boolean => readQuery().matches;
  * them only when the breakpoint is actually crossed.
  */
 export function useCompactSidebar(): boolean {
-  return useSyncExternalStore(subscribe, getSnapshot);
+  return useSyncExternalStore(touchLayout.subscribe, touchLayout.matches);
+}
+
+/** Short desktop windows share the drawer's tools menu while keeping mouse-sized rows. */
+export function useShortSidebar(): boolean {
+  return useSyncExternalStore(shortLayout.subscribe, shortLayout.matches);
 }

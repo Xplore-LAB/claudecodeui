@@ -150,6 +150,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test.each([false, true])('new session and selection share a stable toolbar (compact=%s)', (compact) => {
+  isCompactLayout = compact;
+  const { container } = renderSessions();
+  const toolbar = container.querySelector('.project-session-actions');
+  assert.ok(toolbar);
+  assert.ok(toolbar.contains(buttonWithText(container, 'sessions.newSession')));
+  assert.ok(toolbar.contains(buttonWithText(container, 'sessions.select')));
+  assert.equal(toolbar.querySelectorAll('button').length, 2);
+  assert.equal(toolbar.querySelector('.desktop-session-row, .mobile-session-row'), null);
+});
+
 test('the idle list offers Select and opens an empty selection with it', () => {
   const onSetSessionSelection = vi.fn();
   const { container } = renderSessions({ onSetSessionSelection });

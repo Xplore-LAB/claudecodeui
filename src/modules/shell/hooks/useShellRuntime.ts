@@ -24,6 +24,7 @@ type UseShellRuntimeOptions = {
 };
 
 type UseShellRuntimeResult = {
+  inputModifierRef: MutableRefObject<((data: string) => string) | null>;
   terminalContainerRef: RefObject<HTMLDivElement>;
   terminalRef: MutableRefObject<Terminal | null>;
   wsRef: MutableRefObject<WebSocket | null>;
@@ -94,7 +95,7 @@ export function useShellRuntime({
     wsRef.current = null;
   }, []);
 
-  const { isInitialized, clearTerminalScreen, disposeTerminal } = useShellTerminal({
+  const { inputModifierRef, isInitialized, clearTerminalScreen, disposeTerminal } = useShellTerminal({
     terminalContainerRef,
     terminalRef,
     fitAddonRef,
@@ -165,6 +166,7 @@ export function useShellRuntime({
   }, [disconnectFromShell, isInitialized, selectedSession?.id]);
 
   return {
+    inputModifierRef,
     terminalContainerRef,
     terminalRef,
     wsRef,

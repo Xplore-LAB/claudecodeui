@@ -72,11 +72,12 @@ export default function MessageCopyControl({
   const openDropdown = () => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (rect) {
-      const ESTIMATED_MENU_HEIGHT = 84;
+      const ESTIMATED_MENU_HEIGHT = 90;
       const openUp = rect.bottom + ESTIMATED_MENU_HEIGHT + 8 > window.innerHeight;
       setMenuStyle({
         position: 'fixed',
-        right: Math.max(8, window.innerWidth - rect.right),
+        left: `clamp(8px, calc(${rect.right}px - 9rem), calc(100vw - 9rem - 8px))`,
+        width: 'min(9rem, calc(100vw - 16px))',
         zIndex: 1000,
         ...(openUp
           ? { bottom: window.innerHeight - rect.top + 4 }
@@ -132,10 +133,18 @@ export default function MessageCopyControl({
     // detach from the trigger.
     const closeOnScroll = () => setIsDropdownOpen(false);
 
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      setIsDropdownOpen(false);
+      triggerRef.current?.focus({ preventScroll: true });
+    };
+    window.addEventListener('keydown', onEscape);
     window.addEventListener('mousedown', closeOnOutsideClick);
     window.addEventListener('scroll', closeOnScroll, true);
     window.addEventListener('resize', closeOnScroll);
     return () => {
+      window.removeEventListener('keydown', onEscape);
       window.removeEventListener('mousedown', closeOnOutsideClick);
       window.removeEventListener('scroll', closeOnScroll, true);
       window.removeEventListener('resize', closeOnScroll);
@@ -179,6 +188,7 @@ export default function MessageCopyControl({
 
   const handleFormatChange = (format: CopyFormat) => {
     setSelectedFormat(format);
+    triggerRef.current?.focus({ preventScroll: true });
     setIsDropdownOpen(false);
   };
 
@@ -234,6 +244,7 @@ export default function MessageCopyControl({
         <>
           <button
             ref={triggerRef}
+            aria-expanded={isDropdownOpen}
             type="button"
             onClick={() => (isDropdownOpen ? setIsDropdownOpen(false) : openDropdown())}
             className={`min-h-9 rounded-lg px-2 transition-colors sm:min-h-8 ${toneClass}`}
@@ -254,7 +265,7 @@ export default function MessageCopyControl({
             <div
               ref={menuRef}
               style={menuStyle}
-              className="min-w-36 rounded-md border border-border bg-popover p-1 shadow-lg"
+              className="rounded-md border border-border bg-popover p-1 shadow-lg"
             >
               {copyFormatOptions.map((option) => {
                 const isSelected = option.format === selectedFormat;
@@ -263,7 +274,8 @@ export default function MessageCopyControl({
                     key={option.format}
                     type="button"
                     onClick={() => handleFormatChange(option.format)}
-                    className={`block w-full rounded px-2 py-1.5 text-left transition-colors ${isSelected
+                    aria-pressed={isSelected}
+                    className={`block min-h-9 w-full rounded px-2 py-1.5 text-left transition-colors ${isSelected
                       ? 'bg-accent text-foreground'
                       : 'text-foreground hover:bg-accent'
                       }`}

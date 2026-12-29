@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { render, screen, within } from '@testing-library/react';
 
-import '@/modules/i18n';
+import { i18n } from '@/modules/i18n';
 import PermissionsContent from '@/modules/settings/tabs/agents-settings/sections/content/PermissionsContent';
 import type { ClaudeSettingsPermissionSource } from '@/shared/types';
+
+beforeAll(async () => { await i18n.loadNamespaces(['common', 'settings']); });
 
 // Issue #109: the Claude CLI applies the permission rules in its own settings
 // files on top of the lists in this panel, so a tool could run (or be refused)

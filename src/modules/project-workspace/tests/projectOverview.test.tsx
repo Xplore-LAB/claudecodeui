@@ -1,11 +1,14 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, test, vi } from 'vitest';
+
 import { api } from '@/shared/api';
 import type * as ApiModule from '@/shared/api';
 import ProjectOverview from '@/modules/project-workspace/ProjectOverview';
+import { useProjectActivity } from '@/shared/context/SessionProtectionContext';
 import type { Project } from '@/shared/types';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/shared/context/SessionProtectionContext', () => ({ useProjectActivity: vi.fn() }));
 vi.mock('@/shared/api', async (importOriginal) => {
   const actual = await importOriginal<typeof ApiModule>();
   return { ...actual, api: { ...actual.api, projectPlan: vi.fn(), saveProjectPlan: vi.fn() } };
@@ -17,14 +20,42 @@ const project: Project = { projectId: 'project-one', displayName: 'Research work
 const response = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 
 beforeEach(() => {
+  vi.mocked(useProjectActivity).mockReturnValue({ focus: [], busy: null, states: new Map() });
   getPlan.mockReset().mockResolvedValue(response({ data: { plan: empty } }));
   savePlan.mockReset().mockImplementation(async (_id, plan) => response({ data: { plan: { ...plan, revision: 1, updatedAt: '2026-11-01T00:00:00Z' } } }));
 });
 const setup = () => {
   const actions = { onNewSession: vi.fn(), onOpenSession: vi.fn(), onOpenFiles: vi.fn(), onOpenGit: vi.fn(), onOpenFile: vi.fn() };
   render(<ProjectOverview project={project} {...actions} />);
+  fireEvent.click(screen.getByText('projectOverview.tools'));
   return actions;
 };
+
+test('project activity includes queued sessions beyond page one without mixing projects or duplicating rows', async () => {
+  vi.mocked(useProjectActivity).mockReturnValue({
+    busy: new Set(['native-one']),
+    states: new Map([['approval', 'action_required']]),
+    focus: [
+      { id: 'approval', projectPath: '/workspace/one', summary: 'Review a prompt', queued: 0, provider: 'codex' },
+      { id: 'native-one', projectPath: '/workspace/one', summary: 'Stale', queued: 1, provider: 'codex' },
+      { id: 'next', projectPath: '/workspace/one', summary: 'Older conversation', queued: 2, provider: 'codex' },
+      { id: 'other', projectPath: '/workspace/two', summary: 'Other project', queued: 1, provider: 'codex' },
+    ],
+  });
+  const onOpenSession = vi.fn();
+  render(<ProjectOverview project={project} onNewSession={vi.fn()} onOpenSession={onOpenSession}
+    onOpenFiles={vi.fn()} onOpenGit={vi.fn()} onOpenFile={vi.fn()} />);
+  await screen.findByPlaceholderText('projectOverview.goalPlaceholder');
+  const rows = screen.getAllByRole('listitem');
+  expect(rows).toHaveLength(3);
+  expect(rows[0].textContent).toContain('Review a prompt');
+  expect(rows[1].textContent).toContain('Native Codex title');
+  expect(rows[2].textContent).toContain('projectOverview.queued');
+  expect(screen.queryByText('Other project')).toBeNull();
+  expect(screen.getByText('projectOverview.tools').closest('details')?.open).toBe(false);
+  fireEvent.click(screen.getByText('Older conversation'));
+  expect(onOpenSession).toHaveBeenCalledWith('next');
+});
 
 test('project overview routes files and native conversations and saves goals and task states', async () => {
   const actions = setup();

@@ -210,6 +210,8 @@ export function useChatSessionState({
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [totalMessages, setTotalMessages] = useState(0);
   // Pauses live following while the reader is viewing earlier messages.
+  // Fold mobile controls only after the reader has moved beyond the space they occupy.
+  const [readingHistory, setReadingHistory] = useState(false);
   const [isUserScrolledUp, setIsUserScrolledUpState] = useState(false);
   const [tokenBudget, setTokenBudget] = useState<Record<string, unknown> | null>(null);
   const [visibleMessageCount, setVisibleMessageCount] = useState(INITIAL_VISIBLE_MESSAGES);
@@ -467,6 +469,7 @@ export function useChatSessionState({
 
   const setIsUserScrolledUp = useCallback((scrolledUp: boolean) => {
     if (!scrolledUp && viewingQuestionRef.current) clearQuestionPreview();
+    if (!scrolledUp) setReadingHistory(false);
     isUserScrolledUpRef.current = scrolledUp;
     setIsUserScrolledUpState(scrolledUp);
   }, [clearQuestionPreview]);
@@ -569,7 +572,10 @@ export function useChatSessionState({
     // Streaming can increase the bottom gap without the reader moving up.
     const nearBottom = isNearBottom();
     if (nearBottom && top >= previousTop) setIsUserScrolledUp(false);
-    else if (!nearBottom && top < previousTop) setIsUserScrolledUp(true);
+    else if (!nearBottom && top < previousTop) {
+      setIsUserScrolledUp(true);
+      if (container.scrollHeight - top - container.clientHeight > 160) setReadingHistory(true);
+    }
 
     const scrolledNearTop = top < 100;
 
@@ -1162,13 +1168,13 @@ export function useChatSessionState({
     }
 
     const existing = sessionStore.getSessionSlot(sessionId);
-    const slot = existing?.fetchedAt && !existing.hasMore ? existing : await sessionStore.fetchFromServer(sessionId, {
+    const slot = existing?.fetchedAt && !existing.hasMore && existing.status !== 'error' ? existing : await sessionStore.fetchFromServer(sessionId, {
       limit: null,
       offset: 0,
       canRequest: () => activeSessionIdRef.current === sessionId,
     });
     if (activeSessionIdRef.current !== sessionId) return [];
-    if (!slot || slot.status === 'error') throw new Error('Unable to load the conversation history');
+    if (!slot || slot.status === 'error' || slot.hasMore) throw new Error('Unable to load the full conversation history');
     setHasMoreMessages(slot.hasMore);
     setTotalMessages(slot.total);
     messagesOffsetRef.current = slot.offset;
@@ -1307,6 +1313,7 @@ export function useChatSessionState({
     hasMoreMessages,
     totalMessages,
     isUserScrolledUp,
+    readingHistory,
     setIsUserScrolledUp,
     tokenBudget,
     setTokenBudget,

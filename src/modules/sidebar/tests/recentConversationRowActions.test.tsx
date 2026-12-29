@@ -4,6 +4,7 @@ import { render } from '@testing-library/react';
 import React from 'react';
 import { beforeEach, test, vi } from 'vitest';
 
+import * as sessionProtection from '@/shared/context/SessionProtectionContext';
 import type { ActiveSidebarRename, RecentConversationListItem, SessionRowActions, SidebarProjectListProps } from '@/shared/types';
 
 /**
@@ -156,7 +157,7 @@ test('a project rename never puts a session row into editing', () => {
   assert.equal(recordedOptionsProps[0].isEditing, false);
 });
 
-test('a running session shows an accessible spinner at the right edge of its row', () => {
+test('a running session keeps its timestamp next to an accessible progress indicator', () => {
   const { container } = renderList(
     [conversation('s1'), conversation('s2')],
     makeActions({ activeSessions: new Set(['s1']) }),
@@ -167,7 +168,7 @@ test('a running session shows an accessible spinner at the right edge of its row
   const rows = container.querySelectorAll('[data-testid="recent-conversation-row"]');
   assert.ok(rows[0].lastElementChild?.querySelector('[role="status"][aria-label="tooltips.processingSessionIndicator"]'));
   assert.equal(rows[1].querySelector('[role="status"]'), null);
-  assert.equal(container.querySelectorAll('time').length, 1);
+  assert.equal(container.querySelectorAll('time').length, 2);
 });
 
 test('a session with only background work running gets the purple dot, not the spinner, and is not processing', () => {
@@ -183,7 +184,7 @@ test('a session with only background work running gets the purple dot, not the s
   const dots = container.querySelectorAll('[role="status"].bg-purple-500');
   assert.equal(dots.length, 1);
   assert.equal(dots[0].getAttribute('aria-label'), 'tooltips.backgroundWorkIndicator');
-  assert.equal(container.querySelectorAll('time').length, 1, 'the other row shows its age');
+  assert.equal(container.querySelectorAll('time').length, 2, 'background work does not replace the activity time');
 });
 
 test('a session needing attention gets the amber dot', () => {
@@ -199,13 +200,15 @@ test('a session needing attention gets the amber dot', () => {
   assert.equal(rows.length, 2);
 });
 
-test('Codex shows live status and settled progress below stable titles', () => {
+test('Codex keeps previous progress visible alongside the running status', () => {
   const { getByText, getByRole, queryByText } = renderList([
     conversation('live', { provider: 'codex', sessionTitle: '实验设计', recentTopic: '已确定对照组，待运行' }),
     conversation('older', { provider: 'codex', sessionTitle: '切换服务器浏览器并请用户操作', recentTopic: '已运行校验' }),
   ], makeActions({ activeSessions: new Set(['live']) }));
   assert.ok(getByText('实验设计').parentElement?.nextElementSibling?.contains(getByRole('status', { name: 'workbench.running' })));
-  assert.equal(queryByText('已确定对照组，待运行'), null);
+  const progress = getByText('已确定对照组，待运行').closest('.recent-topic');
+  assert.ok(progress?.contains(getByText(/recent.previousTurn/)));
+  assert.ok(!progress?.contains(getByRole('status', { name: 'workbench.running' })));
   assert.ok(getByText('recent.untitled').parentElement?.nextElementSibling?.contains(getByText('已运行校验')));
   assert.equal(queryByText('切换服务器浏览器并请用户操作'), null);
 });
@@ -217,4 +220,37 @@ test('legacy tool markers never appear as recent conversation progress', () => {
 
   assert.ok(getByText('检查夜间消耗'));
   assert.equal(queryByText('<tool_call>'), null);
+});
+
+test('a missing or repeated summary leaves only the title and metadata', () => {
+  const { container, getByText } = renderList([
+    conversation('empty', { provider: 'codex', recentTopic: null }),
+    conversation('repeated', { provider: 'codex', sessionTitle: '核对版本', recentTopic: '近况：核对版本' }),
+  ], makeActions());
+
+  assert.ok(getByText('核对版本'));
+  assert.equal(container.querySelectorAll('.recent-topic').length, 0);
+  assert.equal(container.querySelectorAll('.recent-meta time').length, 2);
+});
+
+test('live progress and queue belong only to their active row, even before the first saved summary', () => {
+  const progress = '正在验证手机端的触控区域';
+  const live = { id: 'live', projectPath: '/project', provider: 'codex', summary: '稳定标题', queued: 2, progress };
+  const activity = vi.spyOn(sessionProtection, 'useProjectActivity').mockReturnValue({
+    focus: [live, { ...live, id: 'settled', progress: '已经失效的进度', queued: 0 }],
+    states: new Map(), busy: new Set(['live']),
+  });
+  try {
+    const { getByText, queryByText } = renderList([
+      conversation('live', { provider: 'codex', sessionTitle: '稳定标题' }),
+      conversation('settled', { provider: 'codex', recentTopic: '保留完成摘要' }),
+    ], makeActions({ activeSessions: new Set(['live']) }));
+    const row = getByText('稳定标题').closest('a');
+    assert.ok(row?.contains(getByText(progress)));
+    assert.ok(row?.contains(getByText('projectOverview.queued')));
+    assert.equal(queryByText('已经失效的进度'), null);
+    assert.ok(getByText('保留完成摘要'));
+  } finally {
+    activity.mockRestore();
+  }
 });

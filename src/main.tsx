@@ -32,6 +32,21 @@ if (!rootElement) {
   throw new Error('Unable to mount the app: #root is missing from the document')
 }
 
+// Keep the same surface across auth, route suspense and the initial project fetch.
+// Stop observing on the first usable screen (including login and error screens).
+const launch = document.getElementById('cloudcli-launch')
+if (launch) {
+  const observer = new MutationObserver(() => {
+    if (!rootElement.firstElementChild || rootElement.querySelector('[data-launch-pending]')) return
+    observer.disconnect()
+    launch.inert = true
+    launch.dataset.ready = ''
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) launch.remove()
+    else window.setTimeout(() => launch.remove(), 170)
+  })
+  observer.observe(rootElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-launch-pending'] })
+}
+
 ReactDOM.createRoot(rootElement).render(
   <React.StrictMode>
     <App />

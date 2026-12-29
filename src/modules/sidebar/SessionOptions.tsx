@@ -144,8 +144,8 @@ export default function SessionOptions({
         </>
       ) : (
         <ActionMenu
-          label="Session options"
-          ariaLabel={`Session options for ${sessionName}`}
+          label={t('tooltips.sessionMenu', { defaultValue: 'Session options' })}
+          ariaLabel={t('tooltips.sessionOptions', { name: sessionName, defaultValue: `Session options for ${sessionName}` })}
           icon={MoreHorizontal}
           iconOnly
           portal

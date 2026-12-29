@@ -5,7 +5,7 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
-    <title>CloudCLI UI</title>
+    <title>CloudCLI</title>
 
     <!-- Use the device's system fonts for consistent Chinese and Latin text. -->
 
@@ -15,7 +15,7 @@
     <!-- iOS Safari PWA Meta Tags -->
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="Claude UI" />
+    <meta name="apple-mobile-web-app-title" content="CloudCLI" />
     
     <!-- iOS Safari Icons -->
     <link rel="apple-touch-icon" sizes="152x152" href="/icons/icon-152x152.png" />
@@ -27,8 +27,49 @@
     
     <!-- Prevent zoom on iOS -->
     <meta name="format-detection" content="telephone=no" />
+    <!-- Available before the application bundle, including on slow WebViews. -->
+    <style>
+      #cloudcli-launch {
+        position: fixed; inset: 0; z-index: 10000; display: grid; place-content: center;
+        justify-items: center; gap: 17px; background: #ffffff; color: #202020;
+        font: 650 23px/1.25 system-ui, sans-serif; letter-spacing: -.7px;
+      }
+      @media (prefers-color-scheme: dark) {
+        #cloudcli-launch:not([data-theme="light"]) { background: #202020; color: #f2f2f2; }
+      }
+      #cloudcli-launch[data-theme="dark"] { background: #202020; color: #f2f2f2; }
+      #cloudcli-launch svg { width: min(80px, 22vh); height: auto; }
+      #cloudcli-launch a { position: absolute; bottom: 12%; font-size: 14px; color: inherit;
+        animation: launch-retry 0s 10s both; }
+      @keyframes launch-retry { from { visibility: hidden; } to { visibility: visible; } }
+      @media (prefers-reduced-motion: no-preference) {
+        #cloudcli-launch svg { animation: launch-in 310ms cubic-bezier(.2,.75,.26,1) both; }
+        #cloudcli-launch path { animation: launch-trace 290ms ease-out both; }
+        #cloudcli-launch line { animation: launch-cursor 1.1s 180ms ease-in-out infinite; }
+        #cloudcli-launch[data-ready] { transition: opacity 150ms ease-out; }
+      }
+      #cloudcli-launch[data-ready] { opacity: 0; pointer-events: none; }
+      @keyframes launch-in { from { transform: translateY(5px) scale(.91); } }
+      @keyframes launch-trace { from { stroke-dashoffset: 55; } to { stroke-dashoffset: 0; } }
+      @keyframes launch-cursor { 50% { opacity: .28; } }
+    </style>
   </head>
   <body>
+    <div id="cloudcli-launch">
+      <svg aria-hidden="true" viewBox="0 0 96 96" fill="none" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round">
+        <rect width="96" height="96" rx="24" fill="#171717"/>
+        <path d="M24 30L43 48L24 66" stroke="#fff" stroke-dasharray="55"/>
+        <line x1="52" y1="66" x2="72" y2="66" stroke="#ffffff"/>
+      </svg>
+      <span>CloudCLI</span>
+      <a href="">重新加载</a>
+    </div>
+    <script>
+      try {
+        const theme = JSON.parse(localStorage.getItem('user-preferences') || '{}').theme
+        if (theme === 'dark' || theme === 'light') document.getElementById('cloudcli-launch').dataset.theme = theme
+      } catch {}
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
     

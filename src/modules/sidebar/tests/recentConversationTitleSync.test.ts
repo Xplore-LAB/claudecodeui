@@ -7,8 +7,8 @@ import { beforeEach, test, vi } from 'vitest';
 import type { Project, RecentConversationListItem } from '@/shared/types';
 
 /**
- * The Conversations list keeps its own copy of each session's title and is
- * fetched only when its tab opens. A session renamed from the workspace header
+ * The Conversations list keeps its own copy of each session's title and activity.
+ * A session renamed from the workspace header
  * is patched straight into `projects`, so the list has to fold that title in
  * itself, or the highlighted row would keep the old name beside the new header.
  */
@@ -17,7 +17,7 @@ const recentConversationsResponse = vi.fn();
 
 vi.mock('@/shared/api', () => ({
   api: {
-    recentConversations: () => recentConversationsResponse(),
+    recentConversations: (options: unknown) => recentConversationsResponse(options),
     archivedProjects: () => Promise.resolve({ ok: true, json: async () => ({ data: { projects: [] } }) }),
     getArchivedSessions: () => Promise.resolve({ ok: true, json: async () => ({ data: { sessions: [] } }) }),
   },
@@ -112,4 +112,103 @@ test('rows keep their identity, and an unnamed session keeps its id, when nothin
   rerender({ projects: [buildProject({ 'session-1': 'Original title', 'session-2': '' })] });
 
   assert.equal(result.current.recentConversations, rowsBefore);
+});
+
+test('a live update promotes an existing conversation without refetching or selecting it', async () => {
+  const { result, rerender } = await openConversationsTab([buildProject({ 'session-2': '' })]);
+  const lastActivity = '2026-09-22T10:00:00.000Z';
+  const project = buildProject({});
+  project.sessions = [
+    { id: 'session-1', lastActivity: '2026-09-22T08:00:00.000Z' },
+    { id: 'session-2', lastActivity, recentTopic: 'Still working' },
+  ];
+  rerender({ projects: [project] });
+  assert.deepEqual(result.current.recentConversations.map((row) => [row.sessionId, row.lastActivity]), [
+    ['session-2', lastActivity],
+    ['session-1', '2026-09-22T09:30:00.000Z'],
+  ]);
+  assert.equal(result.current.recentConversations[0].recentTopic, 'Still working');
+  assert.equal(recentConversationsResponse.mock.calls.length, 1);
+});
+
+test('a newly active conversation outside the loaded pages joins the feed with correct pagination', async () => {
+  const rows = Array.from({ length: 125 }, (_, i) => conversation('s' + i, 'session ' + i));
+  recentConversationsResponse.mockImplementation(({ offset, limit }) => ({
+    ok: true,
+    json: async () => ({
+      data: { conversations: rows.slice(offset, offset + limit), total: rows.length, hasMore: offset + limit < rows.length },
+    }),
+  }));
+  const { result, rerender } = renderController([buildProject({})]);
+  act(() => result.current.setSearchMode('conversations'));
+  await waitFor(() => assert.equal(result.current.recentConversations.length, 40));
+  for (const expected of [80, 120]) {
+    act(() => result.current.loadMoreRecentConversations());
+    await waitFor(() => assert.equal(result.current.recentConversations.length, expected));
+  }
+  const lastActivity = '2026-09-22T10:00:00.000Z';
+  rows.unshift({ ...conversation('new', 'new session'), lastActivity });
+  const project = buildProject({});
+  project.sessions = [{ id: 'new', lastActivity }];
+  rerender({ projects: [project] });
+  await waitFor(() => assert.equal(result.current.recentConversations[0].sessionId, 'new'));
+  assert.equal(result.current.recentConversationsTotal, 126);
+  assert.equal(result.current.recentConversations.at(-1)?.sessionId, 's119');
+  act(() => result.current.loadMoreRecentConversations());
+  await waitFor(() => assert.equal(result.current.recentConversationsHasMore, false));
+  assert.deepEqual(result.current.recentConversations, rows);
+});
+
+test('an initially empty feed picks up its first session and stops fetching when closed', async () => {
+  recentConversationsResponse.mockResolvedValueOnce({ ok: true, json: async () => ({ data: { conversations: [] } }) });
+  const { result, rerender } = renderController([]);
+  await act(async () => result.current.setSearchMode('conversations'));
+  assert.equal(result.current.recentConversations.length, 0);
+  const project = buildProject({});
+  project.sessions = [{ id: 'session-1', lastActivity: '2026-09-22T09:30:00.000Z' }];
+  rerender({ projects: [project] });
+  await waitFor(() => assert.equal(result.current.recentConversations[0]?.sessionId, 'session-1'));
+  act(() => result.current.setSearchMode('projects'));
+  rerender({ projects: [{ ...project, sessions: [{ id: 's3', lastActivity: '2026-09-22T12:00:00.000Z' }] }] });
+  assert.equal(recentConversationsResponse.mock.calls.length, 2);
+});
+
+test('switching tabs and refreshing retain all loaded pages beyond the API page size', async () => {
+  const rows = Array.from({ length: 125 }, (_, i) => conversation('s' + i, 'session ' + i));
+  recentConversationsResponse.mockImplementation(({ offset, limit }) => ({
+    ok: true,
+    json: async () => ({
+      data: { conversations: rows.slice(offset, offset + limit), total: rows.length, hasMore: offset + limit < rows.length },
+    }),
+  }));
+  const { result } = renderController([]);
+  await act(async () => result.current.setSearchMode('conversations'));
+  await act(async () => result.current.loadMoreRecentConversations());
+  await act(async () => result.current.loadMoreRecentConversations());
+  assert.equal(result.current.recentConversations.length, 120);
+  await act(async () => result.current.setSearchMode('running'));
+  rows.unshift(conversation('new', 'new session'));
+  await act(async () => result.current.setSearchMode('conversations'));
+  assert.deepEqual(result.current.recentConversations, rows.slice(0, 120));
+  assert.deepEqual(recentConversationsResponse.mock.calls.slice(-2), [
+    [{ limit: 100, offset: 0 }], [{ limit: 20, offset: 100 }],
+  ]);
+  await act(async () => result.current.refreshProjects());
+  assert.deepEqual(result.current.recentConversations, rows.slice(0, 120));
+  await act(async () => result.current.loadMoreRecentConversations());
+  assert.deepEqual(result.current.recentConversations, rows);
+});
+
+test('an older project snapshot cannot wipe a newer topic, but a current reset can', async () => {
+  const item = { ...conversation('session-1', 'Session'), recentTopic: 'Checked the new layout' };
+  recentConversationsResponse.mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({ data: { conversations: [item, conversation('session-2', 'Second')], total: 2, hasMore: false } }),
+  });
+  const project = buildProject({});
+  project.sessions = [{ id: 'session-1', recentTopic: null, lastActivity: '2026-09-22T09:25:00.000Z' }];
+  const { result, rerender } = await openConversationsTab([project]);
+  assert.equal(result.current.recentConversations[0].recentTopic, item.recentTopic);
+  rerender({ projects: [{ ...project, sessions: [{ id: 'session-1', recentTopic: null, lastActivity: item.lastActivity! }] }] });
+  assert.equal(result.current.recentConversations[0].recentTopic, null);
 });

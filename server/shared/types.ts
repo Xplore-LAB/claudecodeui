@@ -1682,6 +1682,8 @@ export type TerminalSubmission = {
   waitForCodexPrompt?: boolean;
   /** Existing provider-native Codex ID that may be resumed if its managed pane is absent. */
   codexThreadToResume?: string;
+  /** Explicit follow-up for a running Codex turn. A queue acknowledgement does not start a new turn. */
+  followUp?: 'queue' | 'steer';
 };
 
 // ---------------------------

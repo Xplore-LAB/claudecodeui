@@ -8,7 +8,7 @@ import type {
   CliPackageMetadata,
   SandboxCommandService,
 } from '@/shared/types.js';
-import { terminalTextStyles } from '@/shared/utils.js';
+import { terminalTextStyles, xploreReleaseUrl } from '@/shared/utils.js';
 
 type CliServiceDependencies = {
   applicationRoot: string;
@@ -139,7 +139,7 @@ Commands:
   sandbox          Manage Docker sandbox environments
   browser-use-mcp  Run Browser MCP stdio server
   status           Show configuration and data locations
-  update           Update to the latest version
+  update           Show Xplore release instructions or update an upstream install
   help             Show this help information
   version          Show version information
 
@@ -176,6 +176,7 @@ Report Issues:
  * cross-module startup dependency is explicit and required.
  */
 export function createCliService(dependencies: CliServiceDependencies): CliApplication {
+  const releaseUrl = xploreReleaseUrl(dependencies.packageMetadata.version);
   const checkForUpdates = async (silent = false): Promise<boolean> => {
     try {
       const latestVersion = await dependencies.getLatestPackageVersion();
@@ -230,7 +231,7 @@ export function createCliService(dependencies: CliServiceDependencies): CliAppli
 
       switch (parsedArguments.command) {
         case 'start':
-          void checkForUpdates(true);
+          if (!releaseUrl) void checkForUpdates(true);
           await dependencies.startServer();
           return 0;
         case 'sandbox':
@@ -249,6 +250,11 @@ export function createCliService(dependencies: CliServiceDependencies): CliAppli
           dependencies.output.log(dependencies.packageMetadata.version);
           return 0;
         case 'update':
+          if (releaseUrl) {
+            dependencies.output.log('CloudCLI Xplore ' + dependencies.packageMetadata.version);
+            dependencies.output.log('Download the Xplore Web package and follow the release instructions at ' + releaseUrl);
+            return 0;
+          }
           await updatePackage();
           return 0;
         default:

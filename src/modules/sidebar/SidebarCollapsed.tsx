@@ -1,7 +1,7 @@
 import { Settings, Sparkles, PanelLeftOpen, Bug, AlertTriangle } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
-import { CpolarSitesButton } from '@/modules/cpolar-sites';
+import { CpolarSitesButton, LabStudioButton } from '@/modules/cpolar-sites';
 import { LingerNavLink } from '@/modules/linger';
 import { SidebarRemoteBrowserButton } from '@/modules/sidebar/SidebarRemoteBrowserButton';
 import SidebarServerButton from '@/modules/sidebar/SidebarServerButton';
@@ -47,6 +47,7 @@ export default function SidebarCollapsed({
         <PanelLeftOpen className="h-4 w-4 text-muted-foreground transition-colors group-hover:text-foreground" />
       </button>
       <div className="nav-divider my-1 w-6" />
+      <LabStudioButton compact label={t('actions.labStudio')} />
       <SidebarServerButton compact t={t} /><SidebarRemoteBrowserButton compact t={t} />
       <LingerNavLink compact />
       <CpolarSitesButton compact />
@@ -105,7 +106,7 @@ export default function SidebarCollapsed({
           aria-label={t('common:versionUpdate.ariaLabels.updateAvailable')}
           title={t('common:versionUpdate.ariaLabels.updateAvailable')}
         >
-          <Sparkles className="h-4 w-4 text-blue-500" />
+          <Sparkles className="h-4 w-4 text-foreground" />
           <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" />
         </button>
       )}

@@ -115,6 +115,9 @@
     "escape": "Escape",
     "tab": "Tab",
     "shiftTab": "Shift+Tab",
+    "arrowLeft": "Arrow Left",
+    "arrowRight": "Arrow Right",
+    "pasteFailed": "Cannot paste. Check clipboard access and content. Tap to dismiss.",
     "arrowUp": "Arrow Up",
     "arrowDown": "Arrow Down",
     "scrollDown": "Scroll Down",
@@ -186,6 +189,7 @@
     "about": "About"
   },
   "notifications": {
+    "unavailable": "Notification sync failed. Retry to load your saved settings.",
     "android": {"denied": "Android notifications are blocked. Allow them in the system notification settings.", "openSettings": "Open system notification settings", "title": "Notify this Android device", "description": "Keep a visible background connection to receive task completion and confirmation reminders. You can turn it off here or from the status notification; Android power settings may limit delivery."},
     "test": {"button": "Send test notification", "sent": "Test requested. Check your system notifications.", "failed": "Test notification failed."},
     "title": "Notifications",

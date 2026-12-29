@@ -2,8 +2,8 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { useTerminalSessionStatus } from '@/modules/project-workspace/hooks/useTerminalSessionStatus';
 
-const mocks = vi.hoisted(() => ({ details: vi.fn() }));
-vi.mock('@/shared/api', () => ({ api: { sessionDetails: mocks.details } }));
+const mocks = vi.hoisted(() => ({ details: vi.fn(), wake: vi.fn() }));
+vi.mock('@/shared/api', () => ({ api: { sessionDetails: mocks.details, terminalPower: mocks.wake } }));
 const response = (nativeSessionReady: boolean) => ({
   ok: true, json: async () => ({ data: { terminalActive: true, nativeSessionReady } }),
 });
@@ -41,4 +41,19 @@ test('a draft without an ID does not poll another session', () => {
   const { result } = renderHook(() => useTerminalSessionStatus(null));
   expect(result.current.nativeSessionReady).toBeNull();
   expect(mocks.details).not.toHaveBeenCalled();
+});
+
+test('only an intentional chat visit resumes a sleeping native session once', async () => {
+  mocks.details.mockResolvedValue({ ok: true, json: async () => ({
+    data: { sessionId: 'canonical', terminalSleeping: true, terminalActive: false, nativeSessionReady: true },
+  }) });
+  mocks.wake.mockResolvedValue({ ok: true });
+  const { result, rerender } = renderHook(({ chat }) => useTerminalSessionStatus('original', chat), { initialProps: { chat: false } });
+  await waitFor(() => expect(result.current.terminalOwned).toBe(true));
+  expect(mocks.wake).not.toHaveBeenCalled();
+  rerender({ chat: true });
+  await waitFor(() => expect(mocks.wake).toHaveBeenCalledWith('canonical', 'wake'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  await waitFor(() => expect(mocks.details.mock.calls.length).toBeGreaterThan(2));
+  expect(mocks.wake).toHaveBeenCalledTimes(1);
 });

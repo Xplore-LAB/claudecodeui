@@ -1,6 +1,10 @@
+import colors from 'tailwindcss/colors.js';
+
 /** @type {import('tailwindcss').Config} */
 export default {
   darkMode: ["class"],
+  // Touch browsers can retain :hover after a tap, including on the sidebar backdrop.
+  future: { hoverOnlyWhenSupported: true },
   content: [
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
@@ -24,6 +28,10 @@ export default {
         sm: ['0.9375rem', { lineHeight: '1.5rem' }],
       },
       colors: {
+        // Older dialogs and tools still use the named gray utilities.
+        gray: colors.neutral,
+        slate: colors.neutral,
+        zinc: colors.neutral,
         border: "hsl(var(--border))",
         input: "hsl(var(--input))",
         ring: "hsl(var(--ring))",

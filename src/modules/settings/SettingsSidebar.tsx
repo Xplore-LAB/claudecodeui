@@ -46,6 +46,7 @@ export default function SettingsSidebar({ activeTab, onChange }: SettingsSidebar
             return (
               <button
                 key={item.id}
+                aria-current={activeTab === item.id ? 'page' : undefined}
                 onClick={() => onChange(item.id)}
                 className={cn(
                   'flex items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors duration-150',
@@ -72,6 +73,7 @@ export default function SettingsSidebar({ activeTab, onChange }: SettingsSidebar
               <Pill
                 key={item.id}
                 isActive={activeTab === item.id}
+                aria-current={activeTab === item.id ? 'page' : undefined}
                 onClick={() => onChange(item.id)}
                 className="flex-shrink-0"
               >

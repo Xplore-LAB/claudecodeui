@@ -9,6 +9,23 @@ export type LLMProvider = 'claude' | 'cursor' | 'codex' | 'opencode' | 'acp';
 
 //----------------- SHARED TERMINAL TURN ACTIVITY ------------
 
+/** Explicit delivery intent for a running Codex conversation. */
+export type TerminalFollowUp = 'queue' | 'steer';
+
+/** Pending input from the native Codex queue, independent of any browser tab. */
+export type TerminalQueueItem = { id: string; preview: string };
+
+/** Current project work reported even when a session is outside the loaded history page. */
+export type ProjectFocusSession = {
+  id: string;
+  projectPath: string;
+  provider: string;
+  summary: string;
+  queued: number;
+  /** Latest visible assistant update while the current terminal turn is active. */
+  progress?: string;
+};
+
 /** Host account usage window shown in the sidebar and Codex account picker. */
 export type CodexQuotaWindow = {
   durationMinutes: number | null;
@@ -28,6 +45,8 @@ export type TerminalActivity = {
   modelSelection?: { model: string; effort?: string; observedAt: number };
   /** Bounded preview of the latest native terminal command and output. */
   outputPreview?: string[];
+  /** Absent for sessions or servers without a native queue. */
+  queue?: TerminalQueueItem[];
   /** Response clock used to calculate elapsed time even when the phone's clock differs. */
   serverTime?: number;
   /** Client-only adjustment from phone time to server time, set when receiving a status response. */
@@ -213,14 +232,12 @@ export type LoadingProgress = {
 
 /** The latest GitHub release for the app, rendered by the update prompt and the About tab. */
 export type ReleaseInfo = {
+  version: string;
   title: string;
   body: string;
   htmlUrl: string;
   publishedAt: string;
 };
-
-/** How this CloudCLI install was obtained; decides whether the UI offers a self-update action. */
-export type InstallMode = 'git' | 'npm';
 
 // ---------------------------
 

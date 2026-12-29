@@ -42,13 +42,15 @@ export default function FileChangeItem({
   return (
     <div className="border-b border-border last:border-0">
       <div className={`flex items-center transition-colors hover:bg-accent/50 ${isMobile ? 'px-2 py-1.5' : 'px-3 py-2'}`}>
-        <input
-          type="checkbox"
-          checked={isSelected}
-          onChange={() => onToggleSelected(filePath)}
-          onClick={(event) => event.stopPropagation()}
-          className={`rounded border-border bg-background text-primary checked:bg-primary focus:ring-primary/40 ${isMobile ? 'mr-1.5' : 'mr-2'}`}
-        />
+        <label className={`grid shrink-0 cursor-pointer place-items-center ${isMobile ? 'size-10' : 'size-7'}`}>
+          <input
+            type="checkbox"
+            aria-label={filePath}
+            checked={isSelected}
+            onChange={() => onToggleSelected(filePath)}
+            className="size-4 cursor-pointer rounded border-border bg-background text-primary checked:bg-primary focus:ring-primary/40"
+          />
+        </label>
 
         <div className="flex min-w-0 flex-1 items-center">
           <button
@@ -56,14 +58,17 @@ export default function FileChangeItem({
               event.stopPropagation();
               onToggleExpanded(filePath);
             }}
-            className={`cursor-pointer rounded p-0.5 hover:bg-accent ${isMobile ? 'mr-1' : 'mr-2'}`}
+            type="button"
+            aria-expanded={isExpanded}
+            className={`grid shrink-0 cursor-pointer place-items-center rounded hover:bg-accent ${isMobile ? 'size-10' : 'mr-1 size-7'}`}
             title={isExpanded ? t('git:item.collapseDiff') : t('git:item.expandDiff')}
           >
             <ChevronRight className={`h-3 w-3 transition-transform duration-200 ease-in-out ${isExpanded ? 'rotate-90' : 'rotate-0'}`} />
           </button>
 
-          <span
-            className={`flex-1 truncate ${isMobile ? 'text-xs' : 'text-sm'} cursor-pointer hover:text-primary hover:underline`}
+          <button
+            type="button"
+            className={`min-w-0 flex-1 truncate text-left ${isMobile ? 'min-h-10 text-xs' : 'min-h-7 text-sm'} cursor-pointer hover:text-primary hover:underline`}
             onClick={(event) => {
               event.stopPropagation();
               onOpenFile(filePath);
@@ -71,7 +76,7 @@ export default function FileChangeItem({
             title={t('git:item.openFileTitle')}
           >
             {filePath}
-          </span>
+          </button>
 
           <span className="flex items-center gap-1">
             {(status === 'M' || status === 'D' || status === 'U') && (
@@ -80,7 +85,7 @@ export default function FileChangeItem({
                   event.stopPropagation();
                   onRequestFileAction(filePath, status);
                 }}
-                className={`${isMobile ? 'px-2 py-1 text-xs' : 'p-1'} flex items-center gap-1 rounded font-medium text-destructive hover:bg-destructive/10`}
+                className={`${isMobile ? 'min-h-10 px-2 text-xs' : 'p-2'} flex items-center gap-1 rounded font-medium text-destructive hover:bg-destructive/10`}
                 title={status === 'U' ? t('git:item.deleteUntrackedTitle') : t('git:item.discardChangesTitle')}
               >
                 <Trash2 className="h-3 w-3" />
@@ -99,6 +104,7 @@ export default function FileChangeItem({
       </div>
 
       <div
+        {...(!(isExpanded && diff) && { inert: '', 'aria-hidden': true })}
         className={`duration-400 overflow-hidden bg-muted/50 transition-all ease-in-out ${isExpanded && diff ? 'max-h-[600px] translate-y-0 opacity-100' : 'max-h-0 -translate-y-1 opacity-0'
           }`}
       >
@@ -115,7 +121,7 @@ export default function FileChangeItem({
                 event.stopPropagation();
                 onToggleWrapText();
               }}
-              className="text-sm text-muted-foreground transition-colors hover:text-foreground"
+              className="min-h-10 px-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
               title={wrapText ? t('git:item.switchToScroll') : t('git:item.switchToWrap')}
             >
               {wrapText ? t('git:item.scroll') : t('git:item.wrap')}

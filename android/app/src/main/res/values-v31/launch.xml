@@ -1,0 +1,6 @@
+<resources>
+    <style name="CloudCliLaunch" parent="@style/CloudCliLaunchBase">
+        <item name="android:windowSplashScreenBackground">@color/launchSurface</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_icon</item>
+    </style>
+</resources>

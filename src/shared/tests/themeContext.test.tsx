@@ -93,6 +93,22 @@ test('a stored theme is applied on the first render', () => {
   assert.ok(document.documentElement.classList.contains('dark'));
 });
 
+test('mobile browser chrome follows the light and dark conversation canvas', () => {
+  const meta = document.createElement('meta');
+  meta.name = 'theme-color';
+  document.head.append(meta);
+  try {
+    const { result } = renderHook(() => useTheme(), { wrapper });
+    assert.equal(meta.content, '#ffffff');
+    act(() => result.current.setThemeMode('dark'));
+    assert.equal(meta.content, '#202020');
+    act(() => result.current.setThemeMode('system'));
+    assert.equal(meta.content, '#ffffff');
+  } finally {
+    meta.remove();
+  }
+});
+
 test('toggling stores the theme the user picked', () => {
   const { result } = renderHook(() => useTheme(), { wrapper });
   assert.equal(result.current.isDarkMode, false);

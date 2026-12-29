@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, test, vi } from 'vitest';
+import { beforeAll, afterEach, beforeEach, test, vi } from 'vitest';
 
-import '@/modules/i18n';
+import { i18n } from '@/modules/i18n';
 import ModelLibraryPanel from '@/modules/chat/modals/ModelLibraryPanel';
 import ProviderSelectionEmptyState from '@/modules/chat/transcript/ProviderSelectionEmptyState';
 import { resetUserPreferences } from '@/shared/userSettings';
@@ -13,6 +13,8 @@ import type {
   ProviderModelOption,
   ProviderModelsDefinition,
 } from '@/shared/types';
+
+beforeAll(async () => { await i18n.loadNamespaces(['common', 'chat']); });
 
 /**
  * #1513: a provider pointed at a gateway can be restricted to its custom
@@ -344,7 +346,12 @@ test('the model picker says which providers list only your models', () => {
         setInput={() => {}}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: /Click to change model/ }));
+    const trigger = screen.getByRole('button', { name: /Click to change model/ });
+    assert.equal(trigger.tagName, 'BUTTON');
+    assert.equal(trigger.getAttribute('type'), 'button');
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+    fireEvent.click(trigger);
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true');
     return view;
   };
   const codex: ProviderModelsDefinition = {

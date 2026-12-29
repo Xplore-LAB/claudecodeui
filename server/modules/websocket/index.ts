@@ -9,5 +9,6 @@ export { broadcastSessionUpserted, broadcastSessionUpsertedBatch } from './servi
 // from a timer, with no socket to stream to or report errors on.
 export { runDetachedChatTurn } from './services/chat-websocket.service.js';
 export type { ProviderRuntimeGateway } from './services/chat-websocket.service.js';
-export { reconnectCodexTerminal, interruptAgentTerminal, isAgentTerminalActive, sendAgentTerminalMessage, switchAgentTerminalModel, getAgentTerminalSubmission, readAgentTerminalModel, readAgentTerminalSnapshot, readActiveAgentTerminalLookup } from './services/persistent-terminal.service.js';
+export { enableIdleMcp } from './services/idle-mcp.service.js';
+export { agentTerminalName, manageCodexPane, reconnectCodexTerminal, interruptAgentTerminal, isAgentTerminalActive, sendAgentTerminalMessage, switchAgentTerminalModel, getAgentTerminalSubmission, readAgentTerminalModel, readAgentTerminalSnapshot, readActiveAgentTerminalLookup } from './services/persistent-terminal.service.js';
 export { listConversationAgents, resolveConversationAgent } from './services/workspace-agents.service.js';

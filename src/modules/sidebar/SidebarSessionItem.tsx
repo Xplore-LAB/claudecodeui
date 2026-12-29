@@ -88,7 +88,7 @@ function SidebarSessionItem({
       )}
     </div>
   );
-  const compactSessionAge = formatCompactAge(sessionView.sessionTime, currentTime);
+  const compactSessionAge = formatCompactAge(sessionView.sessionTime, currentTime, t);
   const [isMobileOptionsOpen, setIsMobileOptionsOpen] = useState(false);
   const showAttentionIndicator = needsAttention && !isSelected;
   // Background work takes the recent-activity dot's place: the session is
@@ -232,15 +232,17 @@ function SidebarSessionItem({
                   <span className="ml-auto flex-shrink-0 text-[11px] text-muted-foreground">{compactSessionAge}</span>
                 )}
               </div>
-              {recentTopic}
-              {sessionMeta}
+              <div className="mobile-session-detail flex min-w-0 items-center gap-1.5">
+                {sessionMeta}
+                {recentTopic}
+              </div>
             </div>
 
             {isProcessing && !showTurnState && <SessionProcessingIndicator label={t('tooltips.processingSessionIndicator', 'AI is responding')} />}
             {!isSelecting && (
               <button
                 type="button"
-                aria-label={`Session options for ${sessionView.sessionName}`}
+                aria-label={t('tooltips.sessionOptions', { name: sessionView.sessionName, defaultValue: `Session options for ${sessionView.sessionName}` })}
                 aria-haspopup="dialog"
                 aria-expanded={isMobileOptionsOpen}
                 className="ml-1 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted"

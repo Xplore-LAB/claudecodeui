@@ -14,6 +14,8 @@ import { providerModelsService } from '@/modules/providers/services/provider-mod
 import { providerTokenUsageService } from '@/modules/providers/services/provider-token-usage.service.js';
 import { providerSkillsService } from '@/modules/providers/services/skills.service.js';
 import { sessionConversationsSearchService } from '@/modules/providers/services/session-conversations-search.service.js';
+import { userDb } from '@/modules/database/index.js';
+import { terminalResources } from '@/modules/providers/services/terminal-resources.service.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import { queueSessionRecentTopic } from '@/modules/providers/services/session-recent-topic.service.js';
 import { listConversationAgents } from '@/modules/websocket/index.js';
@@ -973,6 +975,37 @@ router.post(
   }),
 );
 
+function requireResourceOwner(req: Request) {
+  const id = (req as Request & { user?: { id?: number } }).user?.id;
+  if (process.env.CLOUDCLI_HOST_PANEL !== '1' || !id || id !== userDb.getFirstUser()?.id || !req.headers.authorization?.startsWith('Bearer ')) {
+    throw new AppError('Owner access is required.', { code: 'HOST_ACCESS_DENIED', statusCode: 403 });
+  }
+}
+
+router.get('/terminal-resources', asyncHandler(async (req: Request, res: Response) => {
+  requireResourceOwner(req);
+  res.set('Cache-Control', 'no-store').json(createApiSuccessResponse(await terminalResources.snapshot()));
+}));
+
+router.post('/terminal-resources/automatic', asyncHandler(async (req: Request, res: Response) => {
+  requireResourceOwner(req);
+  if (typeof req.body?.enabled !== 'boolean') {
+    throw new AppError('Expected a boolean.', { code: 'INVALID_RESOURCE_POLICY', statusCode: 400 });
+  }
+  terminalResources.setAutomatic(req.body.enabled);
+  res.json(createApiSuccessResponse({ updated: true }));
+}));
+
+router.post('/sessions/:sessionId/terminal-power', asyncHandler(async (req: Request, res: Response) => {
+  const action: unknown = req.body?.action;
+  if (action !== 'sleep' && action !== 'wake' && action !== 'keep' && action !== 'auto') {
+    throw new AppError('Invalid terminal action.', { code: 'INVALID_TERMINAL_ACTION', statusCode: 400 });
+  }
+  if (action !== 'wake') requireResourceOwner(req);
+  await terminalResources.change(parseSessionId(req.params.sessionId), action);
+  res.json(createApiSuccessResponse({ updated: true }));
+}));
+
 router.get(
   '/sessions/running',
   asyncHandler(async (_req: Request, res: Response) => {
@@ -1015,19 +1048,37 @@ router.post(
   '/sessions/:sessionId/terminal-messages',
   asyncHandler(async (req: Request, res: Response) => {
     const sessionId = parseSessionId(req.params.sessionId);
-    const { message, requestId, attachments, intelligentUi, visualLocale } = req.body ?? {};
+    const { message, requestId, attachments, intelligentUi, visualLocale, followUp } = req.body ?? {};
+    if (followUp !== undefined && followUp !== 'queue' && followUp !== 'steer') {
+      throw new AppError('Invalid follow-up action.', { code: 'INVALID_TERMINAL_MESSAGE', statusCode: 400 });
+    }
     if (typeof message !== 'string' || typeof requestId !== 'string') {
       throw new AppError('Message and requestId are required.', { code: 'INVALID_TERMINAL_MESSAGE', statusCode: 400 });
     }
     if (attachments !== undefined && (!Array.isArray(attachments) || attachments.length > 10)) {
       throw new AppError('Attachments must be an array of up to 10 files.', { code: 'INVALID_TERMINAL_ATTACHMENTS', statusCode: 400 });
     }
-    const receipt = intelligentUi === true
+    const receipt = followUp
+      ? await sessionsService.sendTerminalMessage(sessionId, message, requestId, attachments, intelligentUi === true, visualLocale, followUp)
+      : intelligentUi === true
       ? await sessionsService.sendTerminalMessage(sessionId, message, requestId, attachments, true, visualLocale)
       : attachments === undefined
       ? await sessionsService.sendTerminalMessage(sessionId, message, requestId)
       : await sessionsService.sendTerminalMessage(sessionId, message, requestId, attachments);
-    res.json(createApiSuccessResponse({ delivered: true, requestId, ...receipt }));
+    res.json(createApiSuccessResponse({ delivered: !receipt.queued, requestId, ...receipt }));
+  }),
+);
+
+router.post(
+  '/sessions/:sessionId/terminal-queue/:itemId',
+  asyncHandler(async (req: Request, res: Response) => {
+    const { action } = req.body ?? {};
+    const itemId = req.params.itemId;
+    if (typeof itemId !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(itemId) || (action !== 'first' && action !== 'cancel')) {
+      throw new AppError('Invalid queue action.', { code: 'INVALID_TERMINAL_QUEUE_ACTION', statusCode: 400 });
+    }
+    await sessionsService.changeTerminalQueue(parseSessionId(req.params.sessionId), itemId, action);
+    res.json(createApiSuccessResponse({ updated: true }));
   }),
 );
 

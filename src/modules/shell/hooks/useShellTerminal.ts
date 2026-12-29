@@ -169,6 +169,7 @@ type UseShellTerminalOptions = {
 };
 
 type UseShellTerminalResult = {
+  inputModifierRef: MutableRefObject<((data: string) => string) | null>;
   isInitialized: boolean;
   clearTerminalScreen: () => void;
   disposeTerminal: () => void;
@@ -190,6 +191,8 @@ export function useShellTerminal({
   // effect's dependencies, a toggle would dispose the terminal and close the
   // socket instead of repainting the session that is running.
   const isDarkModeRef = useRef(isDarkMode);
+  // Changing a one-shot modifier must not recreate xterm or reconnect the shell.
+  const inputModifierRef = useRef<((data: string) => string) | null>(null);
   const resizeTimeoutRef = useRef<number | null>(null);
   const mobileSelectionRef = useRef<MobileTerminalSelectionManager | null>(null);
   const selectedProjectKey = selectedProject?.fullPath || selectedProject?.path || '';
@@ -329,13 +332,13 @@ export function useShellTerminal({
         event.stopPropagation();
 
         if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+          const socket = wsRef.current;
           navigator.clipboard
             .readText()
             .then((text) => {
-              sendSocketMessage(wsRef.current, {
-                type: 'input',
-                data: text,
-              });
+              if (socket && socket === wsRef.current && terminalRef.current === nextTerminal) {
+                sendSocketMessage(socket, { type: 'input', data: text });
+              }
             })
             .catch(() => {});
         }
@@ -366,7 +369,7 @@ export function useShellTerminal({
     const dataSubscription = nextTerminal.onData((data) => {
       sendSocketMessage(wsRef.current, {
         type: 'input',
-        data,
+        data: inputModifierRef.current?.(data) ?? data,
       });
     });
 
@@ -433,6 +436,7 @@ export function useShellTerminal({
   }, [isDarkMode, terminalRef]);
 
   return {
+    inputModifierRef,
     isInitialized,
     clearTerminalScreen,
     disposeTerminal,

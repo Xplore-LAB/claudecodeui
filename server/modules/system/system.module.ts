@@ -7,6 +7,7 @@ import { createSystemRouter } from './system.routes.js';
 import { createSystemUpdateService } from './system.service.js';
 
 type SystemModuleOptions = {
+  appVersion: string | null;
   appRoot: string;
   installMode: 'git' | 'npm';
   isPlatform: boolean;

@@ -3,6 +3,8 @@ import type { Express, RequestHandler } from 'express';
 import { cockpitTransport } from './cockpit.service.js';
 import { readHostMetrics } from './metrics.service.js';
 
+export { readHostMetrics } from './metrics.service.js';
+
 /** Register owner-only monitoring and the separately authenticated Cockpit gateway at server startup. */
 export function installHostPanel(app: Express, authenticate: RequestHandler, owner: () => number | undefined) {
   const gateway = cockpitTransport();

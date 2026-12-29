@@ -111,7 +111,9 @@ function SidebarProjectItem({
   const isSelected = selectedProject?.projectId === project.projectId;
   const totalSessionCount = Number(project.sessionMeta?.total ?? sessions.length);
   const sessionCountDisplay = getSessionCountDisplay(project, sessions);
-  const sessionCountLabel = `${sessionCountDisplay} session${totalSessionCount === 1 ? '' : 's'}`;
+  const sessionCountLabel = t('projects.sessionCount', {
+    count: totalSessionCount, defaultValue: totalSessionCount === 1 ? '{{count}} session' : '{{count}} sessions',
+  });
   const taskStatus = getTaskIndicatorStatus(project, mcpServerStatus);
   const mobileRenameInputRef = useRef<HTMLInputElement>(null);
 
@@ -156,12 +158,12 @@ function SidebarProjectItem({
 
   return (
     <div className={cn('md:space-y-0.5', isDeleting && 'opacity-50 pointer-events-none')}>
-      <div className="sticky top-0 z-10 md:group group">
+      <div className="sidebar-project-header group sticky top-0 z-10">
         {isCompact && (
         <div className="bg-background">
           <div
             className={cn(
-              'p-2.5 mx-3 my-0.5 rounded-lg bg-card border border-border/50 active:scale-[0.98] transition-all duration-150',
+              'mobile-project-row px-2 py-1.5 mx-1 rounded-lg bg-card border border-border/50 transition-colors duration-150',
               isSelected && 'bg-primary/5 border-primary/20',
               isStarred &&
                 !isSelected &&

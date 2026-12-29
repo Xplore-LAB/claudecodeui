@@ -8,7 +8,7 @@ import { useTerminalChatComposer } from '@/modules/chat/hooks/useTerminalChatCom
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import { readDraftText, resetChatDrafts, writeDraftText } from '@/shared/chatDrafts';
 
-const mocks = vi.hoisted(() => ({ send: vi.fn(), interrupt: vi.fn(), listModels: vi.fn(), switchModel: vi.fn(), sdkSend: vi.fn(), voice: vi.fn(), files: vi.fn(), upload: vi.fn(), activity: vi.fn(), subscribe: () => () => {} }));
+const mocks = vi.hoisted(() => ({ queueAction: vi.fn(), send: vi.fn(), interrupt: vi.fn(), listModels: vi.fn(), switchModel: vi.fn(), sdkSend: vi.fn(), voice: vi.fn(), files: vi.fn(), upload: vi.fn(), activity: vi.fn(), subscribe: () => () => {} }));
 vi.mock('@/modules/chat/hooks/useVoiceAvailable', () => ({ useVoiceAvailable: () => false }));
 vi.mock('@/modules/chat/hooks/useVoiceInput', () => ({ useVoiceInput: (callback: unknown) => {
   mocks.voice(callback); return { state: 'idle', preview: '', toggle: () => {}, stop: () => {} };
@@ -17,7 +17,7 @@ vi.mock('@/shared/context/WebSocketContext', () => ({ useWebSocket: () => ({ sub
 vi.mock('@/shared/api', async (importOriginal) => ({
   ...await importOriginal<Record<string, unknown>>(),
   uploadChatAttachments: mocks.upload,
-  api: { interruptTerminalTurn: mocks.interrupt, terminalMessage: mocks.send, terminalActivity: mocks.activity, listTerminalModels: mocks.listModels, setTerminalModel: mocks.switchModel,
+  api: { changeTerminalQueue: mocks.queueAction, interruptTerminalTurn: mocks.interrupt, terminalMessage: mocks.send, terminalActivity: mocks.activity, listTerminalModels: mocks.listModels, setTerminalModel: mocks.switchModel,
     commands: { list: vi.fn(async () => ({ ok: true, json: async () => ({ commands: [] }) })) },
     getFiles: mocks.files,
     providers: { codexQuota: vi.fn(async () => ({ ok: true, json: async () => ({ data: { windows: [{ durationMinutes: 300, remainingPercent: 75 }] } }) })), skills: vi.fn(async () => ({ ok: true, json: async () => ({ data: { skills: [] } }) })) },
@@ -370,6 +370,147 @@ afterEach(() => { cleanup(); resetChatDrafts(); vi.useRealTimers(); vi.clearAllM
 
 const success = () => ({ ok: true, json: async () => ({ success: true, data: { delivered: true } }) });
 
+const turn = (state: string) => ({ ok: true, json: async () => ({ data: {
+  state, startedAt: Date.now(), updatedAt: Date.now(), submittedAt: null,
+} }) });
+
+const runningCodex = (queue: { id: string; preview: string }[] = []) => ({
+  ok: true, json: async () => ({ data: { state: 'running', queue, startedAt: Date.now(), updatedAt: Date.now(), submittedAt: null } }),
+});
+
+test.each(['tap', 'keyboard'])('a %s queues without creating a fake chat entry or overwriting a previous item', async mode => {
+  const onMessageState = vi.fn();
+  const first = { id: 'q1', preview: 'first item' };
+  mocks.activity.mockResolvedValue(runningCodex([first]));
+  mocks.send.mockImplementationOnce(async () => {
+    mocks.activity.mockResolvedValue(runningCodex([first, { id: 'q2', preview: 'second item' }]));
+    return { ok: true, json: async () => ({ data: { delivered: false, queued: true } }) };
+  });
+  render(<TerminalChatComposer sessionId="queued" provider="codex" onSent={vi.fn()} onMessageState={onMessageState} />);
+  const queue = await screen.findByRole('button', { name: 'Queue' });
+  const input = screen.getByRole('textbox');
+  expect(input.getAttribute('placeholder')).toBe('Queue for later or steer this turn');
+  expect(screen.queryByText('Queue for later or steer this turn')).toBeNull();
+  fireEvent.change(input, { target: { value: 'second item' } });
+  if (mode === 'tap') fireEvent.click(queue);
+  else fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+  await screen.findByText('2 queued');
+  expect(await screen.findByText('Added to queue')).toBeTruthy();
+  expect(mocks.send).toHaveBeenCalledWith('queued', 'second item', expect.any(String), expect.objectContaining({ followUp: 'queue' }));
+  expect(readDraftText('queued')).toBe('');
+  expect(onMessageState).not.toHaveBeenCalled();
+  expect(mocks.sdkSend).not.toHaveBeenCalled();
+  expect(mocks.interrupt).not.toHaveBeenCalled();
+});
+
+test('steering while running delivers to the original turn and preserves queued items', async () => {
+  const onMessageState = vi.fn();
+  mocks.activity.mockResolvedValue(runningCodex([{ id: 'q1', preview: 'waiting' }]));
+  mocks.send.mockResolvedValue(success());
+  render(<TerminalChatComposer sessionId="steer" provider="codex" onSent={vi.fn()} onMessageState={onMessageState} />);
+  const steer = await screen.findByRole('button', { name: 'Steer' });
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'new constraints' } });
+  fireEvent.click(steer);
+  await waitFor(() => expect(onMessageState).toHaveBeenCalledTimes(2));
+  expect(mocks.send).toHaveBeenCalledWith('steer', 'new constraints', expect.any(String), expect.objectContaining({ followUp: 'steer' }));
+  expect(screen.getByText('1 queued')).toBeTruthy();
+  expect(await screen.findByText('Sent to this turn')).toBeTruthy();
+  expect(mocks.interrupt).not.toHaveBeenCalled();
+});
+
+test.each(['completed', 'action_required', 'offline'])('steering never starts a new turn or confirms a prompt when state becomes %s', async state => {
+  mocks.activity.mockResolvedValue(runningCodex());
+  render(<TerminalChatComposer sessionId="changed" provider="codex" onSent={vi.fn()} />);
+  const steer = await screen.findByRole('button', { name: 'Steer' });
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'keep my draft' } });
+  mocks.activity.mockResolvedValue(turn(state));
+  fireEvent.click(steer);
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(readDraftText('changed')).toBe('keep my draft');
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(mocks.interrupt).not.toHaveBeenCalled();
+});
+
+test('queue actions address the observed native id and are scoped to the selected session', async () => {
+  mocks.activity.mockResolvedValue(runningCodex([{ id: 'one', preview: 'one' }, { id: 'two', preview: 'two' }]));
+  mocks.queueAction.mockResolvedValue({ ok: true, json: async () => ({ data: { updated: true } }) });
+  const view = render(<TerminalChatComposer sessionId="first" provider="codex" onSent={vi.fn()} />);
+  fireEvent.click(await screen.findByText('2 queued'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Move first' }));
+  await waitFor(() => expect(mocks.queueAction.mock.calls[0].slice(0, 3)).toEqual(['first', 'two', 'first']));
+  fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+  await waitFor(() => expect(mocks.queueAction.mock.calls[1].slice(0, 3)).toEqual(['first', 'one', 'cancel']));
+  mocks.activity.mockResolvedValue(runningCodex());
+  view.rerender(<TerminalChatComposer sessionId="second" provider="codex" onSent={vi.fn()} />);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByText('2 queued')).toBeNull();
+});
+
+test('a phone press keeps the editor focused until click and never sends on pointer down', async () => {
+  mocks.send.mockResolvedValue(success());
+  render(<TerminalChatComposer sessionId="keyboard" onSent={vi.fn()} />);
+  const input = screen.getByRole('textbox');
+  input.focus();
+  fireEvent.change(input, { target: { value: '中文消息' } });
+  const send = screen.getByRole('button', { name: 'Send' });
+  expect(fireEvent.mouseDown(send, { button: 0 })).toBe(false);
+  expect(mocks.send).not.toHaveBeenCalled();
+  fireEvent.click(send);
+  await waitFor(() => expect(readDraftText('keyboard')).toBe(''));
+  expect(mocks.send).toHaveBeenCalledOnce();
+});
+
+test.each(['tap', 'keyboard'])('a stale busy status is checked before a %s sends exactly once', async mode => {
+  mocks.activity.mockResolvedValue(turn('running'));
+  mocks.send.mockResolvedValue(success());
+  render(<TerminalChatComposer sessionId="finishing" onSent={vi.fn()} />);
+  await screen.findByRole('button', { name: 'Stop' });
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: '下一条' } });
+  let finish!: (data: ReturnType<typeof turn>) => void;
+  mocks.activity.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const send = () => mode === 'tap' ? fireEvent.click(screen.getByRole('button', { name: /Send/ }))
+    : fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+  send();
+  send();
+  expect(mocks.send).not.toHaveBeenCalled();
+  await act(async () => finish(turn('completed')));
+  expect(mocks.send).toHaveBeenCalledOnce();
+  expect(mocks.send.mock.calls[0].slice(0, 2)).toEqual(['finishing', '下一条']);
+  expect(mocks.interrupt).not.toHaveBeenCalled();
+});
+
+test.each(['running', 'action_required', 'awaiting', 'offline'])('a %s check explains the unsent draft without replay', async state => {
+  mocks.activity.mockResolvedValue(turn('running'));
+  render(<TerminalChatComposer sessionId="blocked" onSent={vi.fn()} />);
+  await screen.findByRole('button', { name: 'Stop' });
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '留在这里' } });
+  if (state === 'offline') mocks.activity.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  else mocks.activity.mockResolvedValueOnce(turn(state));
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  expect((await screen.findByRole('alert')).textContent).toMatch(/Not sent|Nothing was sent/);
+  mocks.activity.mockResolvedValue(turn('completed'));
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(readDraftText('blocked')).toBe('留在这里');
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(mocks.interrupt).not.toHaveBeenCalled();
+});
+
+test('switching away and back while checking cancels the send intent', async () => {
+  mocks.activity.mockResolvedValue(turn('running'));
+  const view = render(<TerminalChatComposer sessionId="first" onSent={vi.fn()} />);
+  await screen.findByRole('button', { name: 'Stop' });
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '只发第一条' } });
+  let finish!: (data: ReturnType<typeof turn>) => void;
+  mocks.activity.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  view.rerender(<TerminalChatComposer sessionId="second" onSent={vi.fn()} />);
+  view.rerender(<TerminalChatComposer sessionId="first" onSent={vi.fn()} />);
+  await act(async () => finish(turn('completed')));
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(readDraftText('first')).toBe('只发第一条');
+});
+
 test('a conversation has a textbox and sends Chinese multiline text to its original session', async () => {
   mocks.send.mockImplementation(async () => {
     const now = Date.now();
@@ -385,6 +526,7 @@ test('a conversation has a textbox and sends Chinese multiline text to its origi
   expect(mocks.send).toHaveBeenCalledWith('original-session', '继续研究\n先核对机制', expect.any(String), expect.objectContaining({ signal: expect.any(AbortSignal) }));
   expect((textbox as HTMLTextAreaElement).value).toBe('');
   expect(screen.getByRole('status').textContent).toContain('Waiting for AI');
+  expect(screen.getByText('Sent')).toBeTruthy();
 });
 
 test('an unacknowledged message remains editable and a retry reuses its request id', async () => {
@@ -693,6 +835,21 @@ test('a gateway native reply preserves the written draft', async () => {
   expect((textbox as HTMLTextAreaElement).value).toBe('Draft for later');
 });
 
+
+test('confirmation links to the same terminal and keeps the unsent text', async () => {
+  mocks.activity.mockResolvedValue({ ok: true, json: async () => ({ data: {
+    state: 'action_required', startedAt: Date.now(), updatedAt: Date.now(), submittedAt: null,
+  } }) });
+  const open = vi.fn();
+  render(<TerminalChatComposer sessionId="confirm" onSent={vi.fn()} onOpenTerminal={open} />);
+  const composer = screen.getByRole('textbox');
+  fireEvent.change(composer, { target: { value: 'keep this' } });
+  const view = await screen.findByRole('button', { name: 'View terminal' });
+  fireEvent.click(view);
+  expect(open).toHaveBeenCalledOnce();
+  expect(mocks.interrupt).not.toHaveBeenCalled();
+  expect((composer as HTMLTextAreaElement).value).toBe('keep this');
+});
 
 test('a running terminal shows Stop even when the user has a draft', async () => {
   mocks.interrupt.mockResolvedValue({ ok: true });

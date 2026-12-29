@@ -70,10 +70,7 @@ function Sidebar({
 }: SidebarProps) {
   const { t } = useTranslation(['sidebar', 'common']);
   const { isPWA } = useDeviceSettings({ trackMobile: false });
-  const { updateAvailable, restartRequired, latestVersion, currentVersion, releaseInfo, installMode } = useVersionCheck(
-    'siteboon',
-    'claudecodeui',
-  );
+  const { updateAvailable, restartRequired, latestVersion, currentVersion, releaseInfo } = useVersionCheck();
   const preferences = useUiPreferences();
   const setPreference = useSetUiPreference();
   const { sidebarVisible } = preferences;
@@ -85,6 +82,8 @@ function Sidebar({
   const activeSessions = useBusySessionIdSet();
   const backgroundSessionIds = useBackgroundSessionIdSet();
 
+  // The controller keeps the global feed current while either view is open.
+  const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const {
     isSidebarCollapsed,
     isProjectExpanded,
@@ -154,6 +153,7 @@ function Sidebar({
     setShowVersionModal,
   } = useSidebarController({
     projects,
+    workbenchOpen,
     selectedProject,
     selectedSession,
     activeSessions,
@@ -180,13 +180,6 @@ function Sidebar({
     document.documentElement.classList.toggle('pwa-mode', isPWA);
     document.body.classList.toggle('pwa-mode', isPWA);
   }, [isPWA]);
-
-  // Keeps the workbench visible across sidebar updates until the user dismisses it.
-  const [workbenchOpen, setWorkbenchOpen] = useState(false);
-  const openWorkbench = () => {
-    setWorkbenchOpen(true);
-    reloadRecentConversations();
-  };
 
   const openConversation = (projectId: string | null, sessionId: string, provider: string, messageTimestamp?: string | null, messageSnippet?: string | null) => {
     const project = projectId ? projects.find((candidate) => candidate.projectId === projectId) : undefined;
@@ -305,7 +298,6 @@ function Sidebar({
         releaseInfo={releaseInfo}
         currentVersion={currentVersion}
         latestVersion={latestVersion}
-        installMode={installMode}
         t={t}
       />
 
@@ -323,7 +315,7 @@ function Sidebar({
         <SidebarContent
             isPWA={isPWA}
             generalTools={generalTools}
-            onOpenWorkbench={openWorkbench}
+            onOpenWorkbench={() => setWorkbenchOpen(true)}
               isMobile={isMobile}
             selectedCodexSessionId={
               selectedSession && (selectedSession.__provider === 'codex' || selectedSession.provider === 'codex')

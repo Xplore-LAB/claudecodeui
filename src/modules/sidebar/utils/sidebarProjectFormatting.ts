@@ -21,6 +21,7 @@ type SessionViewModel = {
 export const formatCompactAge = (
   dateString: string | null | undefined,
   currentTime: Date,
+  t?: TFunction,
 ): string => {
   if (!dateString) return '';
 
@@ -28,11 +29,12 @@ export const formatCompactAge = (
   if (Number.isNaN(date.getTime())) return '';
 
   const minutes = Math.floor(Math.max(0, currentTime.getTime() - date.getTime()) / 60000);
-  if (minutes < 1) return '<1m';
-  if (minutes < 60) return `${minutes}m`;
-
+  if (minutes < 1) return t?.('age.now', { defaultValue: '<1m' }) ?? '<1m';
   const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `${hours}hr` : `${Math.floor(hours / 24)}d`;
+  const [unit, value, suffix] = minutes < 60 ? ['minutes', minutes, 'm']
+    : hours < 24 ? ['hours', hours, 'hr'] : ['days', Math.floor(hours / 24), 'd'];
+  const fallback = `${value}${suffix}`;
+  return t?.(`age.${unit}`, { value, defaultValue: fallback }) ?? fallback;
 };
 
 const getCreatedTimestamp = (session: SessionWithProvider): string => {

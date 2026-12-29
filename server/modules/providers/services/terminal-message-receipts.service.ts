@@ -5,8 +5,9 @@ import { sendAgentTerminalMessage } from '@/modules/websocket/index.js';
 import type { TerminalSubmission } from '@/shared/types.js';
 import { AppError, normalizeTerminalMessage, readObjectRecord } from '@/shared/utils.js';
 
-type DeliveryReceipt = { digest: string; status: 'dispatching' | 'delivered' | 'rejected'; submittedAt: number };
-const inFlight = new Map<string, Promise<{ submittedAt: number }>>();
+type Acknowledgement = { submittedAt: number; queued?: true };
+type DeliveryReceipt = Acknowledgement & { digest: string; status: 'dispatching' | 'delivered' | 'rejected' };
+const inFlight = new Map<string, Promise<Acknowledgement>>();
 
 function uncertain(): AppError {
   return new AppError('Delivery could not be confirmed. Check the existing conversation; this request will not be replayed.', {
@@ -15,7 +16,7 @@ function uncertain(): AppError {
 }
 
 /** Used by sessionsService to bind retries durably before terminal I/O. An unfinished intent after a restart is uncertainty, never permission to replay. The injected transport is used by isolated receipt tests. */
-export async function deliverTerminalMessageOnce(input: TerminalSubmission, deliver = sendAgentTerminalMessage): Promise<{ submittedAt: number }> {
+export async function deliverTerminalMessageOnce(input: TerminalSubmission, deliver = sendAgentTerminalMessage): Promise<Acknowledgement> {
   const message = normalizeTerminalMessage(input.message, input.requestId);
   const key = `terminal-message:${input.sessionId}:${input.requestId}`;
   const digest = createHash('sha256').update(message).digest('hex');
@@ -25,7 +26,7 @@ export async function deliverTerminalMessageOnce(input: TerminalSubmission, deli
     try { receipt = JSON.parse(stored) as DeliveryReceipt; } catch { throw uncertain(); }
     if (!receipt || !Number.isFinite(receipt.submittedAt) || typeof receipt.digest !== 'string') throw uncertain();
     if (receipt.digest !== digest) throw new AppError('Request id already used for another message.', { code: 'TERMINAL_REQUEST_CONFLICT', statusCode: 409 });
-    if (receipt.status === 'delivered') return { submittedAt: receipt.submittedAt };
+    if (receipt.status === 'delivered') return { submittedAt: receipt.submittedAt, ...(receipt.queued ? { queued: true } : {}) };
     if (receipt.status !== 'rejected') {
       const pending = inFlight.get(key);
       if (pending) return pending;
@@ -34,7 +35,10 @@ export async function deliverTerminalMessageOnce(input: TerminalSubmission, deli
   }
 
   const submittedAt = Date.now();
-  const receipt: DeliveryReceipt = { digest, status: 'dispatching', submittedAt };
+  // A retry after the turn ends must return the original queue receipt even if
+  // the browser now shows the ordinary Send button.
+  const ack: Acknowledgement = { submittedAt, ...(input.followUp === 'queue' ? { queued: true } : {}) };
+  const receipt: DeliveryReceipt = { digest, status: 'dispatching', ...ack };
   // A synchronous durable write precedes the first possible side effect.
   // Do not store prompt text or treat a lost acknowledgement as a failed send.
   appConfigDb.set(key, JSON.stringify(receipt));
@@ -42,7 +46,7 @@ export async function deliverTerminalMessageOnce(input: TerminalSubmission, deli
     try {
       await deliver({ ...input, message });
       appConfigDb.set(key, JSON.stringify({ ...receipt, status: 'delivered' }));
-      return { submittedAt };
+      return ack;
     } catch (error) {
       // Only an explicit pre-paste rejection is safe to retry. A crash or
       // transport error after paste remains indeterminate across restarts.

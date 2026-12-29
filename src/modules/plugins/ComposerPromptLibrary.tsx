@@ -148,7 +148,7 @@ export function ComposerPromptLibrary({ locale, provider, workspacePath, draft =
   return (
     <Dialog open={library !== null} onOpenChange={(open) => { if (!open) closeLibrary(); }}>
       <div className={cn('flex min-w-0 items-center gap-1.5', {
-        'mx-auto w-full max-w-4xl px-3 pb-1': placement === 'composer',
+        'composer-shortcuts-row mx-auto w-full max-w-4xl px-3 pb-1': placement === 'composer',
         'mb-3 w-full': placement === 'sidebar',
         'flex-col gap-1': placement === 'rail',
       })}>

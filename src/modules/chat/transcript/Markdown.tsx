@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { MermaidDiagram } from '@/modules/code-editor';
 import { IntelligentReplyDraftContext } from '@/modules/chat/context/IntelligentReplyDraftContext';
 import { useMarkdownWorkspaceProjectId } from '@/modules/chat/context/MarkdownWorkspaceContext';
+import { TranscriptRenderContext } from '@/modules/chat/context/TranscriptRenderContext';
 import { NativeDshReply } from '@/modules/chat/transcript/NativeDshReply';
 import { DshReplyView } from '@/modules/chat/transcript/DshReplyView';
 import { IntelligentReplyView } from '@/modules/chat/transcript/IntelligentReplyView';
@@ -124,6 +125,7 @@ type CodeBlockProps = {
 // `node` is destructured out so react-markdown's hast node never reaches the DOM.
 const CodeBlock = ({ node: _node, className, children, forceBlock, ...props }: CodeBlockProps) => {
   const { t } = useTranslation('chat');
+  const Highlighter = useContext(TranscriptRenderContext).highlighter ?? LazySyntaxHighlighter;
   const [copied, setCopied] = useState(false);
   // Fenced blocks carry a trailing newline in the tree; trim it so the
   // highlighter doesn't render an empty final line.
@@ -199,7 +201,7 @@ const CodeBlock = ({ node: _node, className, children, forceBlock, ...props }: C
         </button>
       </div>
 
-      <LazySyntaxHighlighter
+      <Highlighter
         language={language}
         style={syntaxTheme.style}
         customStyle={{
@@ -220,7 +222,7 @@ const CodeBlock = ({ node: _node, className, children, forceBlock, ...props }: C
         }}
       >
         {raw}
-      </LazySyntaxHighlighter>
+      </Highlighter>
     </div>
   );
 };

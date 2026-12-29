@@ -69,7 +69,7 @@ export default function ConversationWorkbench({
                 const { title, topic, category, categoryKey } = describeConversation(conversation, t);
                 const status = activeSessions.has(conversation.sessionId) ? 'running'
                   : attentionSessions.has(conversation.sessionId) ? 'attention' : 'idle';
-                const age = formatCompactAge(conversation.lastActivity, now);
+                const age = formatCompactAge(conversation.lastActivity, now, t);
                 return (
                   <tr key={conversation.sessionId} className={cn('block px-4 py-2 hover:bg-accent/40 md:table-row md:p-0', selectedSessionId === conversation.sessionId && 'bg-accent/50')}>
                     <td className="mb-1 block min-w-0 md:mb-0 md:table-cell md:px-5 md:py-2">

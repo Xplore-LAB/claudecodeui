@@ -275,6 +275,28 @@ test('terminal chat route validates text and confirms delivery only after the ex
   }
 });
 
+test('follow-ups distinguish queued receipts from steering and reject unsupported queue actions', async t => {
+  const send = t.mock.method(sessionsService, 'sendTerminalMessage', async () => ({ submittedAt: 123, queued: true }));
+  const change = t.mock.method(sessionsService, 'changeTerminalQueue', async () => {});
+  await withProviderServer(async baseUrl => {
+    const post = (path: string, body: unknown) => fetch(`${baseUrl}/api/providers/sessions/original/${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const message = { message: '下一条', requestId: 'r1' };
+    assert.equal((await post('terminal-messages', { ...message, followUp: 'invalid' })).status, 400);
+    assert.equal(send.mock.calls.length, 0);
+    const queued = await post('terminal-messages', { ...message, followUp: 'queue' });
+    assert.deepEqual((await queued.json() as { data: unknown }).data, { delivered: false, queued: true, submittedAt: 123, requestId: 'r1' });
+    assert.equal(send.mock.calls[0].arguments.at(-1), 'queue');
+    await post('terminal-messages', { ...message, followUp: 'steer' });
+    assert.equal(send.mock.calls[1].arguments.at(-1), 'steer');
+    assert.equal((await post('terminal-queue/pending', { action: 'start' })).status, 400);
+    assert.equal((await post('terminal-queue/pending', { action: 'first' })).status, 200);
+    assert.equal((await post('terminal-queue/pending', { action: 'cancel' })).status, 200);
+    assert.deepEqual(change.mock.calls.map(call => call.arguments), [['original', 'pending', 'first'], ['original', 'pending', 'cancel']]);
+  });
+});
+
 test('terminal activity route reports lifecycle separately from the delivery endpoint', async () => {
   const original = sessionsService.getTerminalActivity;
   const calls: string[] = [];
@@ -804,5 +826,19 @@ test('session account switching validates the slot and addresses only the select
     assert.equal(response.status, 200);
     assert.deepEqual(connect.mock.calls[0].arguments, ['original', 'second']);
     assert.equal((await response.json() as { data: { activeSlot: string } }).data.activeSlot, 'second');
+  });
+});
+
+test('terminal resource controls reject non-owners and invalid actions', async () => {
+  await withProviderServer(async base => {
+    const url = base + '/api/providers';
+    assert.equal((await fetch(url + '/terminal-resources')).status, 403);
+    const change = (action: string) => fetch(url + '/sessions/example/terminal-power', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }),
+    });
+    assert.equal((await change('kill')).status, 400);
+    assert.equal((await change('sleep')).status, 403);
+    assert.equal((await change('wake')).status, 409);
+    assert.equal((await fetch(url + '/terminal-resources/automatic', { method: 'POST' })).status, 403);
   });
 });

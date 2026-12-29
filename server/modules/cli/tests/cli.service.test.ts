@@ -5,7 +5,7 @@ import type { CliEnvironment, CliOutput } from '@/shared/types.js';
 
 import { createCliService } from '../cli.service.js';
 
-function createHarness() {
+function createHarness(version = '1.2.3') {
   const logMessages: string[] = [];
   const errorMessages: string[] = [];
   const environment: CliEnvironment = {};
@@ -20,7 +20,7 @@ function createHarness() {
     defaultDatabasePath: '/home/user/.cloudcli/auth.db',
     homeDirectory: '/home/user',
     packageMetadata: {
-      version: '1.2.3',
+      version,
       homepage: 'https://cloudcli.example',
       bugsUrl: 'https://cloudcli.example/issues',
     },
@@ -53,6 +53,13 @@ function createHarness() {
     getSandboxArguments: () => sandboxArguments,
   };
 }
+
+test('the Xplore update command directs users to its Web releases', async () => {
+  const harness = createHarness('1.37.4-xplore.2');
+  assert.equal(await harness.service.run(['update']), 0);
+  assert.match(harness.logMessages.join(' '), /Xplore-LAB\/claudecodeui\/releases\/latest/);
+  assert.equal(harness.getServerStarts(), 0);
+});
 
 test('applies CLI options to the injected environment before starting the server', async () => {
   const harness = createHarness();

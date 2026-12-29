@@ -33,6 +33,7 @@ type ArchivedProjectsApiPayload = {
 
 type UseSidebarControllerArgs = {
   projects: Project[];
+  workbenchOpen?: boolean;
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
   activeSessions: ReadonlySet<string>;
@@ -55,6 +56,7 @@ type UseSidebarControllerArgs = {
 
 export function useSidebarController({
   projects,
+  workbenchOpen = false,
   selectedProject,
   selectedSession: _selectedSession,
   activeSessions,
@@ -118,6 +120,8 @@ export function useSidebarController({
   const [loadingMoreProjects, setLoadingMoreProjects] = useState<Set<string>>(new Set());
   const searchSeqRef = useRef(0);
   const recentConversationsSeqRef = useRef(0);
+  // Undefined while closed. Once opened, request each missing activity only once.
+  const lastMissingActivityRef = useRef<string | null | undefined>(undefined);
   const eventSourceRef = useRef<EventSource | null>(null);
   const starToggleSequenceByProjectRef = useRef<Map<string, number>>(new Map());
   const migrationStartedRef = useRef(false);
@@ -220,7 +224,7 @@ export function useSidebarController({
     }
   }, []);
 
-  const fetchRecentConversationsPage = useCallback(async (offset: number, append: boolean) => {
+  const fetchRecentConversationsPage = useCallback(async (offset: number, append: boolean, count = 40) => {
     const requestSequence = ++recentConversationsSeqRef.current;
     if (append) {
       setIsLoadingMoreRecentConversations(true);
@@ -230,33 +234,35 @@ export function useSidebarController({
     setRecentConversationsError(false);
 
     try {
-      const response = await api.recentConversations({ limit: 40, offset });
-      if (!response.ok) {
-        throw new Error(`Failed to load recent conversations: ${response.status}`);
-      }
-
-      const payload = (await response.json()) as RecentConversationsApiPayload;
-      const conversations = Array.isArray(payload.data?.conversations)
-        ? payload.data.conversations
-        : [];
-
-      if (requestSequence !== recentConversationsSeqRef.current) {
-        return;
+      // An incoming session may have moved from a later page. Re-read the
+      // loaded range with the server's 100-row limit to keep offsets accurate.
+      const conversations: RecentConversationListItem[] = [];
+      let total = 0;
+      let hasMore = true;
+      while (hasMore && conversations.length < count) {
+        const response = await api.recentConversations({
+          limit: Math.min(100, count - conversations.length),
+          offset: offset + conversations.length,
+        });
+        if (!response.ok) {
+          throw new Error(`Failed to load recent conversations: ${response.status}`);
+        }
+        const payload = (await response.json()) as RecentConversationsApiPayload;
+        if (requestSequence !== recentConversationsSeqRef.current) return;
+        const page = payload.data?.conversations;
+        hasMore = Boolean(payload.data?.hasMore);
+        total = Number(payload.data?.total ?? 0);
+        if (!Array.isArray(page) || !page.length) break;
+        conversations.push(...page);
       }
 
       setRecentConversations((previous) => {
-        if (!append) {
-          return conversations;
-        }
-
-        const existingIds = new Set(previous.map((conversation) => conversation.sessionId));
-        return [
-          ...previous,
-          ...conversations.filter((conversation) => !existingIds.has(conversation.sessionId)),
-        ];
+        const rows = new Map((append ? previous : []).map((row) => [row.sessionId, row]));
+        for (const row of conversations) rows.set(row.sessionId, row);
+        return [...rows.values()];
       });
-      setRecentConversationsTotal(Number(payload.data?.total ?? conversations.length));
-      setRecentConversationsHasMore(Boolean(payload.data?.hasMore));
+      setRecentConversationsTotal(total || conversations.length);
+      setRecentConversationsHasMore(hasMore);
     } catch (error) {
       if (requestSequence !== recentConversationsSeqRef.current) {
         return;
@@ -272,16 +278,18 @@ export function useSidebarController({
   }, []);
 
   const reloadRecentConversations = useCallback(() => {
-    void fetchRecentConversationsPage(0, false);
-  }, [fetchRecentConversationsPage]);
+    // Refresh the loaded range so returning to the tab doesn't discard older pages.
+    return fetchRecentConversationsPage(0, false, Math.max(40, recentConversations.length));
+  }, [fetchRecentConversationsPage, recentConversations.length]);
 
   const loadMoreRecentConversations = useCallback(() => {
-    if (isLoadingMoreRecentConversations || !recentConversationsHasMore) {
+    if (isRecentConversationsLoading || isLoadingMoreRecentConversations || !recentConversationsHasMore) {
       return;
     }
     void fetchRecentConversationsPage(recentConversations.length, true);
   }, [
     fetchRecentConversationsPage,
+    isRecentConversationsLoading,
     isLoadingMoreRecentConversations,
     recentConversations.length,
     recentConversationsHasMore,
@@ -317,25 +325,11 @@ export function useSidebarController({
     void fetchArchivedSessions();
   }, [fetchArchivedSessions]);
 
-  useEffect(() => {
-    if (searchMode !== 'conversations' || debouncedSearchQuery.length >= 2) {
-      return;
-    }
-
-    reloadRecentConversations();
-  }, [debouncedSearchQuery, reloadRecentConversations, searchMode]);
-
-  // The Conversations list is only fetched when its tab opens, while `projects`
-  // is patched the moment a session is renamed from the workspace header. Fold
-  // those title changes into the rows already loaded, or a header rename would
-  // leave the highlighted conversation on its old name. The loaded rows are
-  // returned as-is when no session carries a different custom name, so
-  // unrelated `projects` updates do not re-render the list, and an empty
-  // summary never overwrites the id the server shows for an unnamed session.
-  const recentConversationsWithCurrentMetadata = useMemo(() => {
-    if (recentConversations.length === 0) {
-      return recentConversations;
-    }
+  const recentFeedOpen = workbenchOpen || (searchMode === 'conversations' && debouncedSearchQuery.length < 2);
+  // Projects receive live transcript updates. Keep the global page from the
+  // server, applying activity and header renames to its matching rows locally.
+  const { rows: recentConversationsWithCurrentMetadata, missingActivity } = useMemo(() => {
+    if (!recentFeedOpen) return { rows: recentConversations, missingActivity: null };
 
     const sessionsById = new Map<string, ProjectSession>();
     for (const project of projects) {
@@ -345,18 +339,59 @@ export function useSidebarController({
     }
 
     let changed = false;
-    const next = recentConversations.map((conversation) => {
+    let activityChanged = false;
+    const next: RecentConversationListItem[] = [];
+    for (const conversation of recentConversations) {
       const session = sessionsById.get(conversation.sessionId);
+      sessionsById.delete(conversation.sessionId);
       const sessionTitle = session?.summary?.trim() || conversation.sessionTitle;
-      const recentTopic = session?.recentTopic === undefined ? conversation.recentTopic : session.recentTopic;
-      if (sessionTitle === conversation.sessionTitle && recentTopic === conversation.recentTopic) {
-        return conversation;
+      // A stale project snapshot must not clear a newer feed preview. An explicit
+      // null from a current snapshot still clears the old topic after a reset.
+      const olderProject = session?.lastActivity && conversation.lastActivity && session.lastActivity < conversation.lastActivity;
+      const recentTopic = olderProject || session?.recentTopic === undefined ? conversation.recentTopic : session.recentTopic;
+      const lastActivity = session?.lastActivity && session.lastActivity > (conversation.lastActivity ?? '')
+        ? session.lastActivity : conversation.lastActivity;
+      if (lastActivity !== conversation.lastActivity) activityChanged = true;
+      if (sessionTitle === conversation.sessionTitle && recentTopic === conversation.recentTopic
+        && lastActivity === conversation.lastActivity) {
+        next.push(conversation);
+        continue;
       }
       changed = true;
-      return { ...conversation, sessionTitle, recentTopic };
-    });
-    return changed ? next : recentConversations;
-  }, [projects, recentConversations]);
+      next.push({ ...conversation, sessionTitle, recentTopic, lastActivity });
+    }
+    // Both endpoints emit normalized UTC ISO strings. Stable ties retain the server order.
+    if (activityChanged) next.sort((a, b) => (b.lastActivity ?? '').localeCompare(a.lastActivity ?? ''));
+
+    // A new or resumed session outside this page needs server visibility,
+    // project mapping and pagination metadata before it can be displayed.
+    let newestMissing = next.at(-1)?.lastActivity ?? '';
+    let missingActivity: string | null = null;
+    for (const session of sessionsById.values()) {
+      if (session.lastActivity && session.lastActivity > newestMissing) {
+        newestMissing = session.lastActivity;
+        missingActivity = session.id + ':' + newestMissing;
+      }
+    }
+    return { rows: changed ? next : recentConversations, missingActivity };
+  }, [projects, recentConversations, recentFeedOpen]);
+
+  useEffect(() => {
+    if (!recentFeedOpen) {
+      lastMissingActivityRef.current = undefined;
+      return;
+    }
+    if (lastMissingActivityRef.current === undefined) {
+      lastMissingActivityRef.current = missingActivity;
+      reloadRecentConversations();
+      return;
+    }
+    if (isRecentConversationsLoading || isLoadingMoreRecentConversations || recentConversationsError
+      || lastMissingActivityRef.current === missingActivity) return;
+    lastMissingActivityRef.current = missingActivity;
+    if (missingActivity) void fetchRecentConversationsPage(0, false, Math.max(40, recentConversations.length + 1));
+  }, [recentFeedOpen, missingActivity, isRecentConversationsLoading, isLoadingMoreRecentConversations,
+    recentConversationsError, fetchRecentConversationsPage, reloadRecentConversations, recentConversations.length]);
 
   useEffect(() => {
     if (searchMode !== 'archived') {
@@ -1145,14 +1180,12 @@ export function useSidebarController({
       await Promise.all([
         Promise.resolve(onRefresh()),
         fetchArchivedSessions(),
-        searchMode === 'conversations'
-          ? fetchRecentConversationsPage(0, false)
-          : Promise.resolve(),
+        searchMode === 'conversations' ? reloadRecentConversations() : Promise.resolve(),
       ]);
     } finally {
       setIsRefreshing(false);
     }
-  }, [fetchArchivedSessions, fetchRecentConversationsPage, onRefresh, searchMode]);
+  }, [fetchArchivedSessions, reloadRecentConversations, onRefresh, searchMode]);
 
   const updateSessionSummary = useCallback(
     // `_projectId` and `_provider` are preserved for compatibility with

@@ -2,12 +2,30 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { expect, test } from 'vitest';
 
-import { CpolarSitesButton } from '@/modules/cpolar-sites';
+import { CpolarSitesButton, LabStudioButton } from '@/modules/cpolar-sites';
 
 function CurrentLocation() {
   const { pathname } = useLocation();
   return <span data-testid="current-path">{pathname}</span>;
 }
+
+test.each([true, false])('opens the Lab Studio shortcut directly over the current chat (compact=%s)', (compact) => {
+  render(<MemoryRouter basename="/cloudcli" initialEntries={['/cloudcli/session/current']}>
+    <LabStudioButton label="工作台" compact={compact} /><CurrentLocation />
+  </MemoryRouter>);
+  const button = screen.getByRole('button', { name: '工作台' });
+  expect(screen.queryByTitle('Lab Studio')).toBeNull();
+  fireEvent.click(button);
+  expect(screen.queryByRole('searchbox')).toBeNull();
+  const frame = screen.getByTitle('Lab Studio');
+  expect(frame.getAttribute('src')).toBe('https://workspace.example.invalid/');
+  expect(frame.getAttribute('sandbox')).toContain('allow-popups');
+  expect(screen.getByRole('link', { name: '在新标签页打开工作台' }).getAttribute('href')).toBe(frame.getAttribute('src'));
+  fireEvent.click(screen.getByRole('button', { name: '关闭站点' }));
+  expect(screen.queryByTitle('Lab Studio')).toBeNull();
+  expect(screen.getByTestId('current-path').textContent).toBe('/session/current');
+  expect(button.getAttribute('aria-expanded')).toBe('false');
+});
 
 test('both sidebar layouts open and close the directory on the current session', () => {
   render(
@@ -43,6 +61,7 @@ test('site buttons open an inline frame and keep the CloudCLI session underneath
   fireEvent.click(screen.getByRole('button', { name: /^KEV GUI/ }));
   const frame = screen.getByTitle(/^KEV GUI/);
   expect(frame.getAttribute('src')).toBe('https://tools.example.invalid/');
+  expect(frame.getAttribute('sandbox')).not.toContain('allow-popups');
   expect(screen.getByTestId('current-path').textContent).toBe('/session/current');
   fireEvent.click(screen.getByRole('button', { name: '重新加载站点' }));
   expect(screen.getByTitle(/^KEV GUI/)).not.toBe(frame);

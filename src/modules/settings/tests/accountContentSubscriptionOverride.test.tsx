@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 
-import '@/modules/i18n';
+import { i18n } from '@/modules/i18n';
 import AccountContent from '@/modules/settings/tabs/agents-settings/sections/content/AccountContent';
 import type { ProviderAuthStatus } from '@/shared/types';
+
+beforeAll(async () => { await i18n.loadNamespaces(['common', 'settings']); });
 
 // Issue #568: Claude Code prefers ANTHROPIC_API_KEY over the `claude /login`
 // subscription without saying so. The account panel has to make the bypass

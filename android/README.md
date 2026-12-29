@@ -1,4 +1,4 @@
-# CloudCLI Android 0.9.19
+# CloudCLI Android 0.9.21
 
 Android 8.0+ 的本地安装测试版，使用 Android 系统 WebView 连接已有 CloudCLI 服务。Claude/Codex 和项目文件仍在服务器运行。首次启动填写手机可访问的完整网址，例如 `https://example.com/cloudcli/`，然后使用现有网页账号登录。`localhost` 指手机本身；访问本机服务器时使用电脑的局域网地址或既有远程访问地址。
 
@@ -76,7 +76,15 @@ export ANDROID_SDK_ROOT=/path/to/Android/Sdk
 
 语音实现参考：[Android RecognizerIntent](https://developer.android.com/reference/android/speech/RecognizerIntent)、[Web Speech API](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)。
 
+## 启动与动效
+
+0.9.21（版本码 34）统一了原生开屏、服务器列表、连接提示与工作台的浅色和深色灰阶。服务器状态与高负载提醒保留提示色。
+
+0.9.20（版本码 33）从桌面冷启动时，终端图标会缩到「我的服务器」左上角。进入工作台后，网页使用同一图标衔接身份检查和项目加载。通知直达和恢复已打开的页面时跳过自定义开屏。系统关闭动画时，原生端直接显示列表。网页端跟随浏览器的「减少动态效果」偏好。
+
 ## 手机验收
+
+分别在 Android 8–11、12 及以上版本检查浅色和深色冷启动、通知直达、后台恢复及关闭系统动画。确认图标落在左上角、列表可立即点击，旋转后无残影。
 
 1. 安装 APK，输入完整服务地址，确认登录、切换项目和流式聊天。
 2. 弹出/收起键盘，切换横竖屏，确认输入区、抽屉和滚动位置。

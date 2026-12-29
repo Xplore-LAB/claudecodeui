@@ -431,6 +431,9 @@ import json, os, sys, tty
 tty.setraw(0)
 with open('launches', 'a') as file:
     file.write(json.dumps(sys.argv[1:]) + '\\n')
+os.write(1, b'This conversation is open in another app: r to retry')
+assert os.read(0, 1) == b'r'
+os.write(1, b'\x1b[2J\x1b[H')
 os.write(1, '\\x1b[?2004h› '.encode('utf-8'))
 buffer = b''
 while not buffer.endswith(b'\\r'):

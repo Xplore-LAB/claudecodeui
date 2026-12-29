@@ -3,11 +3,11 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
-  TouchEvent as ReactTouchEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useProjectSidebarState } from '@/modules/project-workspace/context/ProjectsStateContext';
+import { useSidebarSwipe } from '@/modules/project-workspace/hooks/useSidebarSwipe';
 import { useBrowserUseEnabled } from '@/modules/browser-use';
 import WorkspaceTabs from '@/modules/project-workspace/WorkspaceTabs';
 import { Sidebar } from '@/modules/sidebar';
@@ -40,17 +40,22 @@ function ProjectSidebarRegion({
   const handleCloseMobileSidebar = useCallback(() => {
     setSidebarOpen(false);
   }, [setSidebarOpen]);
+  const panelRef = useSidebarSwipe(isMobile && sidebarOpen, handleCloseMobileSidebar);
 
   const handleBackdropClick = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     setSidebarOpen(false);
   }, [setSidebarOpen]);
 
-  const handleBackdropTouch = useCallback((event: ReactTouchEvent<HTMLButtonElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    setSidebarOpen(false);
-  }, [setSidebarOpen]);
+  useEffect(() => {
+    if (!isMobile || !sidebarOpen) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('[role="dialog"],[role="menu"],.workspace-touch-sidebar details[open]')) return;
+      handleCloseMobileSidebar();
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [isMobile, sidebarOpen, handleCloseMobileSidebar]);
 
   // Sidebar resizing (desktop only). Pointer capture keeps the drag alive when
   // the cursor leaves the 4px handle, and the width is only written to storage
@@ -166,19 +171,19 @@ function ProjectSidebarRegion({
 
   return (
     <div
-      className={`workspace-touch-sidebar absolute inset-0 z-50 flex transition-[opacity,visibility] duration-150 ease-out ${
-        sidebarOpen ? 'visible opacity-100' : 'workspace-touch-sidebar-closed invisible opacity-0'
+      className={`workspace-touch-sidebar absolute inset-0 z-50 flex transition-[visibility] duration-[160ms] ${
+        sidebarOpen ? 'visible' : 'workspace-touch-sidebar-closed invisible'
       }`}
     >
       <button
-        className="workspace-touch-sidebar-backdrop fixed inset-0 bg-background/60 backdrop-blur-sm transition-opacity duration-150 ease-out"
+        className="workspace-touch-sidebar-backdrop fixed inset-0 bg-black/25 transition-opacity duration-150 ease-out"
         data-press-motion="none"
         onClick={handleBackdropClick}
-        onTouchStart={handleBackdropTouch}
         aria-label={t('versionUpdate.ariaLabels.closeSidebar')}
       />
       <div
-        className={`workspace-touch-sidebar-panel relative h-full min-h-0 w-[85vw] max-w-sm transform border-r border-border/40 bg-card pb-safe-area-inset-bottom pt-[env(safe-area-inset-top)] transition-transform duration-150 ease-out sm:w-80 ${
+        ref={panelRef}
+        className={`workspace-touch-sidebar-panel relative h-full min-h-0 w-[calc(100vw-44px)] max-w-sm transform border-r border-border/40 bg-card pt-[env(safe-area-inset-top)] transition-transform duration-150 ease-out sm:w-80 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
         onClick={(event) => event.stopPropagation()}

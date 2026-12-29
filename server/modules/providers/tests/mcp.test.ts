@@ -313,7 +313,7 @@ test('providerMcpService global adder writes to all providers and rejects unsupp
       workspacePath,
     });
 
-    assert.equal(globalResult.length, 4);
+    assert.deepEqual(globalResult.map(entry => entry.provider), ['claude', 'codex', 'cursor', 'opencode']);
     assert.ok(globalResult.every((entry) => entry.created === true));
 
     const claudeProject = await readJson(path.join(workspacePath, '.mcp.json'));
@@ -327,6 +327,12 @@ test('providerMcpService global adder writes to all providers and rejects unsupp
 
     const cursorProject = await readJson(path.join(workspacePath, '.cursor', 'mcp.json'));
     assert.ok((cursorProject.mcpServers as Record<string, unknown>)['global-http']);
+
+    const removed = await providerMcpService.removeMcpServerFromAllProviders({
+      name: 'global-http', scope: 'project', workspacePath,
+    });
+    assert.deepEqual(removed.map(entry => entry.provider), globalResult.map(entry => entry.provider));
+    assert.ok(removed.every(entry => entry.removed));
 
     await assert.rejects(
       providerMcpService.addMcpServerToAllProviders({

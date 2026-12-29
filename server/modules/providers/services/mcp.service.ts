@@ -3,6 +3,11 @@ import type { LLMProvider, McpScope, ProviderMcpServer, UpsertProviderMcpServerI
 import { AppError } from '@/shared/utils.js';
 
 
+// ACP agents own their MCP configuration remotely and cannot accept local edits.
+function localMcpProviders() {
+  return providerRegistry.listProviders().filter(provider => provider.id !== 'acp');
+}
+
 export const providerMcpService = {
   /**
    * Lists MCP servers for one provider grouped by supported scopes.
@@ -50,7 +55,7 @@ export const providerMcpService = {
   },
 
   /**
-   * Adds one HTTP/stdio MCP server to every provider.
+   * Adds one HTTP/stdio MCP server to every locally configurable provider.
    */
   async addMcpServerToAllProviders(
     input: Omit<UpsertProviderMcpServerInput, 'scope'> & { scope?: Exclude<McpScope, 'local'> },
@@ -64,7 +69,7 @@ export const providerMcpService = {
 
     const scope = input.scope ?? 'project';
     const results: Array<{ provider: LLMProvider; created: boolean; error?: string }> = [];
-    const providers = providerRegistry.listProviders();
+    const providers = localMcpProviders();
     for (const provider of providers) {
       try {
         await provider.mcp.upsertServer({ ...input, scope });
@@ -82,7 +87,7 @@ export const providerMcpService = {
   },
 
   /**
-   * Removes one MCP server from every provider. Mirrors `addMcpServerToAllProviders`
+   * Removes one MCP server from every locally configurable provider. Mirrors `addMcpServerToAllProviders`
    * by iterating the live provider registry, so callers stay in sync with which
    * providers exist instead of maintaining their own provider list.
    */
@@ -90,7 +95,7 @@ export const providerMcpService = {
     input: { name: string; scope?: McpScope; workspacePath?: string },
   ): Promise<Array<{ provider: LLMProvider; removed: boolean; error?: string }>> {
     const results: Array<{ provider: LLMProvider; removed: boolean; error?: string }> = [];
-    const providers = providerRegistry.listProviders();
+    const providers = localMcpProviders();
     for (const provider of providers) {
       try {
         const result = await provider.mcp.removeServer(input);

@@ -1,3 +1,5 @@
+import { xploreReleaseUrl } from '@/shared/utils.js';
+
 type SystemUpdateCommandResult = {
   exitCode: number | null;
   output: string;
@@ -5,6 +7,7 @@ type SystemUpdateCommandResult = {
 };
 
 type SystemUpdateDependencies = {
+  appVersion: string | null;
   appRoot: string;
   homeDirectory: string;
   installMode: 'git' | 'npm';
@@ -29,6 +32,14 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
   return {
     /** Selects and executes the correct update workflow for this installation. */
     async updateSystem() {
+      const releaseUrl = xploreReleaseUrl(dependencies.appVersion);
+      if (releaseUrl) {
+        return {
+          success: false as const,
+          releaseUrl,
+          error: 'Install the Xplore Web release from ' + releaseUrl,
+        };
+      }
       const updateCommand = dependencies.isPlatform
         ? 'npm run update:platform'
         : dependencies.installMode === 'git'

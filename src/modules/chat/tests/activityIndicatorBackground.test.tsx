@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 
 import { render, screen } from '@testing-library/react';
 import React from 'react';
-import { test, vi } from 'vitest';
+import { beforeAll, test, vi } from 'vitest';
 
-import '@/modules/i18n';
+import { i18n } from '@/modules/i18n';
 import ActivityIndicator from '@/modules/chat/composer/ActivityIndicator';
 import type { BackgroundTaskSummary, SessionActivity } from '@/shared/types';
+
+beforeAll(async () => { await i18n.loadNamespaces(['common', 'chat']); });
 
 /**
  * The pill above the composer used to vanish at the turn's `complete` even

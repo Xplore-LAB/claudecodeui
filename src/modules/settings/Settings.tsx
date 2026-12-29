@@ -56,6 +56,9 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
     claudePermissions,
     setClaudePermissions,
     notificationPreferences,
+    notificationStatus,
+    loadNotifications,
+    syncNotificationChannel,
     setNotificationPreferences,
     cursorPermissions,
     setCursorPermissions,
@@ -86,9 +89,7 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
     try {
       const result = await readApiJson<{ preferences: NotificationPreferencesState }>(await api.settings.notificationPreferences());
       const channel = isAndroid ? 'android' : 'webPush';
-      setNotificationPreferences({ ...notificationPreferences,
-        channels: { ...notificationPreferences.channels, [channel]: result.preferences.channels[channel] === true },
-      });
+      syncNotificationChannel(channel, result.preferences.channels[channel] === true);
     } catch { /* Endpoint setup succeeded; keep the previous account-wide value rather than disable other devices on a refresh failure. */ }
   };
 
@@ -141,6 +142,16 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
     });
   };
 
+  const panelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!isOpen) return;
+    const previous = document.activeElement;
+    panelRef.current?.querySelector('button')?.focus({ preventScroll: true });
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, [isOpen]);
+
   // Escape closes Settings, matching the other modals in the app. Layers that open
   // on top of it — nested modals, dropdown menus — mark themselves with
   // `data-escape-layer` and get the Escape first, so dismissing a menu never also
@@ -151,10 +162,24 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || document.querySelector('[data-escape-layer]')) {
+      if (event.defaultPrevented || event.isComposing || document.querySelector('[data-escape-layer]')) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
         return;
       }
-      onClose();
+      const panel = panelRef.current;
+      if (event.key !== 'Tab' || !panel || !panel.contains(document.activeElement)) return;
+      // Skip the hidden desktop/mobile navigation and collapsed sections.
+      const controls = Array.from(panel.querySelectorAll<HTMLElement>(
+        'button, input, select, textarea, a[href], summary, [tabindex]',
+      )).filter(node => node.tabIndex >= 0 && !node.matches(':disabled') && node.getClientRects().length);
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (first && document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
     };
 
     window.addEventListener('keydown', handleKeyDown);
@@ -196,6 +221,7 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
     >
       {/* Marked as a modal dialog so layers underneath, like the code editor, leave its Escape alone. */}
       <div
+        ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label={t('title')}
@@ -205,12 +231,16 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
         <div className="flex flex-shrink-0 items-center justify-between border-b border-border px-4 py-3 md:px-5">
           <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
           <div className="flex items-center gap-2">
+            {saveStatus === 'error' && (
+              <span role="alert" className="text-xs text-destructive">{t('saveStatus.error')}</span>
+            )}
             {saveStatus === 'success' && (
               <span className="animate-in fade-in text-xs text-muted-foreground">{t('saveStatus.success')}</span>
             )}
             <Button
               variant="ghost"
               size="sm"
+              aria-label={t('common:buttons.close')}
               onClick={onClose}
               className="h-10 w-10 touch-manipulation p-0 text-muted-foreground hover:text-foreground active:bg-accent/50"
             >
@@ -224,8 +254,8 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
           <SettingsSidebar activeTab={activeTab} onChange={setActiveTab} />
 
           {/* Content */}
-          <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
-            <div key={activeTab} className="settings-content-enter min-w-0 space-y-6 overflow-x-hidden p-4 pb-safe-area-inset-bottom md:space-y-8 md:p-6">
+          <main key={activeTab} className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
+            <div className="settings-content-enter min-w-0 space-y-6 overflow-x-hidden p-4 pb-safe-area-inset-bottom md:space-y-8 md:p-6">
               {activeTab === 'appearance' && (
                 <AppearanceSettingsTab
                   projectSortOrder={projectSortOrder}
@@ -260,7 +290,16 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
 
               {activeTab === 'browser' && <BrowserUseSettingsTab />}
 
-              {activeTab === 'notifications' && (
+              {activeTab === 'notifications' && notificationStatus === 'loading' && (
+                <p role="status">{t('common:status.loading')}</p>
+              )}
+              {activeTab === 'notifications' && notificationStatus === 'error' && (
+                <div role="alert" className="space-y-3">
+                  <p>{t('notifications.unavailable')}</p>
+                  <Button variant="outline" onClick={() => void loadNotifications()}>{t('common:buttons.retry')}</Button>
+                </div>
+              )}
+              {activeTab === 'notifications' && notificationStatus === 'ready' && (
                 <NotificationsSettingsTab
                   notificationPreferences={notificationPreferences}
                   onNotificationPreferencesChange={setNotificationPreferences}

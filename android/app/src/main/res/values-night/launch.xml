@@ -1,0 +1,11 @@
+<resources>
+    <color name="launchSurface">#202020</color>
+    <color name="surfaceCard">#2F2F2F</color>
+    <color name="surfaceSelected">#353535</color>
+    <color name="surfaceInset">#3F3F3F</color>
+    <color name="ink">#F2F2F2</color>
+    <color name="inkMuted">#B4B4B4</color>
+    <color name="action">#F5F5F5</color>
+    <color name="outline">#474747</color>
+    <color name="ripple">#28FFFFFF</color>
+</resources>

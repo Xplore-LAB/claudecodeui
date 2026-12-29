@@ -10,6 +10,7 @@ function createDependencies(
 ): SystemUpdateDependencies {
   return {
     appRoot: '/app/cloudcli',
+    appVersion: '1.37.4',
     homeDirectory: '/home/cloudcli',
     installMode: 'git',
     isPlatform: false,
@@ -20,6 +21,24 @@ function createDependencies(
     ...overrides,
   };
 }
+
+test('older clients cannot replace an Xplore install using the upstream updater', async () => {
+  for (const installMode of ['git', 'npm'] as const) {
+    let invoked = false;
+    const service = createSystemUpdateService(createDependencies({
+      appVersion: '1.37.4-xplore.2',
+      installMode,
+      runShellCommand: async () => {
+        invoked = true;
+        throw new Error('unexpected shell command');
+      },
+    }));
+    const result = await service.updateSystem();
+    assert.equal(invoked, false);
+    assert.equal(result.success, false);
+    assert.equal(result.releaseUrl, 'https://github.com/Xplore-LAB/claudecodeui/releases/latest');
+  }
+});
 
 test('git installations update from the application root', async () => {
   const calls: unknown[][] = [];

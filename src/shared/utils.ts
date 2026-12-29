@@ -2,8 +2,47 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import type { TFunction } from 'i18next';
 
-import type { Project, ProjectSession, QuickSettingsTab, RecentConversationListItem, SlashCommand } from '@/shared/types';
-import { CHAT_INLINE_TEXT_BYTES, MAX_CHAT_DRAFT_BYTES } from '@/shared/constants';
+import type { Project, ProjectSession, QuickSettingsTab, RecentConversationListItem, ReleaseInfo, SlashCommand } from '@/shared/types';
+import { CHAT_INLINE_TEXT_BYTES, MAX_CHAT_DRAFT_BYTES, XPLORE_RELEASES_URL } from '@/shared/constants';
+
+//----------------- XPLORE RELEASES ------------
+
+/** Only stable Xplore Web versions are comparable. The fourth number is the fork revision. */
+function xploreParts(version: string): number[] | null {
+  if (!/^\d+\.\d+\.\d+-xplore\.\d+$/.test(version)) return null;
+  const numbers = version.replace('-xplore.', '.').split('.').map(Number);
+  return numbers.every(Number.isSafeInteger) ? numbers : null;
+}
+
+/** Compare the base version first, then the numeric Xplore revision, including double digits. */
+export function newerXploreVersion(candidate: string, installed: string): boolean {
+  const next = xploreParts(candidate);
+  const current = xploreParts(installed);
+  if (!next || !current) return false;
+  const difference = next.findIndex((part, index) => part !== current[index]);
+  return difference >= 0 && next[difference] > current[difference];
+}
+
+/** Build links locally and ignore drafts, upstream tags and unfinished or Android-only releases. */
+export function parseXploreRelease(data: unknown): ReleaseInfo | null {
+  if (!data || typeof data !== 'object') return null;
+  const raw = data as Record<string, unknown>;
+  if (raw.draft !== false || raw.prerelease !== false || typeof raw.tag_name !== 'string') return null;
+  const version = raw.tag_name.slice(1);
+  if (!raw.tag_name.startsWith('v') || !xploreParts(version) || !Array.isArray(raw.assets)) return null;
+  const files = raw.assets.map(file => file?.name);
+  if (!files.includes('CloudCLI-' + version + '-web.tar.gz') || !files.includes('SHA256SUMS')) return null;
+  return {
+    version,
+    title: typeof raw.name === 'string' ? raw.name.slice(0, 200) : raw.tag_name,
+    body: typeof raw.body === 'string' ? raw.body.slice(0, 12000) : '',
+    htmlUrl: XPLORE_RELEASES_URL + '/tag/' + raw.tag_name,
+    publishedAt: typeof raw.published_at === 'string' ? raw.published_at : '',
+  };
+}
+
+// ---------------------------
+
 
 //----------------- CHAT TEXT ATTACHMENTS ------------
 

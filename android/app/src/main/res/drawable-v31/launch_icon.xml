@@ -1,0 +1,3 @@
+<!-- Center a 96dp terminal in the system's 288dp splash icon. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/terminal_mark" android:inset="33.333%" />

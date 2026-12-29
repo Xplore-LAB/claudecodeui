@@ -204,3 +204,47 @@ test('two edits in one batch both survive', async () => {
   assert.equal(result.current.codeEditorSettings.fontSize, '20');
   assert.equal(result.current.codeEditorSettings.wordWrap, true);
 });
+
+test('failed notification reads and unrelated edits cannot write default channels; edits survive an immediate close', async () => {
+  const { api } = await import('@/shared/api');
+  const save = vi.spyOn(api.settings, 'saveNotificationPreferences').mockClear();
+  const { result, unmount } = await renderSettings();
+  await waitFor(() => assert.equal(result.current.notificationStatus, 'error'));
+  act(() => {
+    result.current.setProjectSortOrder('date');
+    result.current.setNotificationPreferences(result.current.notificationPreferences);
+  });
+  unmount();
+  const stored = JSON.parse(localStorage.getItem(MIRROR_STORAGE_KEY) ?? '{}');
+  assert.equal(stored.projectSortOrder, 'date');
+  assert.equal(stored.claudePermissions, undefined);
+  assert.equal(save.mock.calls.length, 0);
+});
+
+test('a retry reads server settings without a write and rapid notification edits save in order after close', async () => {
+  const { api } = await import('@/shared/api');
+  const save = vi.spyOn(api.settings, 'saveNotificationPreferences').mockClear();
+  const read = vi.spyOn(api.settings, 'notificationPreferences');
+  const { result, unmount } = await renderSettings();
+  await waitFor(() => assert.equal(result.current.notificationStatus, 'error'));
+  read.mockResolvedValueOnce(new Response(JSON.stringify({
+    success: true, preferences: { channels: { sound: false, android: true }, events: { stop: false } },
+  })));
+  await act(() => result.current.loadNotifications());
+  assert.equal(result.current.notificationStatus, 'ready');
+  const original = result.current.notificationPreferences;
+  assert.equal(original.channels.android, true);
+  assert.equal(save.mock.calls.length, 0);
+  let finish!: () => void;
+  save.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(new Response('{}')); }));
+  const first = { ...original, events: { ...original.events, stop: true } };
+  const second = { ...first, channels: { ...first.channels, sound: true } };
+  await act(async () => {
+    result.current.setNotificationPreferences(first);
+    result.current.setNotificationPreferences(second);
+  });
+  unmount();
+  assert.deepEqual(save.mock.calls, [[first]]);
+  await act(async () => { finish(); });
+  assert.deepEqual(save.mock.calls, [[first], [second]]);
+});

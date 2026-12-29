@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownIcon } from 'lucide-react';
 
@@ -6,6 +6,7 @@ import { DshGoComposerActions, DshGoComposerStrip, DshGoPlacementActions } from 
 import { useTasksSettings } from '@/modules/task-master';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import { WorkspacePdfPreviewProvider } from '@/modules/paper-library';
+import { draftSaveFailed, retryDraftSave, subscribeToChatDrafts } from '@/shared/chatDrafts';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import PermissionContext from '@/modules/chat/context/PermissionContext';
 import CodexAccountSwitch from '@/modules/chat/composer/CodexAccountSwitch';
@@ -166,6 +167,7 @@ function ChatInterface({
     hasMoreMessages,
     totalMessages,
     isUserScrolledUp,
+    readingHistory,
     setIsUserScrolledUp,
     tokenBudget,
     setTokenBudget,
@@ -393,24 +395,19 @@ function ChatInterface({
   }, [isActive, currentSessionId, researchDraft, insertComposerText, onResearchDraftInserted]);
 
   useEffect(() => {
-    if (!canAbortSession) {
-      return;
-    }
+    if (!isActive || !canAbortSession) return;
 
     const handleGlobalEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented) {
-        return;
-      }
-
+      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing) return;
+      // Escape belongs to the foreground layer before it can interrupt a running turn.
+      if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"], [data-escape-layer], .workspace-touch-sidebar.visible, details[open] > summary[aria-label], [aria-expanded="true"][aria-haspopup]')) return;
       event.preventDefault();
       handleAbortSession();
     };
 
-    document.addEventListener('keydown', handleGlobalEscape, { capture: true });
-    return () => {
-      document.removeEventListener('keydown', handleGlobalEscape, { capture: true });
-    };
-  }, [canAbortSession, handleAbortSession]);
+    window.addEventListener('keydown', handleGlobalEscape);
+    return () => window.removeEventListener('keydown', handleGlobalEscape);
+  }, [isActive, canAbortSession, handleAbortSession]);
 
   /**
    * Branches the conversation into a new session that ends at this message,
@@ -498,6 +495,10 @@ function ChatInterface({
     }
   }, [currentSessionId, provider, selectProviderEffort, selectedSession?.id]);
 
+  // Subscribe only to the selected draft's save failure, independent of message delivery.
+  const saveFailed = useSyncExternalStore(subscribeToChatDrafts,
+    () => Boolean(draftScope && draftSaveFailed(draftScope)), () => false);
+
   const selectedProviderLabel =
     provider === 'acp' ? agentLabel ?? 'Agent' : provider === 'cursor'
       ? t('messageTypes.cursor')
@@ -536,7 +537,7 @@ function ChatInterface({
 
   return (
     <PermissionContext.Provider value={permissionContextValue}>
-      <div className="flex h-full min-h-0 flex-col">
+      <div className="chat-session-layout flex h-full min-h-0 flex-col">
         <MarkdownWorkspaceContext.Provider value={markdownWorkspaceValue}>
           <TranscriptSessionContext.Provider value={transcriptSessionValue}>
             <IntelligentReplyDraftContext.Provider value={appendTranscriptDraft}>
@@ -622,7 +623,9 @@ function ChatInterface({
           </TranscriptSessionContext.Provider>
         </MarkdownWorkspaceContext.Provider>
 
-        <div className="relative flex-shrink-0">
+        <div className="chat-input-dock relative flex-shrink-0"
+          data-reading={readingHistory && !editingAnchorId && !input && !attachedFiles.length
+            && !terminalComposer.composerProps.hasPendingAttachments && !queuedDraft && !pendingPermissionRequests.length}>
           {isUserScrolledUp && chatMessages.length > 0 && !showingQuestionContext && (
             <div className="pointer-events-none absolute -top-11 left-0 right-0 z-20 flex justify-center">
               <button
@@ -654,6 +657,12 @@ function ChatInterface({
             replaceDraft: replaceComposerDraft,
           } : undefined}
           statusExtras={isActive && <>
+            {saveFailed && draftScope && <div role="status" className="flex w-full items-center justify-between gap-2 px-1 text-xs text-amber-700 dark:text-amber-400">
+              {t('terminalChat.saveFailed', { defaultValue: 'Draft not synced' })}
+              <button type="button" className="min-h-9 px-2 font-medium underline" onClick={() => retryDraftSave(draftScope)}>
+                {t('terminalChat.retrySave', { defaultValue: 'Retry save' })}
+              </button>
+            </div>}
             <DshGoComposerStrip sessionId={currentSessionId || selectedSession?.id} />
             {!editingAnchorId && <DshGoPlacementActions key={currentSessionId || selectedSession?.id || 'new'} surface="composer.tools"
               sessionId={currentSessionId || selectedSession?.id} draft={input} hidden={isProcessing} />}

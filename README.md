@@ -4,6 +4,14 @@
  <p>A desktop and mobile UI for <a href="https://docs.anthropic.com/en/docs/claude-code">Claude Code</a>, <a href="https://docs.cursor.com/en/cli/overview">Cursor CLI</a>, and <a href="https://developers.openai.com/codex">Codex</a>.<br>Use it locally or remotely to view your active projects and sessions from everywhere.</p>
 </div>
 
+### CloudCLI Xplore releases
+
+Use the [Xplore release page](https://github.com/Xplore-LAB/claudecodeui/releases/latest) for this fork. Verify the Web archive against SHA256SUMS, extract it to a new directory, run npm ci with Node.js 22 or later, then start it with npm run server. For an existing installation, keep the original folder and back up the database and configuration before switching. Reuse the same OS account and data paths. Rebuild the Web client with the existing VITE_BASE_PATH for subpath deployments.
+
+Settings → About checks for stable Xplore Web releases. The update command shows the release page. Installing the upstream npm package can replace this fork.
+
+On supported self-hosted systems, start the server with CLOUDCLI_HOST_PANEL=1 to enable the owner-only resource center. Refresh the page after restarting. No client rebuild is required. Remote desktop and external tools require local configuration.
+
 ### Paper figure · 论文绘图
 
 > 用 $paperbanana 画论文图。复现时按原图锁定版式、标注和连线，原创时按顶会论文的设计深度展现原理。先交付高清 PNG，等我确认无误后，再按确认稿制作可编辑 PPTX。

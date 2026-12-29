@@ -9,7 +9,7 @@ import {
 } from '@/shared/codeEditorSettings';
 import {
   readUserPreference,
-  writeUserPreferences,
+  writeUserPreference,
 } from '@/shared/userSettings';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
 import type { AgentProvider, ClaudePermissionsState, CodeEditorSettingsState, CodexPermissionMode, CursorPermissionsState, NotificationPreferencesState, ProjectSortOrder, SettingsMainTab } from '@/shared/types';
@@ -54,7 +54,7 @@ type NotificationPreferencesResponse = {
 
 type ActiveLoginProvider = AgentProvider | '';
 
-const KNOWN_MAIN_TABS: SettingsMainTab[] = ['agents', 'agent-models', 'appearance', 'git', 'api', 'tasks', 'browser', 'notifications', 'plugins', 'about'];
+const KNOWN_MAIN_TABS: SettingsMainTab[] = ['agents', 'agent-models', 'appearance', 'git', 'api', 'voice', 'tasks', 'browser', 'notifications', 'plugins', 'about'];
 
 const normalizeMainTab = (tab: string): SettingsMainTab => {
   // Keep backwards compatibility with older callers that still pass "tools".
@@ -122,7 +122,10 @@ const normalizeNotificationPreferences = (
 
 export function useSettingsController({ isOpen, initialTab }: UseSettingsControllerArgs) {
   const { isDarkMode, toggleDarkMode } = useTheme() as ThemeContextValue;
-  const closeTimerRef = useRef<number | null>(null);
+  // An unread or failed response must never be written back as default preferences.
+  const [notificationStatus, setNotificationStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const notificationRead = useRef(0);
+  const notificationWrites = useRef(Promise.resolve());
 
   const [activeTab, setActiveTab] = useState<SettingsMainTab>(() => normalizeMainTab(initialTab));
   const [saveStatus, setSaveStatus] = useState<'success' | 'error' | null>(null);
@@ -150,7 +153,24 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     refreshProviderAuthStatuses,
   } = useProviderAuthStatus();
 
-  const loadSettings = useCallback(async () => {
+  const loadNotifications = useCallback(async () => {
+    const request = ++notificationRead.current;
+    setNotificationStatus('loading');
+    try {
+      await notificationWrites.current;
+      const response = await api.settings.notificationPreferences();
+      if (!response.ok) throw new Error();
+      const data = await toResponseJson<NotificationPreferencesResponse>(response);
+      if (!data.success || !data.preferences?.channels || !data.preferences.events) throw new Error();
+      if (notificationRead.current !== request) return;
+      setNotificationPreferences(normalizeNotificationPreferences(data.preferences));
+      setNotificationStatus('ready');
+    } catch {
+      if (notificationRead.current === request) setNotificationStatus('error');
+    }
+  }, []);
+
+  const loadSettings = useCallback(() => {
     try {
       const savedClaudeSettings = readUserPreference<ClaudeSettingsStorage>('claudePermissions', {});
       setClaudePermissions({
@@ -170,27 +190,10 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
       const savedCodexSettings = readUserPreference<CodexSettingsStorage>('codexPermissions', {});
       setCodexPermissionMode(toCodexPermissionMode(savedCodexSettings.permissionMode));
 
-      try {
-        const notificationResponse = await api.settings.notificationPreferences();
-        if (notificationResponse.ok) {
-          const notificationData = await toResponseJson<NotificationPreferencesResponse>(notificationResponse);
-          if (notificationData.success && notificationData.preferences) {
-            setNotificationPreferences(normalizeNotificationPreferences(notificationData.preferences));
-          } else {
-            setNotificationPreferences(createDefaultNotificationPreferences());
-          }
-        } else {
-          setNotificationPreferences(createDefaultNotificationPreferences());
-        }
-      } catch {
-        setNotificationPreferences(createDefaultNotificationPreferences());
-      }
-
     } catch (error) {
       console.error('Error loading settings:', error);
       setClaudePermissions(createEmptyClaudePermissions());
       setCursorPermissions(createEmptyCursorPermissions());
-      setNotificationPreferences(createDefaultNotificationPreferences());
       setCodexPermissionMode('default');
       setProjectSortOrder('name');
     }
@@ -217,52 +220,25 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     })();
   }, [checkProviderAuthStatus, loginProvider]);
 
-  const saveSettings = useCallback(async () => {
+  const updateNotifications = (value: NotificationPreferencesState) => {
+    if (notificationStatus !== 'ready') return;
+    setNotificationPreferences(value);
     setSaveStatus(null);
-
-    try {
-      // One call so the whole dialog's state reaches the server as a single
-      // merge-patch rather than four racing requests.
-      writeUserPreferences({
-        claudePermissions: {
-          allowedTools: claudePermissions.allowedTools,
-          disallowedTools: claudePermissions.disallowedTools,
-          skipPermissions: claudePermissions.skipPermissions,
-        },
-        projectSortOrder,
-        cursorPermissions: {
-          allowedCommands: cursorPermissions.allowedCommands,
-          disallowedCommands: cursorPermissions.disallowedCommands,
-          skipPermissions: cursorPermissions.skipPermissions,
-        },
-        codexPermissions: {
-          permissionMode: codexPermissionMode,
-        },
-      });
-
-      const notificationResponse = await api.settings.saveNotificationPreferences(
-        notificationPreferences,
-      );
-      if (!notificationResponse.ok) {
-        throw new Error('Failed to save notification preferences');
+    // Keep fast edits in order, even when the dialog unmounts right after the click.
+    const saving = notificationWrites.current.then(async () => {
+      try {
+        const response = await api.settings.saveNotificationPreferences(value);
+        if (!response.ok) throw new Error();
+        if (notificationWrites.current === saving) setSaveStatus('success');
+      } catch {
+        if (notificationWrites.current === saving) {
+          setSaveStatus('error');
+          setNotificationStatus('error');
+        }
       }
-
-      setSaveStatus('success');
-    } catch (error) {
-      console.error('Error saving settings:', error);
-      setSaveStatus('error');
-    }
-  }, [
-    claudePermissions.allowedTools,
-    claudePermissions.disallowedTools,
-    claudePermissions.skipPermissions,
-    codexPermissionMode,
-    cursorPermissions.allowedCommands,
-    cursorPermissions.disallowedCommands,
-    cursorPermissions.skipPermissions,
-    notificationPreferences,
-    projectSortOrder,
-  ]);
+    });
+    notificationWrites.current = saving;
+  };
 
   // Persist on the user's edit rather than in an effect keyed on the settings
   // object. The effect form also ran on mount, so merely opening this dialog
@@ -289,39 +265,15 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     }
 
     setActiveTab(normalizeMainTab(initialTab));
-    void loadSettings();
+    loadSettings();
+    void loadNotifications();
     void refreshProviderAuthStatuses();
-  }, [initialTab, isOpen, loadSettings, refreshProviderAuthStatuses]);
+    return () => { notificationRead.current += 1; };
+  }, [initialTab, isOpen, loadSettings, loadNotifications, refreshProviderAuthStatuses]);
 
   useEffect(() => {
-    setNotificationSoundEnabled(notificationPreferences.channels.sound);
-  }, [notificationPreferences.channels.sound]);
-
-  // Auto-save permissions and sort order with debounce
-  const autoSaveTimerRef = useRef<number | null>(null);
-  const isInitialLoadRef = useRef(true);
-
-  useEffect(() => {
-    // Skip auto-save on initial load (settings are being loaded from the store)
-    if (isInitialLoadRef.current) {
-      isInitialLoadRef.current = false;
-      return;
-    }
-
-    if (autoSaveTimerRef.current !== null) {
-      window.clearTimeout(autoSaveTimerRef.current);
-    }
-
-    autoSaveTimerRef.current = window.setTimeout(() => {
-      saveSettings();
-    }, 500);
-
-    return () => {
-      if (autoSaveTimerRef.current !== null) {
-        window.clearTimeout(autoSaveTimerRef.current);
-      }
-    };
-  }, [saveSettings]);
+    if (notificationStatus === 'ready') setNotificationSoundEnabled(notificationPreferences.channels.sound);
+  }, [notificationPreferences.channels.sound, notificationStatus]);
 
   // Clear save status after 2 seconds
   useEffect(() => {
@@ -333,24 +285,6 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     return () => window.clearTimeout(timer);
   }, [saveStatus]);
 
-  // Reset initial load flag when settings dialog opens
-  useEffect(() => {
-    if (isOpen) {
-      isInitialLoadRef.current = true;
-    }
-  }, [isOpen]);
-
-  useEffect(() => () => {
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-    if (autoSaveTimerRef.current !== null) {
-      window.clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = null;
-    }
-  }, []);
-
   return {
     activeTab,
     setActiveTab,
@@ -358,17 +292,34 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     toggleDarkMode,
     saveStatus,
     projectSortOrder,
-    setProjectSortOrder,
+    setProjectSortOrder: (value: ProjectSortOrder) => {
+      setProjectSortOrder(value);
+      writeUserPreference('projectSortOrder', value);
+    },
     codeEditorSettings,
     updateCodeEditorSetting,
     claudePermissions,
-    setClaudePermissions,
+    setClaudePermissions: (value: ClaudePermissionsState) => {
+      setClaudePermissions(value);
+      writeUserPreference('claudePermissions', value);
+    },
     cursorPermissions,
-    setCursorPermissions,
+    setCursorPermissions: (value: CursorPermissionsState) => {
+      setCursorPermissions(value);
+      writeUserPreference('cursorPermissions', value);
+    },
     notificationPreferences,
-    setNotificationPreferences,
+    notificationStatus,
+    loadNotifications,
+    setNotificationPreferences: updateNotifications,
+    syncNotificationChannel: (channel: 'webPush' | 'android', enabled: boolean) => {
+      setNotificationPreferences(current => ({ ...current, channels: { ...current.channels, [channel]: enabled } }));
+    },
     codexPermissionMode,
-    setCodexPermissionMode,
+    setCodexPermissionMode: (value: CodexPermissionMode) => {
+      setCodexPermissionMode(value);
+      writeUserPreference('codexPermissions', { permissionMode: value });
+    },
     providerAuthStatus,
     openLoginForProvider,
     showLoginModal,

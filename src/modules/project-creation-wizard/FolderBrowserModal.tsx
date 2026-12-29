@@ -72,16 +72,28 @@ export default function FolderBrowserModal({
     [folders, showHiddenFolders],
   );
 
-  const resetNewFolderState = () => {
+  const resetNewFolderState = useCallback(() => {
     setShowNewFolderInput(false);
     setNewFolderName('');
-  };
+  }, []);
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     setError(null);
     resetNewFolderState();
     onClose();
-  };
+  }, [onClose, resetNewFolderState]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || creatingFolder) return;
+      event.preventDefault();
+      if (showNewFolderInput) resetNewFolderState();
+      else handleClose();
+    };
+    document.addEventListener('keydown', dismiss);
+    return () => document.removeEventListener('keydown', dismiss);
+  }, [isOpen, creatingFolder, showNewFolderInput, handleClose, resetNewFolderState]);
 
   const handleCreateFolder = useCallback(async () => {
     if (!newFolderName.trim()) {
@@ -101,7 +113,7 @@ export default function FolderBrowserModal({
     } finally {
       setCreatingFolder(false);
     }
-  }, [currentPath, loadFolders, newFolderName, t]);
+  }, [currentPath, loadFolders, newFolderName, resetNewFolderState, t]);
 
   const parentPath = getParentPath(currentPath);
 
@@ -111,7 +123,7 @@ export default function FolderBrowserModal({
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-lg border border-gray-200 bg-white shadow-xl dark:border-gray-700 dark:bg-gray-800">
+      <div role="dialog" aria-modal="true" data-escape-layer aria-label={t('folderBrowser.title')} className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-lg border border-gray-200 bg-white shadow-xl dark:border-gray-700 dark:bg-gray-800">
         <div className="flex items-center justify-between border-b border-gray-200 p-4 dark:border-gray-700">
           <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-100 dark:bg-blue-900/50">
@@ -144,6 +156,7 @@ export default function FolderBrowserModal({
               <Plus className="h-5 w-5" />
             </button>
             <button
+              aria-label={t('buttons.close')}
               onClick={handleClose}
               className="rounded-md p-2 text-gray-400 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-700 dark:hover:text-gray-300"
             >
@@ -162,11 +175,9 @@ export default function FolderBrowserModal({
                 placeholder={t('folderBrowser.newFolderPlaceholder')}
                 className="flex-1"
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    handleCreateFolder();
-                  }
-                  if (event.key === 'Escape') {
-                    resetNewFolderState();
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing && !creatingFolder) {
+                    event.preventDefault();
+                    void handleCreateFolder();
                   }
                 }}
                 autoFocus

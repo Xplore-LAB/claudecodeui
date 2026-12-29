@@ -50,6 +50,12 @@ export const CLOUDCLI_WORDMARK_FONT_FAMILY =
 
 //----------------- APPLICATION VERSION ------------
 
+/** Source of stable, public Xplore Web releases for this distribution. */
+export const XPLORE_REPOSITORY = 'Xplore-LAB/claudecodeui';
+
+/** Shared release destination for the sidebar and About screen. */
+export const XPLORE_RELEASES_URL = 'https://github.com/' + XPLORE_REPOSITORY + '/releases';
+
 /**
  * Version of the installed package, baked into the client bundle at build time.
  * Compare it with the version reported by `/health` to detect a package that was

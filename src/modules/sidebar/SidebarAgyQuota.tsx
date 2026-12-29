@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { ChevronUp, RefreshCw } from 'lucide-react';
 
+import { PopupDetails } from '@/shared/ui';
 import { api, readApiJson } from '@/shared/api';
 
 type AgyQuotaBucket = {
@@ -127,7 +128,7 @@ export default function SidebarAgyQuota() {
   }
 
   return (
-    <details className="group relative mb-1 text-xs">
+    <PopupDetails className="group relative mb-1 text-xs">
       <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 rounded-lg px-2 hover:bg-accent [&::-webkit-details-marker]:hidden">
         <span className="min-w-0 flex-1 truncate font-medium text-foreground">{t('agyQuota.title')}</span>
         {summaryEntry && (
@@ -161,6 +162,6 @@ export default function SidebarAgyQuota() {
           </div>
         ))}
       </div>
-    </details>
+    </PopupDetails>
   );
 }

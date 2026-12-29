@@ -17,7 +17,8 @@ function readNotes(data: unknown): Record<string, Note> {
 }
 
 export function useDshGoTurnNotes(sessionId?: string | null) {
-  const { i18n } = useTranslation('settings');
+  // The chat transcript only needs the locale, not the settings translation bundle.
+  const { i18n } = useTranslation('common');
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const [state, setState] = useState<{ sessionId: string; feeds: Feed[]; data: Record<string, FeedData> }>();
 

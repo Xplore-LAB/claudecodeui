@@ -137,3 +137,45 @@ test('a Codex completion with a native error is failed rather than completed', a
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('a sidebar preview only follows visible Codex updates within one live turn', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'terminal-progress-'));
+  const file = path.join(root, 'turn.jsonl');
+  const input = { provider: 'codex', jsonlPath: file, terminalActive: true, submittedAt: null };
+  const append = (text: string, phase = 'commentary', role = 'assistant', type = 'output_text') => appendFile(file,
+    JSON.stringify({ type: 'response_item', timestamp: at(2),
+      payload: { type: 'message', role, phase, content: [{ type, text }] } }) + '\n');
+  const preview = async () => (await readTerminalActivity(input)).progress;
+  try {
+    await writeFile(file, codex('task_started', 1));
+    await append('Do not use this prompt', 'commentary', 'user');
+    await append('Not visible', 'analysis');
+    await append('Not visible either', 'commentary', 'assistant', 'input_text');
+    assert.equal(await preview(), undefined);
+    const summary = '正在核对手机侧栏的标题和摘要。';
+    await append('**' + summary + '** 下一步再检查菜单。');
+    await appendFile(file, JSON.stringify({ type: 'response_item', timestamp: at(3),
+      payload: { type: 'function_call_output', output: 'No tool output' } }) + '\n');
+    assert.equal(await preview(), summary);
+    await appendFile(file, codex('request_user_input', 4));
+    assert.equal(await preview(), summary);
+    assert.equal((await readTerminalActivity({ ...input, terminalActive: false })).progress, undefined);
+    assert.equal((await readTerminalActivity({ ...input, submittedAt: Date.parse(at(5)) })).progress, undefined);
+    await appendFile(file, codex('task_complete', 6) + codex('task_started', 7));
+    assert.equal(await preview(), undefined);
+    for (const unsafe of ['密码是 1234', '查看 /private/doc', 'Bearer abc', 'name@example.com', 'sk-demo-value', '<tool_call>', '127.0.0.1']) {
+      await append('正在编辑');
+      await append(unsafe);
+      assert.equal(await preview(), undefined);
+    }
+    await append('进'.repeat(120));
+    assert.equal((await preview())?.length, 72);
+    await appendFile(file, codex('turn_aborted', 8));
+    assert.equal(await preview(), undefined);
+    await append('正在排查中断问题');
+    await append('最终答复', 'final_answer');
+    assert.equal(await preview(), undefined);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

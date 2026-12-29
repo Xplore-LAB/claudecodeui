@@ -1,6 +1,11 @@
 package ai.cloudcli.mobile;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.AnimatorSet;
+import android.app.Activity;
+import android.os.Build;
+import android.widget.ImageView;
 import android.animation.ObjectAnimator;
 import android.animation.StateListAnimator;
 import android.animation.ValueAnimator;
@@ -28,6 +33,69 @@ final class Motion {
     }
 
     private Motion() {}
+
+    // Move the launch mark into its permanent slot without delaying the first frame
+    // or putting a touch target above the server list. Never animate a restored task.
+    static void launch(Activity activity, ViewGroup root, ImageView mark, int surface) {
+        if (!ValueAnimator.areAnimatorsEnabled()) return;
+        Runnable reveal = () -> {
+            if (!mark.isShown() || !root.isAttachedToWindow() || mark.getWidth() == 0) return;
+            int[] from = new int[2], to = new int[2];
+            root.getLocationInWindow(from);
+            mark.getLocationInWindow(to);
+            int size = Math.round(96 * root.getResources().getDisplayMetrics().density);
+            float x = (root.getWidth() - size) / 2f;
+            float y = (root.getHeight() - size) / 2f;
+            float dx = to[0] - from[0] + (mark.getWidth() - size) / 2f - x;
+            float dy = to[1] - from[1] + (mark.getHeight() - size) / 2f - y;
+            ImageView icon = new ImageView(activity);
+            icon.setImageResource(R.drawable.terminal_mark);
+            icon.layout(0, 0, size, size);
+            icon.setX(x);
+            icon.setY(y);
+            // View overlays draw all drawables after all views. Use a view for the backdrop.
+            View background = new View(activity);
+            background.setBackgroundColor(surface);
+            background.layout(0, 0, root.getWidth(), root.getHeight());
+            root.getOverlay().add(background);
+            root.getOverlay().add(icon);
+            mark.setAlpha(0f);
+            ValueAnimator animation = ValueAnimator.ofFloat(0f, 1f);
+            animation.setDuration(320);
+            animation.setInterpolator(new PathInterpolator(0.35f, 0f, 0.18f, 1f));
+            animation.addUpdateListener(a -> {
+                float progress = (float) a.getAnimatedValue();
+                float scale = 1 - progress * (1 - (float) mark.getWidth() / size);
+                icon.setScaleX(scale);
+                icon.setScaleY(scale);
+                icon.setX(x + progress * dx);
+                icon.setY(y + progress * dy);
+                background.setAlpha(Math.max(0f, 1 - 1.35f * progress));
+            });
+            animation.addListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator a) {
+                    mark.setAlpha(1f);
+                    root.getOverlay().remove(icon);
+                    root.getOverlay().remove(background);
+                }
+            });
+            animation.start();
+        };
+        if (Build.VERSION.SDK_INT >= 31) {
+            activity.getSplashScreen().setOnExitAnimationListener(splash -> {
+                splash.remove();
+                reveal.run();
+            });
+        } else {
+            root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View v, int l, int t, int r, int b,
+                        int oldL, int oldT, int oldR, int oldB) {
+                    root.removeOnLayoutChangeListener(this);
+                    reveal.run();
+                }
+            });
+        }
+    }
 
     static void pressFeedback(View view) {
         pressFeedback(view, ButtonRole.ACTION);

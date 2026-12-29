@@ -1,5 +1,12 @@
 {
+  "age": {
+    "now": "刚刚",
+    "minutes": "{{value}} 分钟",
+    "hours": "{{value}} 小时",
+    "days": "{{value}} 天"
+  },
   "projects": {
+    "sessionCount": "{{count}} 个会话",
     "title": "项目",
     "newProject": "新建项目",
     "deleteProject": "移除项目",
@@ -41,6 +48,8 @@
     "deleteSelected_other": "删除 {{count}} 个会话"
   },
   "tooltips": {
+    "sessionMenu": "会话菜单",
+    "sessionOptions": "{{name}} 的会话菜单",
     "viewEnvironments": "查看环境",
     "hideSidebar": "隐藏侧边栏",
     "createProject": "创建新项目",
@@ -68,6 +77,10 @@
     "tasks": "任务"
   },
   "actions": {
+    "shortNewSession": "新会话",
+    "labStudio": "工作台",
+    "toolsAndUsage": "工具与用量",
+    "tools": "工具",
     "remoteBrowser": "服务器浏览器",
     "remoteBrowserConnecting": "正在连接服务器浏览器…",
     "remoteBrowserUnavailable": "当前工作台或账号无法打开服务器浏览器。",
@@ -190,6 +203,9 @@
     "restartRequired": "已安装更新 — 请重启服务器以生效"
   },
   "search": {
+    "runningShort": "运行",
+    "backToTop": "回到列表顶部",
+    "archiveShort": "归档",
     "failed": "正文搜索暂时失败，请清空后重试。",
     "modeProjects": "项目",
     "modeConversations": "对话",
@@ -252,6 +268,7 @@
     "idle": "空闲"
   },
   "recent": {
+    "previousTurn": "上轮",
     "title": "最近对话",
     "untitled": "未命名对话",
     "categoryTasks": "任务",
@@ -263,6 +280,7 @@
     "emptyDescription": "最近更新的对话将显示在这里。",
     "loadFailed": "无法加载最近对话",
     "loadMore": "加载更早的对话",
+    "retryMore": "加载失败，点此重试",
     "loadingMore": "正在加载更多…"
   },
   "taskIndicator": {

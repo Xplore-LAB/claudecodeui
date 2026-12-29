@@ -15,6 +15,12 @@ import { getConnection } from '@/modules/database/connection.js';
 // ---------------------------------------------------------------------------
 
 export const appConfigDb = {
+  /** Providers read only terminal power preferences, including sleeping sessions with no live pane. */
+  terminalPolicies() {
+    const rows = getConnection().prepare("SELECT key, value FROM app_config WHERE key GLOB 'terminal-power:*'").all() as Array<{ key: string; value: string }>;
+    return new Map(rows.map(row => [row.key.slice('terminal-power:'.length), row.value]));
+  },
+
   /** Returns the stored value for a config key, or null if missing. */
   get(key: string): string | null {
     try {

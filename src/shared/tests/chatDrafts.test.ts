@@ -17,11 +17,14 @@ const savedDrafts: SavedDraft[] = [];
 const deletedScopes: string[] = [];
 let serverDrafts: unknown[] = [];
 let draftsRequestFailed = false;
+let holdSave: Promise<Response> | undefined;
+let holdRead: Promise<Response> | undefined;
 
 vi.mock('@/shared/api', () => ({
   api: {
     user: {
       drafts: async () => {
+        if (holdRead) return holdRead;
         if (draftsRequestFailed) {
           throw new Error('offline');
         }
@@ -32,6 +35,7 @@ vi.mock('@/shared/api', () => ({
       },
       saveDraft: async (scope: string, draft: { text: string; queuedMessage?: unknown }) => {
         savedDrafts.push({ scope, ...draft });
+        if (holdSave) return holdSave;
         return new Response('{}', { status: 200 });
       },
       deleteDraft: async (scope: string) => {
@@ -53,6 +57,8 @@ beforeEach(() => {
   deletedScopes.length = 0;
   serverDrafts = [];
   draftsRequestFailed = false;
+  holdSave = undefined;
+  holdRead = undefined;
   vi.useFakeTimers();
 });
 
@@ -155,6 +161,93 @@ test('a failed hydrate keeps the mirrored draft rather than blanking the compose
   await store.hydrateChatDrafts();
 
   assert.equal(store.readDraftText('session-a'), 'local work');
+});
+
+test('a switch during an in-flight save keeps the text and serializes a later edit', async () => {
+  const store = await loadStore();
+  let release!: (response: Response) => void;
+  holdSave = new Promise(resolve => { release = resolve; });
+  store.writeDraftText('a', 'first');
+  await vi.advanceTimersByTimeAsync(1100);
+  await store.hydrateChatDrafts();
+  assert.equal(store.readDraftText('a'), 'first');
+  store.writeDraftText('a', 'second');
+  await vi.advanceTimersByTimeAsync(1100);
+  assert.equal(savedDrafts.length, 1);
+  holdSave = undefined;
+  release(new Response('{}'));
+  await vi.advanceTimersByTimeAsync(5);
+  assert.deepEqual(savedDrafts.map(row => row.text), ['first', 'second']);
+  assert.equal(store.readDraftText('a'), 'second');
+});
+
+test('an older GET cannot replace a draft which was saved after the read started', async () => {
+  const store = await loadStore();
+  let resolveRead!: (response: Response) => void;
+  holdRead = new Promise(resolve => { resolveRead = resolve; });
+  const read = store.hydrateChatDrafts();
+  store.writeDraftText('a', 'newer');
+  await vi.advanceTimersByTimeAsync(1100);
+  resolveRead(Response.json({ drafts: [{ scope: 'a', text: 'old' }] }));
+  await read;
+  assert.equal(store.readDraftText('a'), 'newer');
+});
+
+test('a failed save survives switching and reloading until manual retry succeeds', async () => {
+  const store = await loadStore();
+  holdSave = Promise.resolve(new Response('{}', { status: 503 }));
+  store.writeDraftText('a', '草稿');
+  await vi.advanceTimersByTimeAsync(1100);
+  await store.hydrateChatDrafts();
+  assert.equal(store.readDraftText('a'), '草稿');
+  const restored = await loadStore();
+  await restored.hydrateChatDrafts();
+  assert.equal(restored.draftSaveFailed('a'), true);
+  assert.equal(restored.readDraftText('a'), '草稿');
+  holdSave = undefined;
+  restored.retryDraftSave('a');
+  await vi.advanceTimersByTimeAsync(1);
+  assert.equal(restored.draftSaveFailed('a'), false);
+  assert.equal(savedDrafts.length, 2);
+  serverDrafts = [{ scope: 'a', text: 'from another device' }];
+  await restored.hydrateChatDrafts();
+  assert.equal(restored.readDraftText('a'), 'from another device');
+});
+
+test('a matching server copy confirms a restored draft or deletion without resending', async () => {
+  localStorage.setItem('chat-drafts', JSON.stringify({
+    a: { text: 'received', unsynced: true },
+    b: { text: '', unsynced: true },
+  }));
+  const store = await loadStore();
+  serverDrafts = [{ scope: 'a', text: 'received' }, { scope: 'b', text: 'stale' }];
+  await store.hydrateChatDrafts();
+  assert.equal(store.draftSaveFailed('a'), false);
+  assert.equal(store.draftSaveFailed('b'), true);
+  assert.equal(store.readDraftText('b'), '');
+  serverDrafts = [{ scope: 'a', text: 'edited elsewhere' }];
+  await store.hydrateChatDrafts();
+  assert.equal(store.readDraftText('a'), 'edited elsewhere');
+  assert.equal(store.draftSaveFailed('b'), false);
+  assert.deepEqual(savedDrafts, []);
+  assert.deepEqual(deletedScopes, []);
+});
+
+test('signing out invalidates old save and read completions', async () => {
+  const store = await loadStore();
+  let release!: (response: Response) => void;
+  holdSave = new Promise(resolve => { release = resolve; });
+  store.writeDraftText('a', 'private');
+  await vi.advanceTimersByTimeAsync(1100);
+  serverDrafts = [{ scope: 'b', text: 'private' }];
+  const read = store.hydrateChatDrafts();
+  store.resetChatDrafts();
+  release(new Response('{}', { status: 503 }));
+  await read;
+  await vi.advanceTimersByTimeAsync(1);
+  assert.equal(store.draftSaveFailed('a'), false);
+  assert.equal(store.readDraftText('b'), '');
+  assert.equal(localStorage.getItem('chat-drafts'), null);
 });
 
 test('a queued message round-trips alongside the draft text', async () => {

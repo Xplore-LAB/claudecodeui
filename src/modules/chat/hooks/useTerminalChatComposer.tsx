@@ -8,9 +8,9 @@ import { shouldRequestVisualReply } from '@/shared/uiPreferences';
 import { api, ApiRequestError, readApiJson } from '@/shared/api';
 import { hydrateChatDrafts, readDraftText, writeDraftText } from '@/shared/chatDrafts';
 import { MAX_ATTACHMENT_COUNT } from '@/shared/constants';
-import type { CodexQuotaWindow, LLMProvider, ProviderModelOption, TerminalMessageUpdate } from '@/shared/types';
+import type { CodexQuotaWindow, LLMProvider, ProviderModelOption, TerminalFollowUp, TerminalMessageUpdate } from '@/shared/types';
 import { createUuid, prepareChatDraft } from '@/shared/utils';
-import { useTerminalActivity } from '@/modules/chat/hooks/useTerminalActivity';
+import { fetchTerminalActivity, useTerminalActivity } from '@/modules/chat/hooks/useTerminalActivity';
 import { useTerminalAttachments } from '@/modules/chat/hooks/useTerminalAttachments';
 import ComposerAttachment from '@/modules/chat/composer/ComposerAttachment';
 import { ComposerModelTrigger } from '@/modules/chat/composer/ComposerMenuPrimitives';
@@ -18,6 +18,7 @@ import ComposerModelMenu from '@/modules/chat/composer/ComposerModelMenu';
 import { PromptInputButton } from '@/modules/chat/composer/PromptInput';
 import { ComposerDialog } from '@/modules/chat/composer/ComposerDialog';
 import TerminalReplyStatus from '@/modules/chat/composer/TerminalReplyStatus';
+import { TerminalQueue } from '@/modules/chat/composer/TerminalQueue';
 import type ChatComposer from '@/modules/chat/composer/ChatComposer';
 import { clearTerminalSubmissionRequest, terminalDraftFingerprint, terminalSubmissionRequest } from '@/modules/chat/utils/terminalSubmissionRequest';
 
@@ -66,19 +67,27 @@ export function useTerminalChatComposer({ sessionId, enabled, provider, workspac
   useEffect(() => () => catalogRequest.current?.abort(), [scope, enabled, isActive]);
   const sending = delivery[scope]?.sending ?? false;
   const error = delivery[scope]?.error ?? '';
-  const { activity, markSubmitted, refresh } = useTerminalActivity(scope, enabled && isActive, onSent);
-  // Route the picker only if its originating conversation is still on screen.
-  const pickerScope = useRef<string | null>(null);
+  // A receipt belongs to this visit and is set only after a positive server response.
+  const [receipt, setReceipt] = useState<{ scope: string; kind: 'queued' | 'steered' | 'sent' } | null>(null);
+  if (receipt && (receipt.scope !== scope || !enabled || !isActive || sending || error)) setReceipt(null);
   useEffect(() => {
-    pickerScope.current = isActive && enabled ? scope : null;
-    return () => { pickerScope.current = null; };
+    if (!receipt) return;
+    const timer = window.setTimeout(() => setReceipt(null), 1700);
+    return () => window.clearTimeout(timer);
+  }, [receipt]);
+  const { activity, markSubmitted, refresh } = useTerminalActivity(scope, enabled && isActive, onSent);
+  // A visit ends even if the user switches away and back before a status check finishes.
+  const activeVisit = useRef<{ scope: string } | null>(null);
+  useEffect(() => {
+    activeVisit.current = isActive && enabled ? { scope } : null;
+    return () => { activeVisit.current = null; };
   }, [scope, isActive, enabled]);
   const sendingRef = useRef(new Set<string>());
   // Disable the composer for the conversation whose native terminal is reconnecting.
   const [switchingAccount, setSwitchingAccount] = useState<string | null>(null);
   const accountSwitching = switchingAccount === scope;
   const requestsRef = useRef(new Map<string, { message: string; id: string }>());
-  const retryRef = useRef(new Map<string, { draft: string; direct: boolean; attachmentIds: string[] }>());
+  const retryRef = useRef(new Map<string, { draft: string; direct: boolean; attachmentIds: string[]; followUp?: TerminalFollowUp }>());
   const attachments = useTerminalAttachments(scope);
   const setError = useCallback((message: string) => setDelivery((previous) => ({ ...previous,
     [scope]: { sending: previous[scope]?.sending ?? false, error: message } })), [scope]);
@@ -97,12 +106,19 @@ export function useTerminalChatComposer({ sessionId, enabled, provider, workspac
   useEffect(() => { if (enabled && isActive) void hydrateChatDrafts(); }, [enabled, isActive, sessionId]);
 
   const canStop = ['running', 'action_required', 'awaiting'].includes(activity.state);
-  const submit = useCallback(async (originalDraft: string, directCardReply = false) => {
-    if (!enabled || !sessionId || canStop || (!originalDraft.trim() && (directCardReply || attachments.entries.length === 0))
+  const checkBeforeSend = canStop || activity.state === 'offline';
+  const canFollowUp = provider === 'codex' && activity.state === 'running' && Array.isArray(activity.queue);
+  const submit = useCallback(async (originalDraft: string, directCardReply = false, intent?: TerminalFollowUp) => {
+    if (!enabled || !sessionId || (!originalDraft.trim() && (directCardReply || attachments.entries.length === 0))
       || sendingRef.current.has(scope)) return false;
     const draft = prepareChatDraft(originalDraft, t('input.textAttachmentMessage'));
     if (!draft) { setError(t('input.textAttachmentTooLarge')); return false; }
     const message = draft.message.trim();
+    let followUp = intent ?? (canFollowUp && !directCardReply ? 'queue' : undefined);
+    if (followUp && /^[!/]/.test(message) && !/^\/ui\s+\S/.test(message)) {
+      setError(t('terminalChat.commandBusy'));
+      return false;
+    }
     const attachmentIds = directCardReply ? [] : attachments.entries.map((entry) => entry.id);
     if (draft.attachment && attachmentIds.length >= MAX_ATTACHMENT_COUNT) {
       setError(t('input.textAttachmentNeedsSlot'));
@@ -115,10 +131,35 @@ export function useTerminalChatComposer({ sessionId, enabled, provider, workspac
     retryRef.current.delete(scope);
     sendingRef.current.add(scope);
     setDelivery((previous) => ({ ...previous, [scope]: { sending: true, error: '' } }));
+    const submittingVisit = activeVisit.current;
     const controller = new AbortController();
-    let timeout = window.setTimeout(() => controller.abort(), hasUploads ? 60_000 : 15_000);
+    let timeout: number | undefined;
     let display: Omit<TerminalMessageUpdate, 'state'> | undefined;
     try {
+      if (checkBeforeSend || followUp) {
+        // A tap can race the last reply. Queue becomes a normal send only
+        // once the turn is over. Steering must never silently start a new turn.
+        const visit = activeVisit.current;
+        if (visit?.scope !== scope) return false;
+        timeout = window.setTimeout(() => controller.abort(), 4000);
+        const fresh = await fetchTerminalActivity(sessionId, controller.signal).catch(() => null);
+        window.clearTimeout(timeout);
+        if (activeVisit.current !== visit) return false;
+        if (!controller.signal.aborted && fresh && ['completed', 'interrupted', 'failed', 'stopped'].includes(fresh.state)) {
+          if (followUp === 'steer' || (followUp && fresh.queue?.length)) {
+            refresh();
+            setError(t('terminalChat.turnChanged'));
+            return false;
+          }
+          followUp = undefined;
+        } else if (!followUp || controller.signal.aborted || fresh?.state !== 'running' || !Array.isArray(fresh.queue)) {
+          setError(fresh?.state === 'action_required' ? t('terminalChat.confirmBeforeSend')
+            : fresh?.state === 'running' || fresh?.state === 'awaiting' ? t('terminalChat.busyBeforeSend')
+              : t('terminalChat.checkFailed'));
+          return false;
+        }
+      }
+      timeout = window.setTimeout(() => controller.abort(), hasUploads ? 60_000 : 15_000);
       const uploaded = hasUploads ? await attachments.upload(controller.signal, generated) : [];
       if (hasUploads) {
         window.clearTimeout(timeout);
@@ -132,30 +173,39 @@ export function useTerminalChatComposer({ sessionId, enabled, provider, workspac
       requestsRef.current.set(scope, request);
       const timestamp = Date.now() + (activity.clockOffsetMs ?? 0);
       const images = uploaded.filter((file) => ['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(file.mimeType || '') || /\.(gif|jpe?g|png|webp)$/i.test(file.path || ''));
-      display = { sessionId, requestId: request.id, content: message, timestamp,
-        ...(uploaded.length ? { images, files: uploaded.filter((file) => !images.includes(file)) } : {}) };
-      onMessageState?.({ ...display, state: 'sending' });
+      if (followUp !== 'queue') {
+        display = { sessionId, requestId: request.id, content: message, timestamp,
+          ...(uploaded.length ? { images, files: uploaded.filter((file) => !images.includes(file)) } : {}) };
+        onMessageState?.({ ...display, state: 'sending' });
+      }
       const response = await api.terminalMessage(sessionId, message, request.id, {
-        signal: controller.signal, intelligentUi: shouldRequestVisualReply(message), visualLocale, ...(uploaded.length ? { attachments: uploaded } : {}),
+        signal: controller.signal, followUp, intelligentUi: shouldRequestVisualReply(message), visualLocale, ...(uploaded.length ? { attachments: uploaded } : {}),
       });
-      const result = await readApiJson<{ data: { delivered: boolean; submittedAt?: number } }>(response);
-      if (result.data?.delivered !== true) throw new Error(t('terminalChat.failed'));
-      onMessageState?.({ ...display, timestamp: result.data.submittedAt ?? timestamp, state: 'delivered' });
+      const result = await readApiJson<{ data: { delivered: boolean; queued?: boolean; submittedAt?: number } }>(response);
+      const queued = result.data?.queued === true;
+      if (!queued && result.data?.delivered !== true) throw new Error(t('terminalChat.failed'));
+      if (display) onMessageState?.({ ...display, timestamp: result.data.submittedAt ?? timestamp, state: queued ? 'failed' : 'delivered' });
       if (!directCardReply) {
         if (readDraftText(sessionId) === originalDraft) writeDraftText(sessionId, '');
         attachments.clear(attachmentIds, generated?.key);
       }
-      markSubmitted();
+      if (submittingVisit && activeVisit.current === submittingVisit) {
+        setReceipt({ scope, kind: queued ? 'queued' : followUp === 'steer' ? 'steered' : 'sent' });
+      }
+      if (queued) refresh();
+      else markSubmitted();
       clearTerminalSubmissionRequest(sessionId, request.id);
       requestsRef.current.delete(scope);
-      onSent();
+      if (!queued) onSent();
       return true;
     } catch (cause) {
-      retryRef.current.set(scope, { draft: originalDraft, direct: directCardReply, attachmentIds });
+      retryRef.current.set(scope, { draft: originalDraft, direct: directCardReply, attachmentIds, followUp });
       if (display) onMessageState?.({ ...display, state: 'failed' });
-      const unknown = Boolean(display) && (controller.signal.aborted || (cause instanceof ApiRequestError && cause.code === 'TERMINAL_DELIVERY_UNCONFIRMED'));
+      const unknown = (Boolean(display) || followUp === 'queue') && (controller.signal.aborted || cause instanceof TypeError || cause instanceof SyntaxError
+        || (cause instanceof ApiRequestError && cause.code === 'TERMINAL_DELIVERY_UNCONFIRMED'));
       const code = cause instanceof ApiRequestError ? cause.code : undefined;
       setError(code === 'CODEX_FOLDER_TRUST_REQUIRED' ? t('terminalPicker.folderTrustRequired')
+        : code === 'TERMINAL_TURN_CHANGED' ? t('terminalChat.turnChanged')
         : code === 'CODEX_THREAD_OCCUPIED' ? t('terminalChat.threadOccupied')
         : unknown ? t('terminalChat.unconfirmedDelivery') : cause instanceof Error ? cause.message : t('terminalChat.failed'));
       return false;
@@ -164,7 +214,7 @@ export function useTerminalChatComposer({ sessionId, enabled, provider, workspac
       sendingRef.current.delete(scope);
       setDelivery((previous) => ({ ...previous, [scope]: { sending: false, error: previous[scope]?.error ?? '' } }));
     }
-  }, [enabled, sessionId, scope, attachments, canStop, activity.clockOffsetMs, onMessageState, markSubmitted, onSent, t, setError, visualLocale]);
+  }, [enabled, sessionId, scope, attachments, checkBeforeSend, canFollowUp, activity.clockOffsetMs, onMessageState, markSubmitted, refresh, onSent, t, setError, visualLocale]);
 
   const canOpenPicker = enabled && Boolean(sessionId) && !sending && !accountSwitching
     && !['awaiting', 'running', 'action_required', 'offline', 'stopped'].includes(activity.state)
@@ -222,7 +272,7 @@ export function useTerminalChatComposer({ sessionId, enabled, provider, workspac
       const response = await api.terminalMessage(sessionId, command, createUuid(), { signal: controller.signal });
       const result = await readApiJson<{ data: { delivered: boolean } }>(response);
       if (result.data?.delivered !== true) throw new Error('Picker command delivery was not confirmed');
-      if (pickerScope.current === scope) onOpenTerminal();
+      if (activeVisit.current?.scope === scope) onOpenTerminal();
     } catch {
       setError(t('terminalPicker.failed'));
     } finally {
@@ -290,13 +340,17 @@ export function useTerminalChatComposer({ sessionId, enabled, provider, workspac
     : null;
 
   const composerProps: Partial<ComponentProps<typeof ChatComposer>> = {
-    activity: null, isLoading: canStop, onAbortSession: stopTurn, canQueueWhileRunning: false, pendingPermissionRequests: [],
+    activity: null, isLoading: canStop, onAbortSession: stopTurn, canQueueWhileRunning: false, terminalBusy: canStop, pendingPermissionRequests: [],
     queuedDraft: null, isEditingSentMessage: false, scheduledMessages: [], showCommands: provider === 'codex',
     submissionPending: sending || accountSwitching,
+    onSteer: canFollowUp ? text => void submit(text, false, 'steer') : undefined,
+    queueContent: isActive && enabled && activity.queue?.length
+      ? <TerminalQueue key={scope} sessionId={scope} items={activity.queue} refresh={refresh} /> : undefined,
     onDraftEdit: () => { if (error) { retryRef.current.delete(scope); setError(''); } },
     activityContent: <TerminalReplyStatus key={scope} provider={provider === 'codex' ? undefined : provider} activity={activity} sending={sending} isActive={isActive}
+      receipt={receipt?.scope === scope ? t(`terminalChat.receipts.${receipt.kind}`) : undefined}
       statusLabel={provider === 'codex' && !sending && activity.state === 'stopped' ? t('terminalChat.resumeOnSend') : undefined}
-      onCheckStatus={refresh} />,
+      onCheckStatus={refresh} onOpenTerminal={onOpenTerminal} onStop={stopTurn} />,
     attachedFiles: [], hasPendingAttachments: attachments.entries.length > 0, attachmentContent,
     getRootProps: getRootProps as (...args: unknown[]) => Record<string, unknown>,
     getInputProps: getInputProps as (...args: unknown[]) => Record<string, unknown>,
@@ -346,13 +400,14 @@ export function useTerminalChatComposer({ sessionId, enabled, provider, workspac
           {t(statusRequest.windows ? 'terminalChat.quotaUnavailable' : 'terminalChat.quotaLoading')}
         </p>}
       </ComposerDialog>}
-      {error && <div className="mx-auto mt-1 flex max-w-[54.25rem] flex-wrap items-center gap-2 text-xs text-destructive">
+      {error && <div className="terminal-delivery-error mx-auto mt-1 flex max-w-[54.25rem] flex-wrap items-center gap-2 text-xs text-destructive">
       <span role="alert">{error}</span>
       {onOpenTerminal && error === t('terminalPicker.folderTrustRequired') && <button type="button"
         className="rounded border border-current px-2 py-1" onClick={onOpenTerminal}>{t('openTerminal')}</button>}
-      {retry && <button type="button" disabled={canStop || sending || accountSwitching}
+      {retry && <button type="button" disabled={sending || accountSwitching}
+        onMouseDown={event => { if (event.button === 0 && document.activeElement instanceof HTMLTextAreaElement) event.preventDefault(); }}
         className="rounded border border-current px-2 py-1 disabled:opacity-50"
-        onClick={() => void submit(retry.draft, retry.direct)}>{t('terminalChat.retry', { defaultValue: 'Retry' })}</button>}
+        onClick={() => void submit(retry.draft, retry.direct, retry.followUp)}>{t('terminalChat.retry', { defaultValue: 'Retry' })}</button>}
       </div>}
     </>,
   };

@@ -29,7 +29,7 @@ export function ComposerDialog({ open, onOpenChange, title, children, footer, bu
             <X className="size-4" aria-hidden />
           </Button>
         </header>
-        <div className="min-h-0 space-y-3 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">{children}</div>
+        <div data-list-viewport className="min-h-0 space-y-3 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">{children}</div>
         {footer && <footer className="grid shrink-0 grid-cols-2 gap-2 border-t border-border/60 px-4 py-3 sm:flex sm:justify-end sm:px-5">
           {footer}
         </footer>}

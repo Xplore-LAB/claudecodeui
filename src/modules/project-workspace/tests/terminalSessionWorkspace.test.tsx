@@ -88,3 +88,42 @@ test('automatic allocation failure stays visible and never loops or starts an SD
   expect(mocks.create).toHaveBeenCalledTimes(1);
   expect(mocks.shell).not.toHaveBeenCalled();
 });
+
+test('a research shortcut seeds only the allocated conversation, once, and waits for the active tab', async () => {
+  const { readDraftText, writeDraftText } = await import('@/shared/chatDrafts');
+  const navigate = vi.fn();
+  const established = vi.fn();
+  const props = { project, session: null, autoStartProvider: 'codex' as const, initialDraft: 'Plan the experiment',
+    onSessionEstablished: established, onNavigateToSession: navigate };
+  let finish!: () => void;
+  mocks.create.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve({ ok: true, json: async () => ({ data: { sessionId: 'study' } }) });
+  }));
+  const view = render(<TerminalSessionWorkspace {...props} isActive />);
+  view.rerender(<TerminalSessionWorkspace {...props} isActive={false} />);
+  await act(async () => { finish(); });
+  expect(navigate).not.toHaveBeenCalled();
+  view.rerender(<TerminalSessionWorkspace {...props} isActive />);
+  expect(navigate).toHaveBeenCalledWith('study');
+  expect(readDraftText('study')).toBe('Plan the experiment');
+  expect(readDraftText('project:test')).toBe('');
+  writeDraftText('study', 'edited');
+  view.rerender(<TerminalSessionWorkspace {...props} isActive />);
+  expect(readDraftText('study')).toBe('edited');
+  expect(established).toHaveBeenCalledTimes(1);
+});
+
+test('a late allocation after leaving the workspace does not change conversations', async () => {
+  const navigate = vi.fn();
+  const established = vi.fn();
+  let finish!: () => void;
+  mocks.create.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve({ ok: true, json: async () => ({ data: { sessionId: 'late' } }) });
+  }));
+  const view = render(<TerminalSessionWorkspace project={project} session={null} isActive autoStartProvider="codex"
+    onSessionEstablished={established} onNavigateToSession={navigate} />);
+  view.unmount();
+  await act(async () => { finish(); });
+  expect(established).not.toHaveBeenCalled();
+  expect(navigate).not.toHaveBeenCalled();
+});

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { CircleAlert, CircleCheck, Loader2, WifiOff } from 'lucide-react';
+import { CircleAlert, CircleCheck, Loader2, Square, WifiOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { LLMProviderLogo } from '@/shared/ui/LLMProviderLogo';
@@ -14,12 +14,15 @@ type ReplyStatusProps = {
   provider?: LLMProvider;
   agentId?: string;
   statusLabel?: string;
+  receipt?: string;
   onCheckStatus?: () => void;
+  onOpenTerminal?: () => void;
+  onStop?: () => void;
 };
 
 /** Shared by terminal and ACP chats to show the latest observed turn. */
 export default function TerminalReplyStatus({
-  activity, sending, isActive, provider, agentId, statusLabel, onCheckStatus,
+  activity, sending, isActive, provider, agentId, statusLabel, receipt, onCheckStatus, onOpenTerminal, onStop,
 }: ReplyStatusProps) {
   const { t } = useTranslation('chat');
   // Only the visible counter updates each second, without repeated live announcements.
@@ -66,26 +69,39 @@ export default function TerminalReplyStatus({
   const measured = settled ? activity.durationMs : undefined;
   const elapsedMs = measured ?? (activity.startedAt !== null && endTime !== null ? endTime - activity.startedAt : null);
   const seconds = elapsedMs !== null && Number.isFinite(elapsedMs) && elapsedMs >= 0 ? Math.floor(elapsedMs / 1000) : null;
+  const confirmed = !sending && busy && receipt;
   const attention = ['failed', 'interrupted', 'unconfirmed', 'stopped', 'action_required', 'offline'].includes(state);
   return <div data-reply-state={state} className="terminal-reply-status flex min-h-7 min-w-0 max-w-full flex-1 basis-64 flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs">
     {provider && <LLMProviderLogo provider={provider} agentId={agentId} className="size-4 shrink-0" />}
-    <div className="flex min-w-0 items-center gap-1">
+    <div className={cn('terminal-state-label flex min-w-0 items-center gap-1', busy && 'max-w-[calc(100%-8.5rem)]')} key={confirmed || (sending && busy ? 'sending' : state)}>
       {attention && (state === 'offline'
         ? <WifiOff className="size-3.5 text-amber-600" aria-hidden />
         : <CircleAlert className="size-3.5 text-amber-600" aria-hidden />)}
-      {(busy || state === 'sending') && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none" aria-hidden />}
-      {state === 'completed' && <CircleCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden />}
+      {!confirmed && (busy || state === 'sending') && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none" aria-hidden />}
+      {(confirmed || state === 'completed') && <CircleCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden />}
       {state === 'completed' && (
         <span aria-hidden="true" className="text-muted-foreground sm:hidden">{t('terminalChat.completedShort', { defaultValue: 'Done' })}</span>
       )}
-      <span role="status" aria-live="polite" className={cn('min-w-0 text-muted-foreground', attention && 'font-medium text-amber-700 dark:text-amber-400', state === 'completed' && 'sr-only sm:not-sr-only')}>
-        {statusLabel ?? t(`terminalChat.states.${state}`)}
+      <span role="status" aria-live="polite" className={cn('min-w-0 text-muted-foreground', busy && 'truncate', attention && 'font-medium text-amber-700 dark:text-amber-400', state === 'completed' && 'sr-only sm:not-sr-only')}>
+        {confirmed && <span className="mr-1.5 font-medium text-emerald-700 dark:text-emerald-400">{confirmed}</span>}
+        {sending && busy ? t('terminalChat.states.sending') : confirmed && state === 'awaiting'
+          ? t('terminalChat.receipts.waiting') : statusLabel ?? t(`terminalChat.states.${state}`)}
       </span>
     </div>
     {state === 'unconfirmed' && onCheckStatus && <button type="button"
       className="rounded border border-border px-2 py-1 text-foreground hover:bg-muted"
       onClick={onCheckStatus}>{t('terminalChat.checkAgain', { defaultValue: 'Check again' })}</button>}
     {(live || settled) && seconds !== null && <TurnElapsed compact seconds={seconds} kind={settled ? 'total' : state === 'awaiting' ? 'waiting' : 'elapsed'} />}
+    {state === 'action_required' && onOpenTerminal && (
+      <button type="button" className="ml-auto min-h-9 rounded-lg px-2 font-medium text-amber-700 hover:bg-accent dark:text-amber-400"
+        onClick={onOpenTerminal}>{t('terminalChat.viewTerminal', { defaultValue: 'View terminal' })}</button>
+    )}
+    {live && onStop && (
+      <button type="button" className={cn('flex min-h-9 items-center gap-1.5 rounded-lg px-2 font-medium text-muted-foreground hover:bg-accent hover:text-foreground',
+        (state !== 'action_required' || !onOpenTerminal) && 'ml-auto')} onClick={onStop}>
+        <Square aria-hidden className="size-3 fill-current" />{t('input.stop')}
+      </button>
+    )}
     {output?.length ? <div className="w-full min-w-0 overflow-hidden rounded-md bg-muted/60 px-2 py-1 font-mono text-[11px] leading-4 text-muted-foreground">
       <div ref={outputViewport} className="max-h-12 overflow-hidden [overflow-anchor:none]" data-terminal-output>
         {output.map((line, index) => <div key={index}

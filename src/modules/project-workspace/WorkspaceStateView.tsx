@@ -19,7 +19,7 @@ export default function WorkspaceStateView({ mode, isMobile, mobileHeaderAction,
   const isLoading = mode === 'loading';
 
   return (
-    <div className="flex h-full flex-col">
+    <div data-launch-pending={isLoading || undefined} className="flex h-full flex-col">
       {isMobile && (
         <div className="pwa-header-safe flex shrink-0 items-center justify-between border-b border-border/50 bg-background/80 p-2 backdrop-blur-sm sm:p-3">
           <MobileMenuButton onMenuClick={onMenuClick} compact />

@@ -9,6 +9,8 @@ import SidebarFooter from '@/modules/sidebar/SidebarFooter';
 import SidebarHeader from '@/modules/sidebar/SidebarHeader';
 import SidebarProjectList from '@/modules/sidebar/SidebarProjectList';
 import SidebarRecentConversations from '@/modules/sidebar/SidebarRecentConversations';
+import { useSidebarScroll } from '@/modules/sidebar/hooks/useSidebarScroll';
+import { useShortSidebar } from '@/modules/sidebar/hooks/useCompactSidebar';
 
 function HighlightedSnippet({ snippet, highlights }: { snippet: string; highlights: { start: number; end: number }[] }) {
   const parts: ReactNode[] = [];
@@ -181,6 +183,8 @@ export default function SidebarContent({
   projectListProps,
   t,
 }: SidebarContentProps) {
+  const shortSidebar = useShortSidebar();
+  const compactTools = isMobile || shortSidebar;
   const showConversationSearch = searchMode === 'conversations' && searchFilter.trim().length >= 2;
   const hasSearchResults = Boolean(
     conversationResults
@@ -189,14 +193,21 @@ export default function SidebarContent({
   const groupedArchivedSessions = groupArchivedSessionsByProject(archivedSessions);
   const visibleArchivedItemsCount = archivedProjects.length + archivedSessions.length;
   const isRenamingOnMobile = isMobile && projectListProps.activeRename !== null;
+  const filtered = searchMode === 'conversations' ? showConversationSearch : Boolean(searchFilter.trim());
+  const canLoadAhead = isMobile && recentConversationsHasMore && !recentConversationsError
+    && !isRecentConversationsLoading && !isLoadingMoreRecentConversations;
+  const { viewport, onScrollCapture, scrollToTop } = useSidebarScroll(
+    searchMode, filtered, isArchivedSessionsLoading, recentConversations, canLoadAhead ? onLoadMoreRecentConversations : undefined,
+  );
 
   return (
     <div
       className="desktop-sidebar flex h-full flex-col md:w-full md:select-none"
-      style={{}}
+      data-compact-tools={compactTools || undefined}
     >
       <SidebarHeader
         isPWA={isPWA}
+        compactTools={compactTools}
         generalTools={generalTools}
         isMobile={isMobile}
         isLoading={isLoading}
@@ -208,7 +219,10 @@ export default function SidebarContent({
         onSearchFilterChange={onSearchFilterChange}
         onClearSearchFilter={onClearSearchFilter}
         searchMode={searchMode}
-        onSearchModeChange={onSearchModeChange}
+        onSearchModeChange={mode => {
+          if (isMobile && mode === searchMode) scrollToTop();
+          else onSearchModeChange(mode);
+        }}
         onRefresh={onRefresh}
         isRefreshing={isRefreshing}
         onCreateProject={onCreateProject}
@@ -220,7 +234,8 @@ export default function SidebarContent({
         t={t}
       />
 
-      <ScrollArea className="min-h-0 flex-1 overflow-y-auto overscroll-contain md:px-1.5 md:py-1">
+      <ScrollArea key={searchMode + (filtered ? '-filtered' : '')} ref={viewport} onScrollCapture={onScrollCapture}
+        className="sidebar-session-scroll min-h-0 flex-1 overscroll-contain md:px-1.5 md:py-1">
         {showConversationSearch ? (
           isSearching && !conversationResults ? (
             <div className="px-4 py-12 text-center md:py-8">
@@ -229,7 +244,7 @@ export default function SidebarContent({
               </div>
               <p className="text-sm text-muted-foreground">{t('search.searching')}</p>
               {searchProgress && (
-                <p className="mt-1 text-xs text-muted-foreground/60">
+                <p className="mt-1 text-xs text-muted-foreground">
                   {t('search.projectsScanned', { count: searchProgress.scannedProjects })}/{searchProgress.totalProjects}
                 </p>
               )}
@@ -260,13 +275,13 @@ export default function SidebarContent({
                     >
                       {t('search.sessionTitles', 'Session')}
                     </h3>
-                    <span className="text-[10px] tabular-nums text-muted-foreground/70">
+                    <span className="text-[10px] tabular-nums text-muted-foreground">
                       {conversationResults.titleResults.length}
                     </span>
                   </div>
 
                   {conversationResults.titleResults.map((session) => {
-                    const age = formatCompactAge(session.lastActivity, projectListProps.currentTime);
+                    const age = formatCompactAge(session.lastActivity, projectListProps.currentTime, t);
 
                     return (
                       <button
@@ -313,7 +328,7 @@ export default function SidebarContent({
                     >
                       {t('search.conversationContents', 'Conversation contents')}
                     </h3>
-                    <span className="text-[10px] tabular-nums text-muted-foreground/70">
+                    <span className="text-[10px] tabular-nums text-muted-foreground">
                       {t('search.matches', { count: conversationResults.totalMatches })}
                     </span>
                   </div>
@@ -322,7 +337,7 @@ export default function SidebarContent({
                     <div className="space-y-1.5 px-1">
                       <div className="flex items-center justify-end gap-1.5">
                         <div className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-muted-foreground/40 border-t-primary" />
-                        <p className="text-[10px] text-muted-foreground/60">
+                        <p className="text-[10px] text-muted-foreground">
                           {searchProgress.scannedProjects}/{searchProgress.totalProjects}
                         </p>
                       </div>
@@ -377,7 +392,7 @@ export default function SidebarContent({
                                   match.snippet,
                                 )}
                               >
-                                <span className="mt-0.5 flex-shrink-0 text-[10px] font-normal uppercase text-muted-foreground/60">
+                                <span className="mt-0.5 flex-shrink-0 text-[10px] font-normal uppercase text-muted-foreground">
                                   {match.role === 'user' ? 'U' : 'A'}
                                 </span>
                                 <HighlightedSnippet
@@ -540,7 +555,7 @@ export default function SidebarContent({
                             </span>
                           )}
                         </div>
-                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground/70" title={project.fullPath}>
+                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground" title={project.fullPath}>
                           {project.fullPath}
                         </p>
                       </div>
@@ -596,7 +611,7 @@ export default function SidebarContent({
                                     ? session.name
                                     : String(session.id))}
                               </p>
-                              <div className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground/70">
+                              <div className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground">
                                 <span className="uppercase tracking-wide">{session.__provider}</span>
                                 <span aria-hidden>·</span>
                                 <span className="tabular-nums">
@@ -608,7 +623,7 @@ export default function SidebarContent({
                                         : typeof session.created_at === 'string'
                                           ? session.created_at
                                           : null,
-                                    projectListProps.currentTime,
+                                    projectListProps.currentTime, t,
                                   )}
                                 </span>
                               </div>
@@ -639,7 +654,7 @@ export default function SidebarContent({
                         </span>
                       </div>
                       {group.projectPath && (
-                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground/70" title={group.projectPath}>
+                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground" title={group.projectPath}>
                           {group.projectPath}
                         </p>
                       )}
@@ -662,13 +677,13 @@ export default function SidebarContent({
                             <p className="truncate text-xs text-foreground">
                               {session.sessionTitle}
                             </p>
-                            <div className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground/70">
+                            <div className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground">
                               <span className="uppercase tracking-wide">{session.provider}</span>
                               {session.lastActivity && (
                                 <>
                                   <span aria-hidden>·</span>
                                   <span className="tabular-nums">
-                                    {formatCompactAge(session.lastActivity, projectListProps.currentTime)}
+                                    {formatCompactAge(session.lastActivity, projectListProps.currentTime, t)}
                                   </span>
                                 </>
                               )}
@@ -685,7 +700,7 @@ export default function SidebarContent({
                             <RotateCcw className="h-3.5 w-3.5" />
                           </button>
                           <button
-                            className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground/60 transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40"
+                            className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40"
                             onClick={() => onDeleteArchivedSession(session)}
                             title={t('archived.deletePermanently', 'Delete permanently')}
                             aria-label={`${t('archived.deletePermanently', 'Delete permanently')}: ${session.sessionTitle}`}
@@ -707,6 +722,8 @@ export default function SidebarContent({
 
       {!isRenamingOnMobile && (
         <SidebarFooter
+          compactTools={compactTools}
+          generalTools={generalTools}
           selectedCodexSessionId={selectedCodexSessionId}
           onOpenWorkbench={onOpenWorkbench}
           updateAvailable={updateAvailable}

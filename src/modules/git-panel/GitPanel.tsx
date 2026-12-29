@@ -33,7 +33,8 @@ export default function GitPanel({
   onProjectSelect,
   onProjectsRefresh,
 }: GitPanelProps) {
-  const { t } = useTranslation();
+  // Load the shared Git namespace before any of the child views render.
+  const { t } = useTranslation('git');
   const [activeView, setActiveView] = useState<GitPanelView>('changes');
   const [wrapText, setWrapText] = useState(true);
   const [hasExpandedFiles, setHasExpandedFiles] = useState(false);
@@ -113,7 +114,7 @@ export default function GitPanel({
   if (!selectedProject) {
     return (
       <div className="flex h-full items-center justify-center text-muted-foreground">
-        <p>{t('git:panel.selectProject')}</p>
+        <p>{t('panel.selectProject')}</p>
       </div>
     );
   }

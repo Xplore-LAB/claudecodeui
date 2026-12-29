@@ -1,5 +1,5 @@
 import { Fragment } from 'react';
-import { Activity, Archive, Folder, MessageSquare, MoreHorizontal } from 'lucide-react';
+import { Activity, Archive, ArrowUp, Folder, MessageSquare, MoreHorizontal } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
@@ -17,6 +17,7 @@ type ModeTab = {
 };
 
 type SidebarModeTabsProps = {
+  isMobile?: boolean;
   searchMode: SidebarSearchMode;
   onSearchModeChange: (mode: SidebarSearchMode) => void;
   runningSessionsCount: number;
@@ -32,6 +33,7 @@ type SidebarModeTabsProps = {
  * instead of spilling out over the panel.
  */
 export default function SidebarModeTabs({
+  isMobile,
   searchMode,
   onSearchModeChange,
   runningSessionsCount,
@@ -72,9 +74,9 @@ export default function SidebarModeTabs({
       >
         {tab.mode === 'running' ? (
           <span className="relative flex h-3 w-3 items-center justify-center">
-            <Activity className={cn('h-3 w-3', runningSessionsCount > 0 && 'text-emerald-500')} />
+            <Activity className={cn('h-3 w-3', runningSessionsCount > 0 && 'text-emerald-700 dark:text-emerald-400')} />
             {runningSessionsCount > 0 && (
-              <span className="absolute -right-2.5 -top-2 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-emerald-500 px-0.5 text-[8px] font-semibold leading-none text-white shadow-sm ring-1 ring-background">
+              <span className="absolute -right-2.5 -top-2 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-emerald-700 px-0.5 text-[9px] font-semibold leading-none text-white ring-1 ring-background dark:bg-emerald-300 dark:text-neutral-950">
                 {runningBadgeText}
               </span>
             )}
@@ -109,6 +111,26 @@ export default function SidebarModeTabs({
       }))}
     />
   );
+
+  if (isMobile) {
+    return (
+      <div className="flex items-center gap-0.5">
+        {tabs.map(tab => {
+          const label = tab.mode === 'running' ? t('search.runningShort', { defaultValue: 'Live' })
+            : tab.mode === 'archived' ? t('search.archiveShort', { defaultValue: 'Archive' }) : tab.label;
+          return <button key={tab.mode} type="button" aria-pressed={tab.mode === searchMode}
+            title={tab.mode === searchMode ? t('search.backToTop', 'Back to top') : undefined}
+            aria-label={tab.label} onClick={() => onSearchModeChange(tab.mode)}
+            className="flex h-10 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg px-0.5 text-muted-foreground aria-pressed:font-semibold aria-pressed:text-primary">
+            <span className="truncate">{label}</span>
+            {tab.mode === searchMode && <ArrowUp aria-hidden className="sidebar-return-icon hidden size-3 shrink-0" />}
+            {tab.mode === 'running' && runningSessionsCount > 0 &&
+              <span className="text-[11px] tabular-nums text-emerald-700 dark:text-emerald-400">{runningBadgeText}</span>}
+          </button>;
+        })}
+      </div>
+    );
+  }
 
   return (
     <div className="rounded-lg bg-muted/50 p-0.5">

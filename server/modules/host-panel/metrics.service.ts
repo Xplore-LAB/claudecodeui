@@ -29,7 +29,11 @@ async function sample() {
   const busy = 1 - (after.idle - before.idle) / Math.max(1, after.total - before.total);
   return {
     host: hostname(), time: Date.now(), cpu: Math.round(100 * Math.max(0, Math.min(1, busy))),
-    memory: { total, used: total - available },
+    memory: { total, used: total - available,
+      free: Number(memory.match(/^MemFree:\s+(\d+)/m)?.[1] ?? 0) * 1024,
+      swap: Number(memory.match(/^SwapTotal:\s+(\d+)/m)?.[1] ?? 0) * 1024,
+      swapFree: Number(memory.match(/^SwapFree:\s+(\d+)/m)?.[1] ?? 0) * 1024,
+    },
     disk: { total: disk.blocks * disk.bsize, used: (disk.blocks - disk.bfree) * disk.bsize },
     gpu: graphics,
   };
@@ -38,7 +42,7 @@ async function sample() {
 let cached: ReturnType<typeof sample> | undefined;
 let expires = 0;
 
-/** Share one system sample across concurrent owner dashboard requests. */
+/** Share one system sample across the host panel and providers' terminal resource center. */
 export function readHostMetrics() {
   if (!cached || Date.now() >= expires) {
     expires = Date.now() + 3000;

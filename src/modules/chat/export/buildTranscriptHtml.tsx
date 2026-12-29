@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 
+import { i18n } from '@/modules/i18n';
 import type { ChatMessage, DiffLine, LLMProvider, Project } from '@/shared/types';
-import { TranscriptExportDocument } from '@/modules/chat/export/TranscriptExportDocument';
 
 type BuildTranscriptHtmlInput = {
   messages: ChatMessage[];
@@ -60,8 +60,13 @@ function escapeHtml(value: string): string {
  * syntax-highlighted code is unreadable in the wrong one.
  */
 export async function buildTranscriptHtml(input: BuildTranscriptHtmlInput): Promise<string> {
-  // Loaded on demand so react-dom/server stays out of the app's main chunk.
-  const { renderToStaticMarkup } = await import('react-dom/server');
+  // A static export gets one pass. Load translations and the document's synchronous
+  // highlighter before rendering, keeping both the grammars and renderer on demand.
+  const [{ renderToStaticMarkup }, { TranscriptExportDocument }] = await Promise.all([
+    import('react-dom/server'),
+    import('@/modules/chat/export/TranscriptExportDocument'),
+    i18n.loadNamespaces(['common', 'chat']),
+  ]);
 
   const body = renderToStaticMarkup(
     createElement(TranscriptExportDocument, {
@@ -75,11 +80,14 @@ export async function buildTranscriptHtml(input: BuildTranscriptHtmlInput): Prom
   const styles = dropUnresolvableUrls(collectDocumentStyles());
   const title = escapeHtml(input.sessionTitle);
   const isDark = document.documentElement.classList.contains('dark');
-  const exportedAt = escapeHtml(input.exportedAt.toLocaleString());
-  const messageCount = input.messages.length;
+  const language = i18n.resolvedLanguage || i18n.language || 'en';
+  const metadata = i18n.t('chat:export.metadata', {
+    count: input.messages.length,
+    date: input.exportedAt.toLocaleString(language),
+  });
 
   return `<!DOCTYPE html>
-<html lang="en" class="${isDark ? 'dark' : ''}">
+<html lang="${escapeHtml(language)}" class="${isDark ? 'dark' : ''}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -116,9 +124,9 @@ ${styles}
   <header class="chat-export-header">
     <div>
       <h1 class="chat-export-title">${title}</h1>
-      <p class="chat-export-meta">${messageCount} messages · exported ${exportedAt}</p>
+      <p class="chat-export-meta">${escapeHtml(metadata)}</p>
     </div>
-    <button type="button" class="chat-export-theme-toggle" onclick="document.documentElement.classList.toggle('dark')">Toggle theme</button>
+    <button type="button" class="chat-export-theme-toggle" onclick="document.documentElement.classList.toggle('dark')">${escapeHtml(i18n.t('chat:export.toggleTheme'))}</button>
   </header>
   ${body}
 </div>

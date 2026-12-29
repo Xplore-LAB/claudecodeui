@@ -9,6 +9,7 @@ import {
   readFileTimestamps,
 } from '@/shared/utils.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
+
 import { CodexSessionNames } from './codex-session-names.service.js';
 
 type ParsedSession = {
@@ -30,10 +31,22 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
    */
   async synchronize(since?: Date): Promise<number> {
     const index = await this.names.read();
+    // A resumed thread keeps its original rollout and birth time. Only recover
+    // known active rows so a scan cannot resurrect archived or deleted sessions.
+    const indexedTimes = new Map<string, number>();
+    if (since) {
+      for (const row of sessionsDb.getAllSessions()) {
+        if (row.provider === this.provider && row.jsonl_path) {
+          indexedTimes.set(row.jsonl_path, Date.parse(row.updated_at));
+        }
+      }
+    }
     const files = await findFilesRecursivelyCreatedAfter(
       path.join(this.codexHome, 'sessions'),
       '.jsonl',
-      since ?? null
+      since ?? null,
+      [],
+      indexedTimes,
     );
 
     let processed = 0;

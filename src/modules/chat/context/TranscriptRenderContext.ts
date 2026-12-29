@@ -1,5 +1,7 @@
 import { createContext, useContext } from 'react';
 
+import type { SyntaxHighlighter } from '@/shared/syntaxHighlighter';
+
 /**
  * Marks a transcript render that is being turned into a document rather than
  * shown on screen.
@@ -10,7 +12,11 @@ import { createContext, useContext } from 'react';
  * subagent panels would come out empty, and their activity caps would truncate
  * for a viewport that does not exist. This flag tells them to render whole.
  */
-export const TranscriptRenderContext = createContext<{ isExporting: boolean }>({ isExporting: false });
+export const TranscriptRenderContext = createContext<{
+  isExporting: boolean;
+  /** Static HTML must render the real code block on the first pass. */
+  highlighter?: typeof SyntaxHighlighter;
+}>({ isExporting: false });
 
 /** True only while the transcript is being rendered into an exported document. */
 export function useIsExportingTranscript(): boolean {

@@ -171,6 +171,10 @@ describe('html export', () => {
     // The fenced block became real markup; the fence characters are gone.
     expect(html).toContain('<code');
     expect(html).not.toContain('```js');
+    const document = new DOMParser().parseFromString(html, 'text/html');
+    const code = document.querySelector('pre code');
+    expect(code?.textContent).toBe('const renamed = 1;');
+    expect(code?.innerHTML).toContain('var(--cc-syntax-');
   });
 
   it('escapes a session title that contains markup', async () => {

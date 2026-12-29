@@ -48,6 +48,20 @@ test('concurrent/reloaded retries deliver once and retain a stable server receip
   });
 });
 
+test('a lost queue response cannot be replayed as a direct send or steering request', async () => {
+  await withDatabase(async () => {
+    let calls = 0;
+    const dispatch = async () => { calls++; };
+    const initial = await deliverTerminalMessageOnce({ ...input, followUp: 'queue' }, dispatch);
+    assert.equal(initial.queued, true);
+    closeConnection();
+    await initializeDatabase();
+    assert.deepEqual(await deliverTerminalMessageOnce(input, dispatch), initial);
+    assert.deepEqual(await deliverTerminalMessageOnce({ ...input, followUp: 'steer' }, dispatch), initial);
+    assert.equal(calls, 1);
+  });
+});
+
 test('an uncertain dispatch is never blindly replayed, including after an in-memory request is gone', async () => {
   await withDatabase(async () => {
     let calls = 0;

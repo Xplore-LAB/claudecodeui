@@ -228,7 +228,7 @@ export default function ChangesView({
                     setSelectedFiles(new Set());
                     enqueueStageOp(() => onUnstageFiles(filesToUnstage));
                   }}
-                  className="text-xs text-primary transition-colors hover:text-primary/80"
+                  className="min-h-9 px-1 text-xs text-primary transition-colors hover:text-primary/80"
                 >
                   {t('git:changes.unstageAll')}
                 </button>
@@ -265,7 +265,7 @@ export default function ChangesView({
                     setSelectedFiles(new Set(changedFiles));
                     enqueueStageOp(() => onStageFiles(filesToStage));
                   }}
-                  className="text-xs text-primary transition-colors hover:text-primary/80"
+                  className="min-h-9 px-1 text-xs text-primary transition-colors hover:text-primary/80"
                 >
                   {t('git:changes.stageAll')}
                 </button>

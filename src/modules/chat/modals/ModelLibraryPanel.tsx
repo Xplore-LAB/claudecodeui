@@ -51,7 +51,7 @@ export default function ModelLibraryPanel({
 }: ModelLibraryPanelProps) {
   const { t: tUi } = useUiTranslation('common');
 
-  const { t } = useTranslation();
+  const { t } = useTranslation('chat');
   const [selectedProvider, setSelectedProvider] = useState(initialProvider);
   const [editing, setEditing] = useState<ProviderModelOption | null>(null);
   const [model, setModel] = useState('');
@@ -128,7 +128,7 @@ export default function ModelLibraryPanel({
     } catch {
       setCustomModelsOnlyErrors((current) => ({
         ...current,
-        [provider]: t('chat:modelLibrary.customModelsOnlyFailed'),
+        [provider]: t('modelLibrary.customModelsOnlyFailed'),
       }));
     } finally {
       setCustomModelsOnlySavingProviders((current) => current.filter((entry) => entry !== provider));
@@ -178,7 +178,7 @@ export default function ModelLibraryPanel({
     const normalizedModel = model.trim();
     const normalizedId = modelId.trim();
     if (!normalizedModel || !normalizedId) {
-      setError(t('chat:misc.enterModelInfo'));
+      setError(t('misc.enterModelInfo'));
       return;
     }
     if (/\s/.test(normalizedId)) {
@@ -208,7 +208,7 @@ export default function ModelLibraryPanel({
       }
       resetForm();
     } catch (caughtError) {
-      setError(caughtError instanceof Error ? caughtError.message : t('chat:misc.modelSaveFailed'));
+      setError(caughtError instanceof Error ? caughtError.message : t('misc.modelSaveFailed'));
     } finally {
       setSaving(false);
     }
@@ -230,7 +230,7 @@ export default function ModelLibraryPanel({
       setConfirmDeleteRecordId(null);
       setNotice(`${option.label} was deleted.`);
     } catch (caughtError) {
-      setError(caughtError instanceof Error ? caughtError.message : t('chat:misc.modelDeleteFailed'));
+      setError(caughtError instanceof Error ? caughtError.message : t('misc.modelDeleteFailed'));
     } finally {
       setDeletingRecordId(null);
     }
@@ -297,7 +297,7 @@ export default function ModelLibraryPanel({
                 size="icon"
                 onClick={resetForm}
                 className="h-8 w-8 rounded-lg"
-                aria-label={t('chat:misc.cancelEditing')}
+                aria-label={t('misc.cancelEditing')}
               >
                 <X className="h-4 w-4" />
               </Button>
@@ -331,7 +331,7 @@ export default function ModelLibraryPanel({
           {providerEffortLevels.length > 0 && (
             <fieldset className="mt-4">
               <legend className="text-xs font-semibold text-foreground">
-                {t('chat:modelLibrary.effortLevels')}
+                {t('modelLibrary.effortLevels')}
               </legend>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {providerEffortLevels.map((level) => {
@@ -354,7 +354,7 @@ export default function ModelLibraryPanel({
                 })}
               </div>
               <p className="mt-1.5 text-[11px] leading-4 text-muted-foreground">
-                {t('chat:modelLibrary.effortLevelsHint')}
+                {t('modelLibrary.effortLevelsHint')}
               </p>
             </fieldset>
           )}
@@ -397,10 +397,10 @@ export default function ModelLibraryPanel({
               />
               <span className="min-w-0">
                 <span className="block text-xs font-semibold text-foreground">
-                  {t('chat:modelLibrary.customModelsOnly')}
+                  {t('modelLibrary.customModelsOnly')}
                 </span>
                 <span className="mt-0.5 block text-[11px] leading-4 text-muted-foreground">
-                  {t('chat:modelLibrary.customModelsOnlyHint', { provider: selectedProviderLabel })}
+                  {t('modelLibrary.customModelsOnlyHint', { provider: selectedProviderLabel })}
                 </span>
               </span>
             </label>
@@ -431,7 +431,7 @@ export default function ModelLibraryPanel({
                           <p className="mt-1 break-all font-mono text-[11px] text-muted-foreground">{option.value}</p>
                           {option.effort && option.effort.values.length > 0 && (
                             <p className="mt-0.5 text-[11px] text-muted-foreground">
-                              {t('chat:modelLibrary.effortSummary', {
+                              {t('modelLibrary.effortSummary', {
                                 levels: option.effort.values.map((level) => level.value).join(' · '),
                               })}
                             </p>
@@ -492,7 +492,7 @@ export default function ModelLibraryPanel({
             {builtInModelsHidden ? (
               <div className="flex items-center gap-2 rounded-2xl border border-dashed border-border bg-background/60 px-4 py-3 text-xs text-muted-foreground">
                 <EyeOff className="h-3.5 w-3.5 shrink-0" />
-                {t('chat:modelLibrary.builtInModelsHidden')}
+                {t('modelLibrary.builtInModelsHidden')}
               </div>
             ) : (
               <div className="overflow-hidden rounded-2xl border border-border/70 bg-background/70">

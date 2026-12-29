@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import type { Dispatch, ReactNode, RefObject, SetStateAction } from 'react';
 
 import { mayContainBareDshView } from '@/modules/chat/utils/dshGoBareViews';
@@ -194,6 +194,21 @@ function ChatMessagesPane({
     return rows;
   }, [chatMessages, hasMoreMessages, isProcessing]);
   const lazyRows = useLazyRowObserver(scrollContainerRef);
+  const sessionKey = selectedSession?.id || currentSessionId || transcriptId;
+  const revealed = useRef<string | null>(null);
+  const ready = !isLoadingSessionMessages && chatMessages.length > 0;
+  // Move the viewport once, never individual messages or a streaming transcript.
+  useLayoutEffect(() => {
+    const view = scrollContainerRef.current;
+    if (!view || !sessionKey || !ready || revealed.current === sessionKey) return;
+    revealed.current = sessionKey;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const transition = view.animate?.([
+      { opacity: 0.64, transform: 'translateY(4px)' },
+      { opacity: 1, transform: 'translateY(0)' },
+    ], { duration: 155, easing: 'cubic-bezier(.2,.7,.25,1)' });
+    return () => transition?.cancel();
+  }, [ready, sessionKey, scrollContainerRef]);
   const transcriptProvider = selectedSession?.__provider ?? selectedSession?.provider ?? provider;
   // ACP plans are user-facing progress, so they stay visible with tool details hidden.
   const renderedMessages = useMemo(
@@ -241,7 +256,8 @@ function ChatMessagesPane({
   return (
     <>
       {(onOpenTerminal || nativePanelEntry || chatMessages.length > 0) && (
-        <div className="relative z-10 mx-auto flex w-full max-w-[var(--chat-column,54.25rem)] shrink-0 items-start justify-between gap-2 px-4 py-1">
+        <div data-export-only={!onOpenTerminal && !nativePanelEntry ? 'true' : undefined}
+          className="chat-transcript-tools relative z-10 mx-auto flex w-full max-w-[var(--chat-column,54.25rem)] shrink-0 items-start justify-between gap-2 px-4 py-1">
           <div className="max-h-24 min-w-0 overflow-y-auto">
             <BackgroundTasksStrip
               messages={chatMessages}
@@ -262,12 +278,13 @@ function ChatMessagesPane({
             )}
             {chatMessages.length > 0 && (
               <ChatExportMenu
+                key={selectedSession?.id || currentSessionId}
                 messages={chatMessages}
                 sessionTitle={selectedSession?.summary || selectedSession?.title}
                 provider={provider}
                 selectedProject={selectedProject}
                 createDiff={createDiff}
-                onLoadFullTranscript={onLoadFullTranscript}
+                onLoadFullTranscript={selectedSession?.id || currentSessionId ? onLoadFullTranscript : undefined}
               />
             )}
           </div>

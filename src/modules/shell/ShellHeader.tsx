@@ -17,6 +17,7 @@ type ShellHeaderProps = {
   disconnectTitle: string;
   restartLabel: string;
   restartTitle: string;
+  hideRestart?: boolean;
   disableRestart: boolean;
   showBypassToggle: boolean;
   bypassEnabled: boolean;
@@ -43,6 +44,7 @@ export default function ShellHeader({
   disconnectTitle,
   restartLabel,
   restartTitle,
+  hideRestart,
   disableRestart,
   showBypassToggle,
   bypassEnabled,
@@ -57,7 +59,7 @@ export default function ShellHeader({
           <div className={`h-2 w-2 rounded-full ${isConnected ? 'bg-green-500' : 'bg-red-500'}`} />
 
           {hasSession && sessionDisplayNameShort && (
-            <span className="text-xs text-blue-600 dark:text-blue-300">({sessionDisplayNameShort}...)</span>
+            <span className="text-xs text-blue-600 dark:text-blue-300">{sessionDisplayNameShort}</span>
           )}
 
           {!hasSession && <span className="text-xs text-muted-foreground">{statusNewSessionText}</span>}
@@ -101,7 +103,7 @@ export default function ShellHeader({
             </button>
           )}
 
-          <button
+          {!hideRestart && <button
             type="button"
             onClick={onRestart}
             disabled={disableRestart}
@@ -110,7 +112,7 @@ export default function ShellHeader({
           >
             <RotateCcw className={`h-3.5 w-3.5 ${isRestarting ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>{restartLabel}</span>
-          </button>
+          </button>}
         </div>
       </div>
 

@@ -61,6 +61,27 @@
     "failed": "Could not switch the account."
   },
   "terminalChat": {
+    "queue": "Queue",
+    "steer": "Steer",
+    "followUpHint": "Queue for later or steer this turn",
+    "steerHint": "Add to the current turn now",
+    "queueHint": "Messages run in order after this turn. You can close the page.",
+    "pendingCount": "{{count}} queued",
+    "receipts": {
+      "queued": "Added to queue",
+      "steered": "Sent to this turn",
+      "sent": "Sent",
+      "waiting": "Waiting for AI…"
+    },
+    "moveFirst": "Move first",
+    "cancelQueue": "Remove",
+    "queuedInput": "Pending input",
+    "queueChanged": "The queue changed. Check the latest order.",
+    "turnChanged": "The turn changed. Check it before sending again.",
+    "commandBusy": "Use the terminal for commands during this turn.",
+    "busyBeforeSend": "Not sent. Press Send again when this turn finishes.",
+    "confirmBeforeSend": "Not sent. Confirm the pending action in the terminal first.",
+    "checkFailed": "Could not check the terminal. Nothing was sent. Please try again.",
     "resumeOnSend": "Sending resumes the original Codex conversation",
     "threadOccupied": "This conversation is open in another Codex process. Close that process or wait for it to release the conversation, then retry.",
     "sessionStatus": "Session status",
@@ -384,7 +405,7 @@
     "loading": "Loading terminal...",
     "connecting": "Connecting to shell...",
     "startSession": "Start a new Claude session",
-    "resumeSession": "Resume session: {{displayName}}...",
+    "resumeSession": "Resume session: {{displayName}}",
     "runCommand": "Run {{command}} in {{projectName}}",
     "openAgent": "Open {{agent}} in {{projectName}}",
     "startCli": "Starting Claude CLI in {{projectName}}",
@@ -452,6 +473,10 @@
   },
   "export": {
     "trigger": "Export conversation",
+    "failed": "Couldn’t export the full conversation.",
+    "metadata_one": "{{count}} message · exported {{date}}",
+    "metadata_other": "{{count}} messages · exported {{date}}",
+    "toggleTheme": "Toggle theme",
     "heading": "Export as",
     "untitled": "Conversation",
     "html": {

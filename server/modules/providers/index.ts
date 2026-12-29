@@ -11,6 +11,7 @@ export { providerModelsService } from './services/provider-models.service.js';
 export { sessionsService } from './services/sessions.service.js';
 export { queueSessionRecentTopic } from './services/session-recent-topic.service.js';
 
+export { terminalResources } from './services/terminal-resources.service.js';
 export { initializeSessionsWatcher } from './services/sessions-watcher.service.js';
 export { closeSessionsWatcher } from './services/sessions-watcher.service.js';
 

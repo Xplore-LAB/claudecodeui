@@ -8,6 +8,7 @@ import test, { mock } from 'node:test';
 
 import { appConfigDb, closeConnection, initializeDatabase, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
+import { terminalResources } from '@/modules/providers/services/terminal-resources.service.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import { codexAppServer } from '@/modules/providers/list/codex/codex-app-server.client.js';
 import { chatRunRegistry } from '@/modules/websocket/index.js';
@@ -194,13 +195,20 @@ test('the sidebar poll reports only live terminal responses, including a newly s
       execFileSync('tmux', ['-L', socket, 'new-session', '-d', '-s', terminalName, 'sleep 60'], { stdio: 'ignore' });
       assert.deepEqual(await read(), [sessionId]);
 
+      const progress = '正在核对会话里的最新进度';
+      await appendFile(transcript, JSON.stringify({
+        type: 'response_item', timestamp: new Date(now - 1700).toISOString(),
+        payload: { type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: progress }] },
+      }) + '\n');
+      assert.equal((await sessionsService.listTerminalSessionActivity(socket)).focusSessions[0]?.progress, progress);
       await appendFile(transcript, event('request_user_input', now - 1500));
       assert.deepEqual(await sessionsService.listTerminalSessionActivity(socket), {
         terminalSessionIds: [], terminalStates: { [sessionId]: 'action_required' },
+        focusSessions: [{ id: sessionId, projectPath: root, summary: '', provider: 'codex', queued: 0, progress }],
       });
       await appendFile(transcript, event('task_complete', now - 1000));
       assert.deepEqual(await sessionsService.listTerminalSessionActivity(socket), {
-        terminalSessionIds: [], terminalStates: { [sessionId]: 'completed' },
+        terminalSessionIds: [], terminalStates: { [sessionId]: 'completed' }, focusSessions: [],
       });
 
       appConfigDb.set(`terminal-submission:${sessionId}`, String(now));
@@ -547,5 +555,21 @@ test('an unreadable registry never fails the running-sessions poll', { concurren
         );
       },
     );
+  });
+});
+
+test('sleep markers are bound to one native transcript and missing files never spawn another writer', async () => {
+  await withIsolatedDatabase(async () => {
+    const native = randomUUID();
+    const id = sessionsDb.createSession(native, 'codex', os.tmpdir(), 'Sleep test', undefined, undefined, '/missing/' + native + '.jsonl');
+    const key = 'terminal-power:' + id;
+    appConfigDb.set(key, 'sleep:' + randomUUID());
+    assert.equal(sessionsService.getSessionDetailsById(id).terminalSleeping, undefined);
+    appConfigDb.set(key, 'sleep:' + native);
+    assert.equal(sessionsService.getSessionDetailsById(id).terminalSleeping, true);
+    await assert.rejects(terminalResources.change(id, 'wake'), { code: 'TERMINAL_PROTECTED' });
+    await assert.rejects(terminalResources.change(id, 'sleep'), { code: 'TERMINAL_PROTECTED' });
+    assert.equal(appConfigDb.get(key), 'sleep:' + native);
+    assert.equal(sessionsService.getSessionDetailsById(id).terminalActive, false);
   });
 });
