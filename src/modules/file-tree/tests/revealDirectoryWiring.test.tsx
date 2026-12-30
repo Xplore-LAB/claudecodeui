@@ -121,3 +121,41 @@ test('folder refresh is directly accessible and preserves expanded directories',
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
   assert.ok(await screen.findByText('0001-first.md'));
 });
+
+test('type and path filters compose, count only matching files and restore the original tree', async () => {
+  render(<FileTree selectedProject={project} />);
+  await screen.findByText('decisions');
+  const input = screen.getByRole<HTMLInputElement>('textbox');
+  fireEvent.click(screen.getByRole('button', { name: 'Docs' }));
+  assert.ok(screen.getByText('1 found'));
+  fireEvent.change(input, { target: { value: '.\\DECISIONS\\0001' } });
+  assert.ok(screen.getByText('0001-first.md'));
+  fireEvent.click(screen.getByRole('button', { name: 'Images' }));
+  assert.ok(screen.getByText('0 found'));
+  assert.equal(screen.queryByText('decisions'), null);
+  fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+  assert.equal(input.value, '');
+  assert.ok(screen.getByText('decisions'));
+  assert.equal(screen.queryByText('0001-first.md'), null);
+});
+
+test('opening a directory-only hit shows its actual contents instead of an empty filtered branch', async () => {
+  render(<FileTree selectedProject={project} />);
+  await screen.findByText('decisions');
+  const input = screen.getByRole<HTMLInputElement>('textbox');
+  fireEvent.change(input, { target: { value: 'decisions' } });
+  assert.equal(screen.queryByText('0001-first.md'), null);
+  fireEvent.click(screen.getByRole('button', { name: 'decisions' }));
+  assert.equal(input.value, '');
+  assert.ok(screen.getByText('0001-first.md'));
+});
+
+test('chat folder jumps take priority over filters and reset both type and text', async () => {
+  const { rerender } = render(<FileTree selectedProject={project} />);
+  await screen.findByText('decisions');
+  fireEvent.click(screen.getByRole('button', { name: 'Images' }));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'photo' } });
+  rerender(<FileTree selectedProject={project} revealDirectory={{ path: 'decisions/' }} />);
+  assert.ok(await screen.findByText('0001-first.md'));
+  assert.equal(screen.getByRole('button', { name: 'All' }).getAttribute('aria-pressed'), 'true');
+});

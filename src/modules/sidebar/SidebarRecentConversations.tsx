@@ -1,5 +1,5 @@
 import { useTranslation as useUiTranslation } from 'react-i18next';
-import { MessageSquare } from 'lucide-react';
+import { ListFilter, MessageSquare } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import type { TFunction } from 'i18next';
 
@@ -34,6 +34,7 @@ type SidebarRecentConversationsProps = {
   ) => void;
   onLoadMore: () => void;
   onRetry: () => void;
+  onOpenWorkbench?: () => void;
   t: TFunction;
 };
 
@@ -69,6 +70,7 @@ export default function SidebarRecentConversations({
   onConversationSelect,
   onLoadMore,
   onRetry,
+  onOpenWorkbench,
   t,
 }: SidebarRecentConversationsProps) {
   const { focus, states } = useProjectActivity();
@@ -108,11 +110,15 @@ export default function SidebarRecentConversations({
 
   return (
     <div className="px-1" data-testid="recent-conversations-list">
-      <div className="flex items-center justify-between px-2 pb-1.5 pt-0.5">
+      <div className="flex items-center gap-1.5 px-2 py-0.5">
         <span className="text-[11px] font-medium text-muted-foreground">
           {t('recent.title', 'Recent conversations')}
         </span>
         <span className="rounded-full bg-primary/10 px-1.5 text-[10px] font-medium tabular-nums text-primary">{total}</span>
+        {onOpenWorkbench && <button type="button" aria-haspopup="dialog" onClick={onOpenWorkbench}
+          className="ml-auto inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-xs font-medium text-foreground hover:bg-accent">
+          <ListFilter size={14} aria-hidden />{t('workbench.title')}
+        </button>}
       </div>
 
       <div ref={rowsRef} className="relative space-y-0.5" data-recent-rows="">

@@ -453,6 +453,16 @@
     "renameSessionLabel": "Session title"
   },
   "fileTree": {
+    "filter": {
+      "label": "Filter by type",
+      "all": "All",
+      "documents": "Docs",
+      "tables": "Tables",
+      "images": "Images",
+      "code": "Code",
+      "clear": "Clear filters",
+      "results": "{{count}} found"
+    },
     "partialTree": "Large project. Folders load as you open them. Search covers loaded files.",
     "refreshContent": "Refresh file",
     "loading": "Loading files...",
@@ -462,7 +472,7 @@
     "simpleView": "Simple view",
     "compactView": "Compact view",
     "detailedView": "Detailed view",
-    "searchPlaceholder": "Search files and folders...",
+    "searchPlaceholder": "Search by name or path",
     "clearSearch": "Clear search",
     "name": "Name",
     "size": "Size",

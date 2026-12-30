@@ -412,6 +412,7 @@ export default function SidebarContent({
           ) : null
         ) : searchMode === 'conversations' ? (
           <SidebarRecentConversations
+            onOpenWorkbench={onOpenWorkbench}
             conversations={recentConversations}
             total={recentConversationsTotal}
             hasMore={recentConversationsHasMore}

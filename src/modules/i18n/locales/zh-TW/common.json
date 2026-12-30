@@ -288,6 +288,16 @@
     "projectFiles": "專案檔案"
   },
   "fileTree": {
+    "filter": {
+      "label": "依檔案類型篩選",
+      "all": "全部",
+      "documents": "文件",
+      "tables": "表格",
+      "images": "圖片",
+      "code": "程式碼",
+      "clear": "清除篩選",
+      "results": "{{count}} 項"
+    },
     "partialTree": "大型專案依展開的目錄載入。搜尋範圍為已載入的檔案。",
     "refreshContent": "重新整理檔案內容",
     "loading": "正在載入檔案...",
@@ -297,7 +307,7 @@
     "simpleView": "簡易檢視",
     "compactView": "精簡檢視",
     "detailedView": "詳細檢視",
-    "searchPlaceholder": "搜尋檔案和資料夾...",
+    "searchPlaceholder": "搜尋檔名或路徑",
     "clearSearch": "清除搜尋",
     "name": "名稱",
     "size": "大小",

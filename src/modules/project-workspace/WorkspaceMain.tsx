@@ -431,6 +431,7 @@ function WorkspaceMain({
             <div className="h-full overflow-hidden">
               <Suspense fallback={null}>
                 <FileTree
+                  key={selectedProject.projectId}
                   selectedProject={selectedProject}
                   onFileOpen={handleFileOpen}
                   revealDirectory={revealDirectory}

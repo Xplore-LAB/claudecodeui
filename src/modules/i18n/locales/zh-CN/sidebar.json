@@ -109,6 +109,9 @@
     "retry": "点击重试获取 AGY 额度"
   },
   "codexQuota": {
+    "resetIn": "还需 {{duration}}",
+    "awaitingUpdate": "已到重置时间，等待更新",
+    "checkedAt": "{{time}} 查询",
     "apiBalance": "API 余额",
     "staleBalance": "上次读数",
     "resetCards": "重置卡 · 剩余 {{count}} 张",
@@ -251,6 +254,16 @@
     "archiveSessionsNotice_other": "归档会将所选会话移出活动列表，但保留其历史记录。"
   },
   "workbench": {
+    "filters": {
+      "all": "全部",
+      "waiting": "待操作",
+      "running": "运行中",
+      "issues": "异常"
+    },
+    "search": "搜索标题、话题或项目",
+    "loadedOnly": "仅筛选已加载的会话，可在下方加载更多。",
+    "noMatches": "没有符合条件的会话",
+    "clear": "清除筛选",
     "title": "会话工作台",
     "close": "关闭会话工作台",
     "conversation": "会话",

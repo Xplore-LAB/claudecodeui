@@ -10,7 +10,7 @@ type FileTreeBodyProps = {
   files: FileTreeNode[];
   filteredFiles: FileTreeNode[];
   error?: string | null;
-  searchQuery: string;
+  isSearching: boolean;
   viewMode: FileTreeViewMode;
   expandedDirs: Set<string>;
   onItemClick: (item: FileTreeNode) => void;
@@ -43,7 +43,7 @@ export default function FileTreeBody({
   files,
   filteredFiles,
   error,
-  searchQuery,
+  isSearching,
   viewMode,
   expandedDirs,
   onItemClick,
@@ -84,7 +84,7 @@ export default function FileTreeBody({
           title={t('fileTree.noFilesFound')}
           description={t('fileTree.checkProjectPath')}
         />
-      ) : filteredFiles.length === 0 && searchQuery ? (
+      ) : filteredFiles.length === 0 && isSearching ? (
         <FileTreeEmptyState
           icon={Search}
           title={t('fileTree.noMatchesFound')}

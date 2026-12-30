@@ -13,21 +13,27 @@ const IMAGE_FILE_EXTENSIONS = new Set([
   'bmp',
 ]);
 
-export function filterFileTree(items: FileTreeNode[], query: string): FileTreeNode[] {
-  return items.reduce<FileTreeNode[]>((filteredItems, item) => {
-    const matchesName = item.name.toLowerCase().includes(query);
-    const filteredChildren =
-      item.type === 'directory' && item.children ? filterFileTree(item.children, query) : [];
-
-    if (matchesName || filteredChildren.length > 0) {
-      filteredItems.push({
-        ...item,
-        children: filteredChildren,
-      });
+// Match relative paths without leaking the host's project prefix into a search.
+// Keep ancestors to disambiguate duplicate filenames, but don't count them as hits.
+export function filterFileTree(items: FileTreeNode[], query: string, filePattern?: RegExp) {
+  const needle = query.replace(/\\/g, '/').replace(/^\.\//, '');
+  const byPath = needle.includes('/');
+  let matches = 0;
+  function visit(nodes: FileTreeNode[], parent = ''): FileTreeNode[] {
+    const results: FileTreeNode[] = [];
+    for (const node of nodes) {
+      const relative = byPath ? parent + node.name : node.name;
+      const directory = node.type === 'directory';
+      const children = directory && node.children ? visit(node.children, relative + '/') : [];
+      const match = (!filePattern || (!directory && filePattern.test(node.name)))
+        && relative.toLowerCase().includes(needle);
+      if (match) matches++;
+      if (match || children.length) results.push(directory ? { ...node, children } : node);
     }
-
-    return filteredItems;
-  }, []);
+    return results;
+  }
+  const filteredFiles = visit(items);
+  return { filteredFiles, matches };
 }
 
 // During search we auto-expand every directory present in the filtered subtree.

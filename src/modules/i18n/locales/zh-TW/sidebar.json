@@ -93,6 +93,9 @@
     "retry": "點擊重試取得 AGY 額度"
   },
   "codexQuota": {
+    "resetIn": "還需 {{duration}}",
+    "awaitingUpdate": "已到重設時間，等待更新",
+    "checkedAt": "{{time}} 查詢",
     "apiBalance": "API 餘額",
     "staleBalance": "上次讀數",
     "resetCards": "重置卡 · 剩餘 {{count}} 張",
@@ -203,6 +206,16 @@
     "projectsScanned_other": "{{count}} 個專案已掃描"
   },
   "workbench": {
+    "filters": {
+      "all": "全部",
+      "waiting": "待操作",
+      "running": "執行中",
+      "issues": "異常"
+    },
+    "search": "搜尋標題、話題或專案",
+    "loadedOnly": "只篩選已載入的對話，可在下方載入更多。",
+    "noMatches": "沒有符合條件的對話",
+    "clear": "清除篩選",
     "title": "對話工作台",
     "close": "關閉對話工作台",
     "conversation": "對話",

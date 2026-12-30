@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 
+import { QuotaRefresh, QuotaWindowRow } from '@/modules/sidebar/QuotaWindowRow';
 import { PopupDetails } from '@/shared/ui';
 import type { CodexQuotaWindow } from '@/shared/types';
 import { formatQuotaDuration } from '@/shared/utils';
@@ -87,7 +88,7 @@ type SidebarCodexQuotaProps = {
 export default function SidebarCodexQuota({ selectedCodexSessionId = null }: SidebarCodexQuotaProps = {}) {
   const { t, i18n } = useTranslation('sidebar');
   // Keep the last response visible during a refresh. An empty result indicates unavailable quota.
-  const [quota, setQuota] = useState<CodexQuota | null>(null);
+  const [quota, setQuota] = useState<(CodexQuota & { checkedAt: number }) | null>(null);
   // Tracks saved local Codex account slots and which slot is currently active for quick switching.
   const [accountsState, setAccountsState] = useState<CodexAccountsState | null>(null);
   // Prevents concurrent account switch requests and drives the button loading state.
@@ -110,21 +111,23 @@ export default function SidebarCodexQuota({ selectedCodexSessionId = null }: Sid
   const [switchRetry, setSwitchRetry] = useState<{ slot: string; force: boolean } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
-  const quotaInFlightRef = useRef(false);
+  // A late poll must not overwrite a newer manual refresh or an account change.
+  const quotaInFlightRef = useRef<symbol | null>(null);
 
   const fetchQuota = useCallback(async (force = false) => {
     const signal = abortRef.current?.signal;
     if (!signal || signal.aborted) return;
     if (!force && (document.hidden || quotaInFlightRef.current)) return;
-    quotaInFlightRef.current = true;
+    const request = Symbol();
+    quotaInFlightRef.current = request;
     try {
       const response = await api.providers.codexQuota(signal);
       const { data } = await readApiJson<{ data: CodexQuota }>(response);
-      if (!signal.aborted) setQuota(data);
+      if (!signal.aborted && quotaInFlightRef.current === request) setQuota({ ...data, checkedAt: Date.now() });
     } catch {
-      if (!signal.aborted) setQuota({ windows: [] });
+      if (!signal.aborted && quotaInFlightRef.current === request) setQuota({ windows: [], checkedAt: Date.now() });
     } finally {
-      quotaInFlightRef.current = false;
+      if (quotaInFlightRef.current === request) quotaInFlightRef.current = null;
     }
   }, []);
 
@@ -389,7 +392,6 @@ export default function SidebarCodexQuota({ selectedCodexSessionId = null }: Sid
 
   const locale = i18n.resolvedLanguage || i18n.language;
   const percent = new Intl.NumberFormat(locale, { style: 'percent' });
-  const dateTime = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
   const expiryTime = new Intl.DateTimeFormat(locale, {
     year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
@@ -439,25 +441,14 @@ export default function SidebarCodexQuota({ selectedCodexSessionId = null }: Sid
         )}
       </summary>
       <div className="absolute inset-x-0 bottom-full z-40 mb-1 max-h-[50dvh] space-y-2.5 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-3 shadow-lg">
-        {hasQuotaData ? (
+        {quota && hasQuotaData ? (
           <>
-            <ul className="space-y-1 text-muted-foreground">
-              {orderedWindows.map(({ durationMinutes, remainingPercent, resetsAt }, index) => {
-                const reset = resetsAt === null ? null : new Date(resetsAt * 1000);
-                return (
-                  <li key={index} className="flex flex-wrap items-baseline justify-between gap-x-2 tabular-nums">
-                    <span className="whitespace-nowrap">
-                      {formatQuotaDuration(durationMinutes, t)} · {t('codexQuota.remaining', { percent: percent.format(remainingPercent / 100) })}
-                    </span>
-                    {reset && (
-                      <time className="whitespace-nowrap" dateTime={reset.toISOString()}>
-                        {t('codexQuota.resetsAt', { time: dateTime.format(reset) })}
-                      </time>
-                    )}
-                  </li>
-                );
-              })}
+            <ul className="space-y-3 text-muted-foreground">
+              {orderedWindows.map((bucket, index) => (
+                <QuotaWindowRow key={`${bucket.durationMinutes}-${index}`} bucket={bucket} checkedAt={quota.checkedAt} />
+              ))}
             </ul>
+            <QuotaRefresh checkedAt={quota.checkedAt} busy={isRefreshingQuota} onRefresh={handleManualRefresh} />
             {resetCards && (
               <div className="space-y-1 text-muted-foreground">
                 <div className="font-medium text-foreground">{t('codexQuota.resetCards', { count: resetCards.availableCount })}</div>

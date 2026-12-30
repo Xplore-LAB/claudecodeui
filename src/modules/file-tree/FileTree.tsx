@@ -66,7 +66,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory,
   );
   const { viewMode, changeViewMode } = useFileTreeViewMode();
   const { searchQuery, setSearchQuery, filteredFiles, isSearching, expandedSearchDirs,
-    toggleSearchDirectory, collapseSearchResults } = useFileTreeSearch(files);
+    toggleSearchDirectory, collapseSearchResults, clearSearch, matches, kinds, kind, selectKind, viewport } = useFileTreeSearch(files);
 
   // The reveal request already served, so a later tree refresh does not fold
   // the folders open again over a collapse the user has since made.
@@ -88,6 +88,12 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory,
   });
   const operationLoading = operations.operationLoading || upload.operationLoading;
 
+  const scrollToFolder = useCallback((path: string, block: ScrollLogicalPosition) => {
+    const rows = treeRef.current?.querySelectorAll<HTMLElement>('[data-folder-path]');
+    const row = rows && Array.from(rows).find(entry => entry.dataset.folderPath === path);
+    row?.scrollIntoView?.({ block });
+  }, [treeRef]);
+
   useEffect(() => {
     if (!revealDirectory || !projectRoot || !revealReady || revealedRef.current === revealDirectory) {
       return;
@@ -100,19 +106,17 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory,
       return;
     }
 
-    setSearchQuery('');
+    clearSearch();
     const targetDirectory = relativeDirectoryReference(projectRoot, target);
     expandDirectories(paths, requestedDirectory === targetDirectory ? targetDirectory ?? undefined : undefined);
     // Wait for the expanded rows to mount before scrolling to the target.
     const frame = requestAnimationFrame(() => {
-      const rows = treeRef.current?.querySelectorAll<HTMLElement>('[data-folder-path]');
-      const row = rows && Array.from(rows).find((entry) => entry.dataset.folderPath === target);
-      row?.scrollIntoView?.({ block: 'start' });
+      scrollToFolder(target, 'start');
       onDirectoryRevealed?.(revealDirectory);
     });
     return () => cancelAnimationFrame(frame);
   }, [expandDirectories, files, onDirectoryRevealed, projectRoot, requestedDirectory, revealDirectory,
-    revealReady, setSearchQuery, treeRef]);
+    revealReady, clearSearch, scrollToFolder]);
 
   // Folder-targeted uploads (context menu / hover button) share one hidden
   // input; the target path is remembered until the user picks the files.
@@ -161,6 +165,16 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory,
   const handleItemClick = useCallback(
     (item: FileTreeNode) => {
       if (item.type === 'directory') {
+        // A directory-only hit has no matching children to expand. Open the original branch.
+        if (isSearching && !item.children?.length && projectRoot) {
+          const paths = directoryRevealPaths(files, projectRoot, item.path);
+          if (paths.at(-1) === item.path) {
+            clearSearch();
+            expandDirectories(paths);
+            requestAnimationFrame(() => scrollToFolder(item.path, 'nearest'));
+            return;
+          }
+        }
         (isSearching ? toggleSearchDirectory : toggleDirectory)(item.path);
         return;
       }
@@ -179,7 +193,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory,
 
       onFileOpen?.(item.path);
     },
-    [isSearching, onFileOpen, selectedProject, toggleDirectory, toggleSearchDirectory],
+    [clearSearch, expandDirectories, files, isSearching, onFileOpen, projectRoot, selectedProject, toggleDirectory, toggleSearchDirectory, scrollToFolder],
   );
 
   const formatRelativeTimeLabel = useCallback(
@@ -242,9 +256,26 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory,
         uploadProgress={upload.uploadProgress?.progress ?? null}
       />
 
+      <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1" role="group" aria-label={t('fileTree.filter.label')}>
+        <div className="flex min-w-0 gap-0.5 overflow-x-auto">
+          {kinds.map(option => (
+            <button key={option.key} type="button" aria-pressed={kind === option}
+              onClick={() => selectKind(option)}
+              className="h-9 shrink-0 rounded-lg px-2 text-[13px] font-medium text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-pressed:bg-[hsl(var(--selected))] aria-pressed:text-foreground motion-safe:transition-colors">
+              {t(`fileTree.filter.${option.key}`)}
+            </button>
+          ))}
+        </div>
+        {isSearching && <button type="button" onClick={clearSearch} title={t('fileTree.filter.clear')}
+          aria-label={t('fileTree.filter.clear')}
+          className="ml-auto inline-flex h-9 shrink-0 items-center gap-1 rounded-lg px-1.5 text-xs tabular-nums text-muted-foreground hover:bg-accent">
+          <span role="status">{t('fileTree.filter.results', { count: matches })}</span><X aria-hidden size={14} />
+        </button>}
+      </div>
+
       <FileTreeUploadProgress upload={upload.uploadProgress} />
 
-      <ScrollArea className="min-h-0 flex-1">
+      <ScrollArea ref={viewport} className="min-h-0 flex-1">
         {viewMode === 'detailed' && filteredFiles.length > 0 && <FileTreeDetailedColumns />}
         <div className="px-2 py-1">
           {/* New item input */}
@@ -288,7 +319,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory,
             files={files}
             filteredFiles={filteredFiles}
             error={files.length ? null : error}
-            searchQuery={searchQuery}
+            isSearching={isSearching}
             viewMode={viewMode}
             expandedDirs={isSearching ? expandedSearchDirs : expandedDirs}
             onItemClick={handleItemClick}

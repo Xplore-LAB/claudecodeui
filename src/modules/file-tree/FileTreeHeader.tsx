@@ -47,6 +47,7 @@ export default function FileTreeHeader({
   uploadProgress,
 }: FileTreeHeaderProps) {
   const { t } = useTranslation();
+  const searchRef = useRef<HTMLInputElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const currentView = VIEW_MODES.find(({ mode }) => mode === viewMode) ?? VIEW_MODES[2];
   const actions: ActionMenuItem[] = [];
@@ -69,6 +70,13 @@ export default function FileTreeHeader({
         <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <Input
           type="text"
+          ref={searchRef}
+          onKeyDown={event => {
+            if (event.key === 'Escape' && searchQuery && !event.nativeEvent.isComposing) {
+              event.stopPropagation();
+              onSearchQueryChange('');
+            }
+          }}
           placeholder={t('fileTree.searchPlaceholder')}
           aria-label={t('fileTree.searchPlaceholder')}
           value={searchQuery}
@@ -80,7 +88,7 @@ export default function FileTreeHeader({
             variant="ghost"
             size="icon"
             className="absolute right-0 top-0 h-10 w-9"
-            onClick={() => onSearchQueryChange('')}
+            onClick={() => { onSearchQueryChange(''); searchRef.current?.focus(); }}
             title={t('fileTree.clearSearch')}
             aria-label={t('fileTree.clearSearch')}
           >

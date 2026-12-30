@@ -1473,6 +1473,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .mobile-mode-indicator { transition: inset-inline-start 205ms cubic-bezier(.2,.82,.22,1); }
+  .quota-reading { animation: motion-content-in 175ms var(--motion-ease); }
   .workspace-touch-sidebar:not(.workspace-touch-sidebar-closed) .workspace-touch-sidebar-panel {
     transition-duration: 245ms;
     transition-timing-function: cubic-bezier(.16,.86,.23,1);

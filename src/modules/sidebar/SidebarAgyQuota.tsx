@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { ChevronUp, RefreshCw } from 'lucide-react';
 
+import { QuotaRefresh, QuotaWindowRow } from '@/modules/sidebar/QuotaWindowRow';
 import { PopupDetails } from '@/shared/ui';
 import { api, readApiJson } from '@/shared/api';
 
@@ -24,15 +24,6 @@ type AgyQuota = {
 };
 
 const QUOTA_REFRESH_MS = 60_000;
-const MINUTES_PER_HOUR = 60;
-const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR;
-
-function formatWindowDuration(minutes: number | null, fallbackWindow: string, t: TFunction<'sidebar'>): string {
-  if (minutes === null) return fallbackWindow || t('codexQuota.window');
-  if (minutes % MINUTES_PER_DAY === 0) return t('codexQuota.days', { count: minutes / MINUTES_PER_DAY });
-  if (minutes % MINUTES_PER_HOUR === 0) return t('codexQuota.hours', { count: minutes / MINUTES_PER_HOUR });
-  return t('codexQuota.minutes', { count: minutes });
-}
 
 function formatShortGroupName(name: string): string {
   const lower = name.toLowerCase();
@@ -46,7 +37,7 @@ function formatShortGroupName(name: string): string {
 export default function SidebarAgyQuota() {
   const { t, i18n } = useTranslation('sidebar');
   // Keep the last response visible during a refresh. An empty groups list indicates unavailable quota.
-  const [quota, setQuota] = useState<AgyQuota | null>(null);
+  const [quota, setQuota] = useState<(AgyQuota & { checkedAt: number }) | null>(null);
   // Tracks manual retry requests when AGY quota is temporarily unavailable.
   const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -56,14 +47,14 @@ export default function SidebarAgyQuota() {
   const fetchQuota = useCallback(async (force = false) => {
     const signal = abortRef.current?.signal;
     if (!signal || signal.aborted) return;
-    if (!force && (document.hidden || inFlightRef.current)) return;
+    if (inFlightRef.current || (!force && document.hidden)) return;
     inFlightRef.current = true;
     try {
       const response = await api.providers.agyQuota(signal);
       const { data } = await readApiJson<{ data: AgyQuota }>(response);
-      if (!signal.aborted) setQuota(data);
+      if (!signal.aborted) setQuota({ ...data, checkedAt: Date.now() });
     } catch {
-      if (!signal.aborted) setQuota({ groups: [] });
+      if (!signal.aborted) setQuota({ groups: [], checkedAt: Date.now() });
     } finally {
       inFlightRef.current = false;
     }
@@ -116,7 +107,6 @@ export default function SidebarAgyQuota() {
 
   const locale = i18n.resolvedLanguage || i18n.language;
   const percent = new Intl.NumberFormat(locale, { style: 'percent' });
-  const dateTime = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
   let summaryEntry: { groupName: string; bucket: AgyQuotaBucket } | undefined;
   for (const group of groups) {
@@ -142,25 +132,14 @@ export default function SidebarAgyQuota() {
         {groups.map((group) => (
           <div key={group.name} className="space-y-1">
             <div className="font-medium text-foreground">{group.name}</div>
-            <ul className="space-y-1 text-muted-foreground">
-              {group.buckets.map((bucket) => {
-                const reset = bucket.resetsAt === null ? null : new Date(bucket.resetsAt * 1000);
-                return (
-                  <li key={bucket.id} className="flex flex-wrap items-baseline justify-between gap-x-2 tabular-nums">
-                    <span className="whitespace-nowrap">
-                      {formatWindowDuration(bucket.durationMinutes, bucket.window, t)} · {t('codexQuota.remaining', { percent: percent.format(bucket.remainingPercent / 100) })}
-                    </span>
-                    {reset && (
-                      <time className="whitespace-nowrap" dateTime={reset.toISOString()}>
-                        {t('codexQuota.resetsAt', { time: dateTime.format(reset) })}
-                      </time>
-                    )}
-                  </li>
-                );
-              })}
+            <ul className="space-y-3 text-muted-foreground">
+              {group.buckets.map(bucket => (
+                <QuotaWindowRow key={bucket.id} bucket={bucket} fallback={bucket.window} checkedAt={quota.checkedAt} />
+              ))}
             </ul>
           </div>
         ))}
+        <QuotaRefresh checkedAt={quota.checkedAt} busy={isRefreshing} onRefresh={handleRetry} />
       </div>
     </PopupDetails>
   );

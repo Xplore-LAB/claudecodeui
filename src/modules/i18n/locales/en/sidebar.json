@@ -98,6 +98,9 @@
     "retry": "Retry fetching AGY quota"
   },
   "codexQuota": {
+    "resetIn": "In {{duration}}",
+    "awaitingUpdate": "Awaiting update",
+    "checkedAt": "Checked {{time}}",
     "apiBalance": "API balance",
     "staleBalance": "Last reading",
     "resetCards_one": "Reset cards · {{count}} left",
@@ -217,6 +220,16 @@
     "archiveOnlyTooltip": "Archive only"
   },
   "workbench": {
+    "filters": {
+      "all": "All",
+      "waiting": "Waiting",
+      "running": "Running",
+      "issues": "Issues"
+    },
+    "search": "Search titles, topics or projects",
+    "loadedOnly": "Filtering loaded conversations. Load more to include older ones.",
+    "noMatches": "No matching conversations",
+    "clear": "Clear filters",
     "title": "Session workbench",
     "close": "Close session workbench",
     "conversation": "Conversation",
