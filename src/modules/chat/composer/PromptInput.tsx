@@ -199,6 +199,8 @@ export const PromptInputSubmit = React.forwardRef<HTMLButtonElement, PromptInput
     // The status comes from the PromptInput root, which is the only place it is set.
     const { status } = usePromptInput();
     const isActive = status === 'submitted' || status === 'streaming';
+    // Only replace the glyph. The focused button and its submit/stop behavior stay mounted.
+    const face = props['aria-busy'] ? 'pending' : typeof children === 'string' ? 'queue' : status;
 
     return (
       <Button
@@ -209,11 +211,13 @@ export const PromptInputSubmit = React.forwardRef<HTMLButtonElement, PromptInput
         className={cn('h-10 w-10 shrink-0 rounded-xl shadow-sm shadow-primary/20', className)}
         {...props}
       >
-        {children ?? (isActive ? (
-          <SquareIcon className="h-3.5 w-3.5 fill-current" />
-        ) : (
-          <SendHorizonalIcon className="h-4 w-4" />
-        ))}
+        <span key={face} className="composer-submit-face inline-flex items-center justify-center" data-face={face}>
+          {children ?? (isActive ? (
+            <SquareIcon className="h-3.5 w-3.5 fill-current" />
+          ) : (
+            <SendHorizonalIcon className="h-4 w-4" />
+          ))}
+        </span>
       </Button>
     );
   }

@@ -114,7 +114,9 @@ export default function SidebarModeTabs({
 
   if (isMobile) {
     return (
-      <div className="flex items-center gap-0.5">
+      <div className="mobile-mode-track relative isolate flex items-center">
+        <span aria-hidden className="mobile-mode-indicator absolute inset-y-0 -z-10 rounded-lg"
+          style={{ width: (100 / tabs.length) + '%', insetInlineStart: (100 * activeIndex / tabs.length) + '%' }} />
         {tabs.map(tab => {
           const label = tab.mode === 'running' ? t('search.runningShort', { defaultValue: 'Live' })
             : tab.mode === 'archived' ? t('search.archiveShort', { defaultValue: 'Archive' }) : tab.label;

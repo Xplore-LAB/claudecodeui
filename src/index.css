@@ -1464,3 +1464,41 @@
   from { opacity: .5; transform: translateY(2px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/* Keep the phone drawer's position legible without moving the labels or their hit areas. */
+.desktop-sidebar-modes .mobile-mode-track button[aria-pressed="true"] { background: transparent; }
+.mobile-mode-indicator { background: hsl(var(--selected)); pointer-events: none; }
+.workspace-touch-sidebar :is(.mobile-session-row, .recent-session-row)[aria-current="page"] {
+  box-shadow: inset 3px 0 0 hsl(var(--primary) / .72);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mobile-mode-indicator { transition: inset-inline-start 205ms cubic-bezier(.2,.82,.22,1); }
+  .workspace-touch-sidebar:not(.workspace-touch-sidebar-closed) .workspace-touch-sidebar-panel {
+    transition-duration: 245ms;
+    transition-timing-function: cubic-bezier(.16,.86,.23,1);
+  }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .chat-input-dock [data-composer-motion] {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    overflow: clip;
+  }
+  .chat-input-dock [data-composer-motion] > div { flex: none; }
+  .chat-input-dock .terminal-queue-summary {
+    background: hsl(var(--primary) / .065);
+    border-inline-start: 3px solid hsl(var(--primary) / .48);
+  }
+  .chat-input-dock .queue-count { font-variant-numeric: tabular-nums; }
+  .terminal-queue-notice[role="status"] { color: hsl(var(--foreground)); font-weight: 500; }
+  @media (prefers-reduced-motion: no-preference) {
+    .composer-submit-face { animation: composer-face-in 155ms cubic-bezier(.2,.85,.32,1.16); }
+    .terminal-queue-notice, .composer-attachment-choices { animation: motion-content-in 145ms var(--motion-ease); }
+    .queue-preview { animation: motion-fade-in 155ms var(--motion-ease); }
+  }
+}
+@keyframes composer-face-in {
+  from { opacity: .45; transform: scale(.82) translateY(2px); }
+  to { opacity: 1; transform: none; }
+}

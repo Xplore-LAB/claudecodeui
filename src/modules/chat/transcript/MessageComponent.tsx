@@ -120,6 +120,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
       ref={messageRef}
       data-streaming={message.type === 'assistant' && message.isStreaming ? true : undefined}
       data-message-timestamp={message.timestamp || undefined}
+      data-reading-id={message.transcriptAnchorId ?? message.id ?? (message.timestamp ? message.type + ':' + message.timestamp : undefined)}
       className={`chat-message ${message.type} ${isGrouped ? 'grouped' : ''} ${message.type === 'user' ? 'flex justify-end px-3 sm:px-0' : 'px-3 sm:px-0'}`}
     >
       {message.type === 'user' ? (

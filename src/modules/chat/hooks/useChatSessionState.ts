@@ -108,6 +108,24 @@ type UseChatSessionStateArgs = {
   sessionStore: SessionStore;
 };
 
+type ReadingPosition = { id: string; offset: number; compact: boolean };
+
+function rememberReadingPosition(container: HTMLElement, compact: boolean): ReadingPosition | undefined {
+  const rows = container.querySelectorAll<HTMLElement>('.chat-message[data-reading-id]');
+  const top = container.getBoundingClientRect().top;
+  // Only probe a few rows, even when the entire transcript has been loaded.
+  let lo = 0;
+  let hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid].getBoundingClientRect().bottom <= top) lo = mid + 1;
+    else hi = mid;
+  }
+  const anchor = rows[lo];
+  const id = anchor?.dataset.readingId;
+  if (id) return { id, offset: anchor.getBoundingClientRect().top - top, compact };
+}
+
 type ScrollRestoreState = {
   height: number;
   top: number;
@@ -263,6 +281,10 @@ export function useChatSessionState({
   const pendingInitialScrollRef = useRef(true);
   const messagesOffsetRef = useRef(0);
   const scrollTopRef = useRef(0);
+  // Local to this workspace mount. Store row coordinates only, never message text or DOM nodes.
+  const readingPositions = useRef(new Map<string, ReadingPosition>());
+  const readingKey = selectedSession?.id && selectedProject
+    ? JSON.stringify([selectedProject.projectId, selectedSession.id]) : null;
   const loadAllFinishedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadAllOverlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastLoadedSessionKeyRef = useRef<string | null>(null);
@@ -483,6 +505,7 @@ export function useChatSessionState({
   }, []);
 
   const scrollToBottomAndReset = useCallback(() => {
+    if (readingKey) readingPositions.current.delete(readingKey);
     const wasViewingQuestion = viewingQuestionRef.current;
     setIsUserScrolledUp(false);
     if (wasViewingQuestion) requestAnimationFrame(scrollToBottom);
@@ -492,7 +515,7 @@ export function useChatSessionState({
       setAllMessagesLoaded(false);
       allMessagesLoadedRef.current = false;
     }
-  }, [allMessagesLoaded, scrollToBottom, setIsUserScrolledUp]);
+  }, [allMessagesLoaded, readingKey, scrollToBottom, setIsUserScrolledUp]);
 
   const isNearBottom = useCallback(() => {
     const container = scrollContainerRef.current;
@@ -577,6 +600,19 @@ export function useChatSessionState({
       if (container.scrollHeight - top - container.clientHeight > 160) setReadingHistory(true);
     }
 
+    if (readingKey && !searchScrollActiveRef.current && !pendingScrollRestoreRef.current) {
+      const positions = readingPositions.current;
+      if (nearBottom && !isUserScrolledUpRef.current) positions.delete(readingKey);
+      else if (isUserScrolledUpRef.current && window.matchMedia?.('(max-width: 767px), (pointer: coarse)').matches) {
+        const position = rememberReadingPosition(container, container.scrollHeight - top - container.clientHeight > 160);
+        if (position) {
+          positions.delete(readingKey);
+          positions.set(readingKey, position);
+          if (positions.size > 24) positions.delete(positions.keys().next().value!);
+        }
+      }
+    }
+
     const scrolledNearTop = top < 100;
 
     // "Load all" prompt: appear (with fade-in) when the user reaches the top
@@ -609,7 +645,7 @@ export function useChatSessionState({
       const didLoad = await loadOlderMessages(container);
       if (didLoad) topLoadLockRef.current = true;
     }
-  }, [chatMessages.length, hasMoreMessages, isActive, isNearBottom, loadOlderMessages, setIsUserScrolledUp, visibleMessageCount]);
+  }, [chatMessages.length, hasMoreMessages, isActive, isNearBottom, loadOlderMessages, readingKey, setIsUserScrolledUp, visibleMessageCount]);
 
   const wasChatActiveRef = useRef(isActive);
   useLayoutEffect(() => {
@@ -685,10 +721,25 @@ export function useChatSessionState({
   useEffect(() => {
     if (!isActive) return;
     if (!pendingInitialScrollRef.current || !scrollContainerRef.current || isLoadingSessionMessages) return;
-    if (chatMessages.length === 0) { pendingInitialScrollRef.current = false; return; }
+    if (chatMessages.length === 0) return;
     if (searchScrollActiveRef.current) { pendingInitialScrollRef.current = false; return; }
 
     const container = scrollContainerRef.current;
+    const position = readingKey && readingPositions.current.get(readingKey);
+    // Explicit search jumps win. Never fetch older pages or guess a different row for a missing bookmark.
+    if (position && !selectedSession?.__searchTargetSnippet
+      && window.matchMedia?.('(max-width: 767px), (pointer: coarse)').matches) {
+      const row = Array.from(container.querySelectorAll<HTMLElement>('.chat-message[data-reading-id]'))
+        .find(node => node.dataset.readingId === position.id);
+      if (row) {
+        pendingInitialScrollRef.current = false;
+        setIsUserScrolledUp(true);
+        setReadingHistory(position.compact);
+        container.scrollTop += row.getBoundingClientRect().top - container.getBoundingClientRect().top - position.offset;
+        scrollTopRef.current = container.scrollTop;
+        return;
+      }
+    }
     let frame = 0;
     let lastHeight = 0;
     let stableCount = 0;
@@ -718,7 +769,7 @@ export function useChatSessionState({
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [chatMessages.length, isActive, isLoadingSessionMessages, scrollToBottom]);
+  }, [chatMessages.length, isActive, isLoadingSessionMessages, readingKey, scrollToBottom, selectedSession?.__searchTargetSnippet, setIsUserScrolledUp]);
 
   // Session replay/subscription remains active regardless of which main tab is
   // visible. Only persisted-history HTTP traffic is visibility-gated below.

@@ -42,3 +42,22 @@ test('the button cannot be rendered outside PromptInput', () => {
     /within PromptInput/,
   );
 });
+
+test('queue, pending and stop replace only the action face and retain the native button', () => {
+  const action = (status: 'ready' | 'submitted' | 'streaming') =>
+    <PromptInput status={status}>
+      <PromptInputSubmit aria-label="send" aria-busy={status === 'submitted'}>
+        {status === 'ready' ? 'Queue' : undefined}
+      </PromptInputSubmit>
+    </PromptInput>;
+  const { getByLabelText, rerender } = render(action('ready'));
+  const button = getByLabelText('send');
+  button.focus();
+  assert.equal(button.firstElementChild?.getAttribute('data-face'), 'queue');
+  rerender(action('submitted'));
+  assert.equal(button.firstElementChild?.getAttribute('data-face'), 'pending');
+  rerender(action('streaming'));
+  assert.equal(button.firstElementChild?.getAttribute('data-face'), 'streaming');
+  assert.equal(document.activeElement, button);
+  assert.equal(button.getAttribute('type'), 'button');
+});

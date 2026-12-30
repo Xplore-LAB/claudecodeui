@@ -35,6 +35,7 @@ import { DraftRefinementButton } from '@/modules/chat/composer/DraftRefinementBu
 import VoiceInputButton from '@/modules/chat/composer/VoiceInputButton';
 import PermissionRequestsBanner from '@/modules/chat/composer/PermissionRequestsBanner';
 import TokenUsageSummary from '@/modules/chat/composer/TokenUsageSummary';
+import { ComposerMotionFrame } from '@/modules/chat/composer/ComposerMotionFrame';
 import QueuedMessageCard from '@/modules/chat/composer/QueuedMessageCard';
 import { ScheduleMessagePopover } from '@/modules/chat/composer/ScheduleMessagePopover';
 import { ScheduledMessageList } from '@/modules/chat/composer/ScheduledMessageList';
@@ -359,17 +360,19 @@ export default function ChatComposer({
         </div>
       )}
 
-      {queueContent}
-      {queuedDraft && (
-        <QueuedMessageCard
-          content={queuedDraft.content}
-          attachmentCount={
-            queuedDraft.uploadedAttachments?.length ?? queuedDraft.attachments.length
-          }
-          onEdit={onEditQueuedDraft}
-          onDelete={onDeleteQueuedDraft}
-        />
-      )}
+      <ComposerMotionFrame area="queue">
+        {queueContent}
+        {queuedDraft && (
+          <QueuedMessageCard
+            content={queuedDraft.content}
+            attachmentCount={
+              queuedDraft.uploadedAttachments?.length ?? queuedDraft.attachments.length
+            }
+            onEdit={onEditQueuedDraft}
+            onDelete={onDeleteQueuedDraft}
+          />
+        )}
+      </ComposerMotionFrame>
 
       {!hasQuestionPanel && <div className="relative mx-auto max-w-[var(--chat-column,54.25rem)]">
         {showFileDropdown && filteredFiles.length > 0 && (
@@ -465,28 +468,30 @@ export default function ChatComposer({
                 : t('voice.transcribing'))}
             </div>
           )}
-          <PromptInputBody>
-            <div ref={inputHighlightRef} aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl">
-              <div className="chat-input-placeholder block w-full whitespace-pre-wrap break-words px-4 py-2 text-sm leading-6 text-transparent">
-                {renderInputWithMentions(input)}
+          <ComposerMotionFrame area="draft">
+            <PromptInputBody>
+              <div ref={inputHighlightRef} aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl">
+                <div className="chat-input-placeholder block w-full whitespace-pre-wrap break-words px-4 py-2 text-sm leading-6 text-transparent">
+                  {renderInputWithMentions(input)}
+                </div>
               </div>
-            </div>
 
-            <PromptInputTextarea
-              ref={textareaRef}
-              dir="auto"
-              value={input}
-              disabled={submissionPending}
-              onChange={(event) => { onInputChange(event); onDraftEdit?.(); }}
-              onClick={onTextareaClick}
-              onKeyDown={onTextareaKeyDown}
-              onPaste={onTextareaPaste}
-              onScroll={(event) => onTextareaScrollSync(event.target as HTMLTextAreaElement)}
-              onInput={onTextareaInput}
-              placeholder={terminalBusy ? waitingHint : placeholder}
-              rows={1}
-            />
-        </PromptInputBody>
+              <PromptInputTextarea
+                ref={textareaRef}
+                dir="auto"
+                value={input}
+                disabled={submissionPending}
+                onChange={(event) => { onInputChange(event); onDraftEdit?.(); }}
+                onClick={onTextareaClick}
+                onKeyDown={onTextareaKeyDown}
+                onPaste={onTextareaPaste}
+                onScroll={(event) => onTextareaScrollSync(event.target as HTMLTextAreaElement)}
+                onInput={onTextareaInput}
+                placeholder={terminalBusy ? waitingHint : placeholder}
+                rows={1}
+              />
+            </PromptInputBody>
+          </ComposerMotionFrame>
 
         {draftBytes > CHAT_INLINE_TEXT_BYTES && input.trim() && (
           <p className="mx-4 mt-1 text-xs text-muted-foreground">
@@ -494,7 +499,7 @@ export default function ChatComposer({
           </p>
         )}
 
-        {attachmentChoicesOpen && <div className="flex flex-wrap gap-2 border-t border-border/20 px-3 py-2">
+        {attachmentChoicesOpen && <div className="composer-attachment-choices flex flex-wrap gap-2 border-t border-border/20 px-3 py-2">
           <button type="button" disabled={submissionPending} className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm hover:bg-accent disabled:opacity-50"
             onClick={() => { setAttachmentChoicesOpen(false); openAttachmentPicker(); }}>
             <PaperclipIcon className="size-4" aria-hidden />{t('input.attachFiles')}

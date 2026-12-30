@@ -315,3 +315,43 @@ describe('search jump ownership', () => {
     );
   });
 });
+
+it('restores the phone reader by row after a session switch, but forgets it on return to latest', async () => {
+  const media = vi.spyOn(window, 'matchMedia').mockImplementation(query =>
+    ({ matches: query.includes('pointer: coarse') }) as MediaQueryList);
+  try {
+    const messages = new Map<string, NormalizedMessage[]>([
+      [SESSION_A, [buildMessage(0, '2026-01-01T00:00:00.000Z')]],
+      [SESSION_B, [{ ...buildMessage(1, '2026-01-01T00:00:01.000Z'), sessionId: SESSION_B }]],
+    ]);
+    const a = { id: SESSION_A } as ProjectSession;
+    const b = { id: SESSION_B } as ProjectSession;
+    const { result, rerender } = await renderChatSessionState({ session: a, store: createStore(messages) });
+    const { element } = createContainer(2000, 500);
+    const row = document.createElement('div');
+    row.className = 'chat-message';
+    row.dataset.readingId = 'row-a';
+    let start = 330;
+    row.getBoundingClientRect = () => new DOMRect(0, start - element.scrollTop, 300, 240);
+    element.append(row);
+    (result.current.scrollContainerRef as { current: HTMLDivElement | null }).current = element;
+    await act(async () => { await result.current.handleScroll(); });
+    element.scrollTop = 370;
+    await act(async () => { await result.current.handleScroll(); });
+    expect(result.current.readingHistory).toBe(true);
+    await act(async () => { rerender({ session: b }); });
+    expect(result.current.isUserScrolledUp).toBe(false);
+    // New content above the bookmarked row must not change the offset into that row.
+    start += 80;
+    element.scrollTop = 0;
+    await act(async () => { rerender({ session: a }); });
+    expect(element.scrollTop).toBe(450);
+    expect(result.current.isUserScrolledUp).toBe(true);
+    act(() => { result.current.scrollToBottomAndReset(); });
+    await act(async () => { rerender({ session: b }); });
+    await act(async () => { rerender({ session: a }); });
+    expect(result.current.isUserScrolledUp).toBe(false);
+  } finally {
+    media.mockRestore();
+  }
+});

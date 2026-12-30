@@ -16,6 +16,8 @@ import SidebarModeTabs from '@/modules/sidebar/SidebarModeTabs';
 
 const LABELS: Record<string, string> = {
   'search.modeProjects': 'Projects',
+  'search.runningShort': 'Live',
+  'search.archiveShort': 'Archive',
   'search.modeConversations': 'Conversations',
   'search.runningTooltip': 'Running sessions',
   'search.archiveOnlyTooltip': 'Archive only',
@@ -81,4 +83,21 @@ test('the section on screen keeps its place in the row', () => {
   assert.equal(archive.getAttribute('aria-pressed'), 'true');
   assert.equal(screen.queryByRole('button', { name: 'Conversations' }), null);
   assert.ok(screen.getByRole('button', { name: 'More' }));
+});
+
+test('the phone indicator moves without replacing buttons or moving focus', () => {
+  const change = vi.fn();
+  const tabs = (mode: SidebarSearchMode) => <SidebarModeTabs isMobile searchMode={mode}
+    onSearchModeChange={change} runningSessionsCount={3} t={t} />;
+  const { container, rerender } = render(tabs('projects'));
+  const indicator = container.querySelector<HTMLElement>('.mobile-mode-indicator')!;
+  const button = screen.getByRole('button', { name: 'Running sessions' });
+  button.focus();
+  fireEvent.click(button);
+  assert.equal(change.mock.calls[0][0], 'running');
+  rerender(tabs('running'));
+  assert.equal(document.activeElement, button);
+  assert.equal(indicator.style.insetInlineStart, '50%');
+  assert.equal(indicator.getAttribute('aria-hidden'), 'true');
+  assert.equal(button.getAttribute('aria-pressed'), 'true');
 });

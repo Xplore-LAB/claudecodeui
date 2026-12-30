@@ -90,7 +90,7 @@ export function TerminalQueue({ sessionId, items, startedAt, canSteer, disabled,
     </div>;
   };
   const feedback = notice && <div role={notice.error ? 'alert' : 'status'}
-    className={'flex items-center justify-between px-2 py-1 text-xs ' + (notice.error ? 'text-destructive' : 'text-muted-foreground')}>
+    className={'terminal-queue-notice flex items-center justify-between px-2 py-1 text-xs ' + (notice.error ? 'text-destructive' : 'text-muted-foreground')}>
     {notice.text}
     {notice.error && <button type="button" className="grid size-9 shrink-0 place-items-center" onClick={() => setNotice(null)}
       aria-label={common('buttons.close')}><X aria-hidden className="size-4" /></button>}
@@ -102,7 +102,7 @@ export function TerminalQueue({ sessionId, items, startedAt, canSteer, disabled,
         className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-xl px-2 text-left text-xs hover:bg-accent">
         <ListOrdered aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         <span className="shrink-0 font-medium" aria-live="polite"><span className="queue-count" key={items.length}>{label}</span></span>
-        <span className="min-w-0 flex-1 truncate text-muted-foreground">{items[0].preview || t('terminalChat.queuedInput')}</span>
+        <span key={items[0].id} className="queue-preview min-w-0 flex-1 truncate text-muted-foreground">{items[0].preview || t('terminalChat.queuedInput')}</span>
         {items.length > 1 && <span className="shrink-0 font-medium text-primary">{t('terminalChat.manageQueue')}</span>}
         <ChevronRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       </button>
