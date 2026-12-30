@@ -344,8 +344,10 @@ export function useTerminalChatComposer({ sessionId, enabled, provider, workspac
     queuedDraft: null, isEditingSentMessage: false, scheduledMessages: [], showCommands: provider === 'codex',
     submissionPending: sending || accountSwitching,
     onSteer: canFollowUp ? text => void submit(text, false, 'steer') : undefined,
-    queueContent: isActive && enabled && activity.queue?.length
-      ? <TerminalQueue key={scope} sessionId={scope} items={activity.queue} refresh={refresh} /> : undefined,
+    queueContent: isActive && enabled && provider === 'codex'
+      ? <TerminalQueue key={scope} sessionId={scope} items={activity.queue ?? []} startedAt={activity.startedAt}
+          canSteer={canFollowUp} disabled={sending || accountSwitching} refresh={refresh}
+          onSteered={() => { markSubmitted(); onSent(); }} /> : undefined,
     onDraftEdit: () => { if (error) { retryRef.current.delete(scope); setError(''); } },
     activityContent: <TerminalReplyStatus key={scope} provider={provider === 'codex' ? undefined : provider} activity={activity} sending={sending} isActive={isActive}
       receipt={receipt?.scope === scope ? t(`terminalChat.receipts.${receipt.kind}`) : undefined}

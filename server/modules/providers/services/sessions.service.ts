@@ -840,6 +840,34 @@ export const sessionsService = {
     throw new AppError('The queue changed. Refresh before trying again.', { code: 'TERMINAL_QUEUE_CHANGED', statusCode: 409 });
   },
 
+  /** Provider routes use the existing writer to steer a pending ID into the observed turn only. */
+  async steerTerminalQueue(sessionId: string, itemId: string, startedAt: number | null) {
+    const { session, projectPath } = resolveCodexTerminalSession(sessionId);
+    const threadId = session.provider_session_id;
+    if (!threadId) throw new AppError('No native queue.', { code: 'TERMINAL_QUEUE_CHANGED', statusCode: 409 });
+    const verifyTurn = async () => {
+      terminalResources.guard(session.session_id);
+      const active = isAgentTerminalActive(projectPath, 'codex', session.session_id);
+      const turn = await readSessionTerminalActivity(session, projectPath, active);
+      if (turn.state !== 'running' || turn.startedAt !== startedAt || chatRunRegistry.getRun(session.session_id)?.status === 'running') {
+        throw new AppError('The active turn changed.', { code: 'TERMINAL_TURN_CHANGED', statusCode: 409 });
+      }
+    };
+    await verifyTurn();
+    await codexAppServer.steerQueuedMessage(projectPath, threadId, itemId, async (message, claim) => {
+      // The original send already has a queued receipt. This operation is gated by the
+      // native queue claim, never by replaying the original send or the browser preview.
+      await sendAgentTerminalMessage({
+        sessionId: session.session_id, projectPath, provider: 'codex', requestId: randomUUID(), message,
+        waitForCodexPrompt: true, followUp: 'steer',
+        queuedSteer: { claim: async () => { await verifyTurn(); await claim(); }, verifyTurn },
+      });
+    });
+    terminalResources.visit(session.session_id);
+    const submittedAt = getAgentTerminalSubmission(projectPath, 'codex', session.session_id);
+    if (submittedAt) appConfigDb.set(`terminal-submission:${session.session_id}`, String(submittedAt));
+  },
+
   /** Used by provider routes to send chat text to a canonical retained terminal without spawning another writer. */
   async sendTerminalMessage(sessionId: string, message: string, requestId: string, attachments?: unknown, intelligentUi = false,
     visualLocale?: unknown, followUp?: 'queue' | 'steer') {

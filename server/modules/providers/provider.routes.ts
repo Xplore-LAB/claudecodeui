@@ -1074,12 +1074,16 @@ router.post(
 router.post(
   '/sessions/:sessionId/terminal-queue/:itemId',
   asyncHandler(async (req: Request, res: Response) => {
-    const { action } = req.body ?? {};
+    const { action, startedAt } = req.body ?? {};
     const itemId = req.params.itemId;
-    if (typeof itemId !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(itemId) || (action !== 'first' && action !== 'cancel')) {
+    if (typeof itemId !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(itemId)
+      || (action !== 'first' && action !== 'cancel' && action !== 'steer')
+      || (action === 'steer' && startedAt !== null && (!Number.isSafeInteger(startedAt) || startedAt <= 0))) {
       throw new AppError('Invalid queue action.', { code: 'INVALID_TERMINAL_QUEUE_ACTION', statusCode: 400 });
     }
-    await sessionsService.changeTerminalQueue(parseSessionId(req.params.sessionId), itemId, action);
+    const sessionId = parseSessionId(req.params.sessionId);
+    if (action === 'steer') await sessionsService.steerTerminalQueue(sessionId, itemId, startedAt);
+    else await sessionsService.changeTerminalQueue(sessionId, itemId, action);
     res.json(createApiSuccessResponse({ updated: true }));
   }),
 );

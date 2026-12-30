@@ -51,6 +51,19 @@ function isEmptyCodexComposerLine(rawLine: string): boolean {
   return afterPrompt === '' || ANSI_DIM_STYLE.test(rawLine);
 }
 
+// A multiline paste can push "tab to queue" off a short pane. Accept that layout
+// only when both composer borders, the active status and the pasted tail agree.
+function isExpandedSteerComposer(lines: string[], row: number, message: string) {
+  const border = /^─{12,}$/;
+  if (!border.test(lines[row + 1] ?? '') || lines.slice(row + 2).some(line => line.trim())) return false;
+  let start = row;
+  while (start > 0 && !border.test(lines[start - 1])) start--;
+  if (!start || start === row || !CODEX_COMPOSER_PROMPT.test(lines[start])) return false;
+  const status = lines.slice(0, start - 1).filter(line => line.trim()).at(-1);
+  const tail = lines[row].trim();
+  return !!status && /esc to interrupt/i.test(status) && tail.length > 0 && message.endsWith(tail);
+}
+
 const CODEX_LOCKED_CONVERSATION = /This conversation is open in another app/i;
 const NATIVE_CODEX_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -540,6 +553,18 @@ async function sendAgentTerminalInput(input: TerminalSubmission, socket: string,
       }
       const submittedAt = Date.now();
       run(['load-buffer', '-b', buffer, '-'], message);
+      if (input.queuedSteer) {
+        // Waits for a free composer or another device must not remove a pending message.
+        await input.queuedSteer.claim();
+        const [program, column, row] = cursor();
+        const lines = capture('-e').split('\n');
+        if (!isCodexForegroundProcess(program) || column !== '2' || !isEmptyCodexComposerLine(lines[Number(row)] ?? '')
+          || !lines.slice(0, Number(row)).some(line => /esc to interrupt/i.test(line.replace(ANSI_STYLE, '')))) {
+          throw new AppError('The composer changed before pasting.', {
+            code: 'TERMINAL_TURN_CHANGED', statusCode: 409, details: { delivery: 'not-started' },
+          });
+        }
+      }
       pasteAttempted = true;
       run(['paste-buffer', '-d', '-p', '-r', '-b', buffer, '-t', pane]);
       // Let the CLI process bracketed paste before Enter. This also preserves
@@ -559,6 +584,7 @@ async function sendAgentTerminalInput(input: TerminalSubmission, socket: string,
         }
       }
       if (input.waitForCodexPrompt || selection) {
+        await input.queuedSteer?.verifyTurn();
         // A startup or thread-lock dialog can arrive after the initial prompt.
         // Never press Enter into it on behalf of a browser submit.
         const screen = capture();
@@ -566,10 +592,12 @@ async function sendAgentTerminalInput(input: TerminalSubmission, socket: string,
         if (CODEX_LOCKED_CONVERSATION.test(screen)) throw occupiedCodexThread();
         if (input.followUp === 'steer') {
           // A prompt or an approval may have replaced the running turn while
-          // pasting. Require the live Codex composer footer before Enter.
+          // pasting. Require evidence of the active composer before Enter.
           const [program, , row] = cursor();
-          const footer = screen.split('\n').slice(Number(row) + 1).join(' ');
-          if (!isCodexForegroundProcess(program) || !/tab to queue/i.test(footer)) {
+          const lines = screen.split('\n');
+          const footer = lines.slice(Number(row) + 1).join(' ');
+          if (!isCodexForegroundProcess(program) || (!/tab to queue/i.test(footer)
+            && !(input.queuedSteer && isExpandedSteerComposer(lines, Number(row), message)))) {
             throw new Error('Steering prompt changed after paste');
           }
         }
@@ -594,6 +622,11 @@ async function sendAgentTerminalInput(input: TerminalSubmission, socket: string,
       latestSubmissions.set(queueKey, submittedAt);
       if (latestSubmissions.size > 2000) latestSubmissions.delete(latestSubmissions.keys().next().value!);
     } catch (error) {
+      // Startup/lock errors can also appear after a paste. The queue must not
+      // treat their usual "not-started" hint as permission to send a second copy.
+      if (input.queuedSteer && pasteAttempted) {
+        throw new AppError('Verify the terminal after pasting.', { code: 'TERMINAL_DELIVERY_UNCONFIRMED', statusCode: 409 });
+      }
       if (error instanceof AppError) throw error;
       throw new AppError('Could not send to the existing terminal. Open the terminal to check its state.', {
         code: 'TERMINAL_INPUT_FAILED', statusCode: 409, details: { delivery: pasteAttempted ? 'unknown' : 'not-started' },

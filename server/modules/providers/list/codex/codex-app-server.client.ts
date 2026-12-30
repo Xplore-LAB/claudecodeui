@@ -239,6 +239,36 @@ async function writeThreadName(threadId: string, name: string, canReplace?: (cur
   }
 }
 
+type QueueRpc = (method: string, params: unknown) => Promise<unknown>;
+
+function queueChanged() {
+  return new AppError('The pending message changed. Refresh the queue.', { code: 'TERMINAL_QUEUE_CHANGED', statusCode: 409 });
+}
+
+async function readQueue(call: QueueRpc, threadId: string) {
+  const items = new Map<string, Record<string, unknown>>();
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = readObjectRecord(await call('thread/queue/list', { threadId, cursor, limit: 100 }));
+    if (!Array.isArray(page?.data)) throw queueChanged();
+    for (const entry of page.data) {
+      const item = readObjectRecord(entry);
+      if (typeof item?.id !== 'string' || items.has(item.id)) throw queueChanged();
+      items.set(item.id, item);
+    }
+    cursor = readOptionalString(page.nextCursor);
+    if (cursor && cursors.has(cursor)) throw queueChanged();
+    if (cursor) cursors.add(cursor);
+  } while (cursor);
+  return items;
+}
+
+async function deletePending(call: QueueRpc, threadId: string, queuedSubmissionId: string) {
+  const result = await call('thread/queue/delete', { threadId, queuedSubmissionId });
+  return readObjectRecord(result)?.deleted === true;
+}
+
 export const codexAppServer = {
   /** The provider's terminal queue uses the same CLI as the live pane, without resuming its writer. */
   async addQueuedMessage(cwd: string, threadId: string, text: string, requestId: string) {
@@ -254,27 +284,62 @@ export const codexAppServer = {
   /** Re-read the native IDs immediately before a mutation. Never recreate a consumed item. */
   async changeQueuedMessage(cwd: string, threadId: string, id: string, action: 'first' | 'cancel') {
     return withAppServer(async call => {
-      const ids: string[] = [];
-      let cursor: string | undefined;
-      do {
-        const page = readObjectRecord(await call('thread/queue/list', { threadId, cursor, limit: 100 }));
-        if (!Array.isArray(page?.data)) return false;
-        for (const row of page.data) {
-          const itemId = readObjectRecord(row)?.id;
-          if (typeof itemId !== 'string') return false;
-          ids.push(itemId);
-        }
-        cursor = readOptionalString(page.nextCursor);
-      } while (cursor);
-      if (!ids.includes(id)) return false;
-      if (action === 'cancel') {
-        const result = await call('thread/queue/delete', { threadId, queuedSubmissionId: id });
-        return readObjectRecord(result)?.deleted === true;
-      }
+      const items = await readQueue(call, threadId);
+      if (!items.has(id)) return false;
+      if (action === 'cancel') return deletePending(call, threadId, id);
+      const ids = [...items.keys()];
       if (ids[0] !== id) await call('thread/queue/reorder', {
         threadId, queuedSubmissionIds: [id, ...ids.filter(other => other !== id)],
       });
       return true;
+    }, cwd, true);
+  },
+
+  /** Sessions service promotes an existing native item with the original, unabridged input.
+   * A positive delete receipt is the exclusive claim, even across multiple browsers. */
+  async steerQueuedMessage(cwd: string, threadId: string, id: string,
+    deliver: (text: string, claim: () => Promise<void>) => Promise<void>) {
+    return withAppServer(async call => {
+      const item = (await readQueue(call, threadId)).get(id);
+      if (!item) throw queueChanged();
+      const part = Array.isArray(item.input) && item.input.length === 1 ? readObjectRecord(item.input[0]) : null;
+      // CloudCLI attaches files as text references. Do not flatten native media or commands into a paste.
+      if (part?.type !== 'text' || typeof part.text !== 'string' || /^[!/]/.test(part.text.trimStart())
+        || !Array.isArray(part.text_elements) || part.text_elements.length || typeof item.clientUserMessageId !== 'string'
+        || item.responsesapiClientMetadata != null) {
+        throw new AppError('This input must stay in the native queue.', { code: 'TERMINAL_QUEUE_UNSUPPORTED', statusCode: 409 });
+      }
+      let claimedOrder: string[] | undefined;
+      try {
+        await deliver(part.text, async () => {
+          const current = await readQueue(call, threadId);
+          if (JSON.stringify(current.get(id)) !== JSON.stringify(item) || !await deletePending(call, threadId, id)) {
+            throw queueChanged();
+          }
+          claimedOrder = [...current.keys()];
+        });
+        if (!claimedOrder) throw queueChanged();
+      } catch (error) {
+        if (!claimedOrder) throw error;
+        // Only restore if the terminal positively rejected the input before paste.
+        // After a paste the text may already be in the composer or the transcript.
+        if (error instanceof AppError && readObjectRecord(error.details)?.delivery === 'not-started') {
+          const added = readObjectRecord(await call('thread/queue/add', {
+            threadId, input: item.input, clientUserMessageId: item.clientUserMessageId,
+          }));
+          const replacement = readObjectRecord(added?.queuedSubmission)?.id;
+          if (typeof replacement === 'string' && claimedOrder.at(-1) !== id) {
+            // A concurrent change invalidates the ordering request. Never add the same item twice.
+            await call('thread/queue/reorder', {
+              threadId, queuedSubmissionIds: claimedOrder.map(key => key === id ? replacement : key),
+            });
+          }
+          throw error;
+        }
+        throw new AppError('Check the original terminal before sending again.', {
+          code: 'TERMINAL_DELIVERY_UNCONFIRMED', statusCode: 409,
+        });
+      }
     }, cwd, true);
   },
 

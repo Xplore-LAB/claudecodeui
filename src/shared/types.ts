@@ -12,6 +12,9 @@ export type LLMProvider = 'claude' | 'cursor' | 'codex' | 'opencode' | 'acp';
 /** Explicit delivery intent for a running Codex conversation. */
 export type TerminalFollowUp = 'queue' | 'steer';
 
+/** Actions on an existing pending ID. Moving to the front still waits for the next turn. */
+export type TerminalQueueAction = 'first' | 'cancel' | 'steer';
+
 /** Pending input from the native Codex queue, independent of any browser tab. */
 export type TerminalQueueItem = { id: string; preview: string };
 

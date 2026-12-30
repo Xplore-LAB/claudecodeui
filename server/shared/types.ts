@@ -1684,6 +1684,9 @@ export type TerminalSubmission = {
   codexThreadToResume?: string;
   /** Explicit follow-up for a running Codex turn. A queue acknowledgement does not start a new turn. */
   followUp?: 'queue' | 'steer';
+  /** Internal callbacks for promoting a queued message. Claim only inside the pane's input lock,
+   * after the composer is ready. Recheck the original turn before sending Enter. */
+  queuedSteer?: { claim: () => Promise<void>; verifyTurn: () => Promise<void> };
 };
 
 // ---------------------------

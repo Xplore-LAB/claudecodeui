@@ -126,6 +126,60 @@ time.sleep(10)
   }
 });
 
+test('steering in a short pane checks the pasted tail and never presses Enter on a replacement prompt', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'terminal-queue-steer-'));
+  const original = process.env.PATH;
+  const fixture = path.join(root, 'pane');
+  try {
+    await writeFile(path.join(root, 'tmux'), `#!${process.execPath}
+const fs = require('node:fs');
+const file = ${JSON.stringify(fixture)};
+const state = fs.readFileSync(file, 'utf8');
+const [command, ...args] = process.argv.slice(4);
+if (command === 'display-message') {
+  if (args.at(-1) === '#{pane_dead}') console.log('0');
+  else if (args.at(-1) === '#{cursor_x} #{cursor_y}') console.log('2 2');
+  else console.log(state === 'empty' ? 'codex 2 2 20' : 'codex 6 3 20');
+}
+if (command === 'capture-pane') {
+  const bar = '─'.repeat(20);
+  const lines = ['Working (esc to interrupt)', bar, '› '];
+  if (state !== 'empty') {
+    lines[2] += 'first line';
+    lines.push(state === 'review' ? 'Trust this folder? Trust and continue' : '  ' + state);
+  }
+  console.log([...lines,bar].join('\\n'));
+}
+if (command === 'paste-buffer') fs.writeFileSync(file, 'tail');
+if (command === 'send-keys') fs.appendFileSync(file, ':' + args.at(-1));
+`, { mode: 0o700 });
+    process.env.PATH = [root, original].join(path.delimiter);
+    for (const state of ['tail', 'unrelated', 'review']) {
+      await writeFile(fixture, 'empty');
+      let claimed = false;
+      const result = sendAgentTerminalMessage({
+        projectPath: root, provider: 'codex', sessionId: randomUUID(), requestId: randomUUID(),
+        message: 'first line\ntail', waitForCodexPrompt: true, followUp: 'steer',
+        queuedSteer: {
+          claim: async () => { assert.equal(await readFile(fixture, 'utf8'), 'empty'); claimed = true; },
+          verifyTurn: async () => {
+            assert.equal(claimed, true);
+            assert.equal(await readFile(fixture, 'utf8'), 'tail');
+            await writeFile(fixture, state);
+          },
+        },
+      });
+      if (state === 'tail') await result;
+      else await assert.rejects(result, { code: 'TERMINAL_DELIVERY_UNCONFIRMED' });
+      assert.equal(await readFile(fixture, 'utf8'), state === 'tail' ? 'tail:Enter' : state);
+    }
+  } finally {
+    if (original === undefined) delete process.env.PATH;
+    else process.env.PATH = original;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('Codex account handoff refuses native drafts and resumes the same id without sending a prompt', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'codex-terminal-handoff-'));
   const previousPath = process.env.PATH;

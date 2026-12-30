@@ -446,6 +446,52 @@ test('queue actions address the observed native id and are scoped to the selecte
   expect(screen.queryByText('2 queued')).toBeNull();
 });
 
+test.each(['cancel', 'steer'])('quick %s acts on the only pending ID once and preserves the unrelated draft', async action => {
+  const onSent = vi.fn();
+  mocks.activity.mockResolvedValue(runningCodex([{ id: 'pending-1', preview: 'truncated' }]));
+  let resolve!: (response: unknown) => void;
+  mocks.queueAction.mockImplementationOnce(() => new Promise(finish => { resolve = finish; }));
+  render(<TerminalChatComposer sessionId="quick" provider="codex" onSent={onSent} />);
+  const button = await screen.findByRole('button', { name: action === 'cancel' ? 'Remove' : 'Steer now' });
+  const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: 'new draft' } });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(mocks.queueAction).toHaveBeenCalledOnce();
+  expect(mocks.queueAction).toHaveBeenCalledWith('quick', 'pending-1', action, expect.objectContaining({ startedAt: expect.any(Number) }));
+  mocks.activity.mockResolvedValue(runningCodex());
+  await act(async () => resolve({ ok: true, json: async () => ({ data: { updated: true } }) }));
+  expect(await screen.findByText(action === 'cancel' ? 'Removed from queue' : 'Sent to this turn')).toBeTruthy();
+  await waitFor(() => expect(screen.queryByText('1 queued')).toBeNull());
+  expect(input.value).toBe('new draft');
+  expect(readDraftText('quick')).toBe('new draft');
+  expect(onSent).toHaveBeenCalledTimes(action === 'steer' ? 1 : 0);
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(mocks.interrupt).not.toHaveBeenCalled();
+});
+
+test('steering the second item reports a changed turn and never sends the preview', async () => {
+  const items = [{ id: 'one', preview: 'one' }, { id: 'two', preview: 'cut off' }];
+  mocks.activity.mockResolvedValue(runningCodex(items));
+  mocks.queueAction.mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ error: { code: 'TERMINAL_TURN_CHANGED' } }) });
+  render(<TerminalChatComposer sessionId="racing" provider="codex" onSent={vi.fn()} />);
+  fireEvent.click(await screen.findByText('Manage'));
+  fireEvent.click((await screen.findAllByRole('button', { name: 'Steer now' }))[1]);
+  expect((await screen.findByRole('alert')).textContent).toMatch(/turn changed/);
+  expect(mocks.queueAction.mock.calls[0].slice(0, 3)).toEqual(['racing', 'two', 'steer']);
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(mocks.interrupt).not.toHaveBeenCalled();
+});
+
+test('a terminal awaiting approval allows recall but never steering', async () => {
+  mocks.activity.mockResolvedValue({ ok: true, json: async () => ({ data: {
+    state: 'action_required', startedAt: 1, updatedAt: 1, queue: [{ id: 'one', preview: 'pending' }],
+  } }) });
+  render(<TerminalChatComposer sessionId="waiting" provider="codex" onSent={vi.fn()} />);
+  expect(await screen.findByRole('button', { name: 'Remove' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Steer now' })).toBeNull();
+});
+
 test('a phone press keeps the editor focused until click and never sends on pointer down', async () => {
   mocks.send.mockResolvedValue(success());
   render(<TerminalChatComposer sessionId="keyboard" onSent={vi.fn()} />);

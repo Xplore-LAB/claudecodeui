@@ -8,7 +8,7 @@ import { createUuid, IS_PLATFORM } from '@/shared/utils';
 import { readVoiceConfig, voiceConfigHeaders } from '@/shared/voiceConfig';
 import type {
   AgentModelChannelDraft, AgentModelChannelRequest, AndroidNotificationState, ChatAttachment, ConfigurableModelAgent,
-  PaperEvidenceNote, PaperEvidenceSource, ProjectPlan, TerminalFollowUp,
+  PaperEvidenceNote, PaperEvidenceSource, ProjectPlan, TerminalFollowUp, TerminalQueueAction,
 } from '@/shared/types';
 
 /** Used at bootstrap to keep all browser transports inside the reverse-proxy mount. */
@@ -438,8 +438,10 @@ export const api = {
     post(`/api/providers/sessions/${encodeURIComponent(sessionId)}/terminal-messages`, {
       message, requestId, ...(followUp ? { followUp } : {}), ...(attachments?.length ? { attachments } : {}), ...(intelligentUi ? { intelligentUi, visualLocale } : {}),
     }, options),
-  changeTerminalQueue: (sessionId: string, id: string, action: 'first' | 'cancel', options: ApiRequestOptions = {}) =>
-    post(`/api/providers/sessions/${encodeURIComponent(sessionId)}/terminal-queue/${encodeURIComponent(id)}`, { action }, options),
+  changeTerminalQueue: (sessionId: string, id: string, action: TerminalQueueAction,
+    { startedAt, ...options }: ApiRequestOptions & { startedAt?: number | null } = {}) =>
+    post(`/api/providers/sessions/${encodeURIComponent(sessionId)}/terminal-queue/${encodeURIComponent(id)}`,
+      action === 'steer' ? { action, startedAt } : { action }, options),
   interruptTerminalTurn: (sessionId: string) =>
     post(`/api/providers/sessions/${encodeURIComponent(sessionId)}/terminal-interrupt`, {}),
   terminalResources: (options: ApiRequestOptions = {}) => get('/api/providers/terminal-resources', options),

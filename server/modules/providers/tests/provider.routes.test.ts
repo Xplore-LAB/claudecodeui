@@ -278,6 +278,7 @@ test('terminal chat route validates text and confirms delivery only after the ex
 test('follow-ups distinguish queued receipts from steering and reject unsupported queue actions', async t => {
   const send = t.mock.method(sessionsService, 'sendTerminalMessage', async () => ({ submittedAt: 123, queued: true }));
   const change = t.mock.method(sessionsService, 'changeTerminalQueue', async () => {});
+  const steer = t.mock.method(sessionsService, 'steerTerminalQueue', async () => {});
   await withProviderServer(async baseUrl => {
     const post = (path: string, body: unknown) => fetch(`${baseUrl}/api/providers/sessions/original/${path}`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -291,6 +292,10 @@ test('follow-ups distinguish queued receipts from steering and reject unsupporte
     await post('terminal-messages', { ...message, followUp: 'steer' });
     assert.equal(send.mock.calls[1].arguments.at(-1), 'steer');
     assert.equal((await post('terminal-queue/pending', { action: 'start' })).status, 400);
+    assert.equal((await post('terminal-queue/pending', { action: 'steer' })).status, 400);
+    assert.equal((await post('terminal-queue/pending', { action: 'steer', startedAt: '100' })).status, 400);
+    assert.equal((await post('terminal-queue/pending', { action: 'steer', startedAt: 100, message: 'forged' })).status, 200);
+    assert.deepEqual(steer.mock.calls.map(call => call.arguments), [['original', 'pending', 100]]);
     assert.equal((await post('terminal-queue/pending', { action: 'first' })).status, 200);
     assert.equal((await post('terminal-queue/pending', { action: 'cancel' })).status, 200);
     assert.deepEqual(change.mock.calls.map(call => call.arguments), [['original', 'pending', 'first'], ['original', 'pending', 'cancel']]);
