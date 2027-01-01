@@ -1,21 +1,29 @@
 import { useSyncExternalStore } from 'react';
 
 import { api } from '@/shared/api';
-import { useServerHealth } from '@/shared/hooks/useServerHealth';
+import { refreshServerHealth, useServerHealth } from '@/shared/hooks/useServerHealth';
 import { APP_VERSION } from '@/shared/constants';
 import type { ReleaseInfo } from '@/shared/types';
 import { newerXploreVersion, parseXploreRelease } from '@/shared/utils';
 
+const CHANNEL_KEY = 'cloudcli.xplore.previews';
+
+function readPreviews() {
+  try { return window.localStorage.getItem(CHANNEL_KEY) === '1'; } catch { return false; }
+}
+
 type Check = {
+  previews: boolean;
   status: 'checking' | 'ready' | 'unavailable';
   release: ReleaseInfo | null;
 };
 
 // The sidebar and About screen must display the same answer and share a single poll.
-let snapshot: Check = { status: 'checking', release: null };
+let snapshot: Check = { previews: readPreviews(), status: 'checking', release: null };
 const subscribers = new Set<() => void>();
 let lastAttempt = 0;
 let pending: Promise<void> | undefined;
+let active: AbortController | undefined;
 let interval: number | undefined;
 
 function publish(next: Check) {
@@ -26,25 +34,37 @@ function publish(next: Check) {
 function checkNow() {
   if (pending) return pending;
   lastAttempt = Date.now();
+  const { previews } = snapshot;
   const controller = new AbortController();
+  active = controller;
   const timeout = window.setTimeout(() => controller.abort(), 12_000);
   publish({ ...snapshot, status: 'checking' });
   pending = (async () => {
     try {
-      const response = await api.system.xploreRelease(controller.signal);
+      const response = await api.system.xploreRelease(controller.signal, previews);
       if (!response.ok) throw new Error('Release check failed');
-      const release = parseXploreRelease(await response.json());
+      const release = parseXploreRelease(await response.json(), previews);
+      if (controller !== active) return;
       if (!release) throw new Error('No compatible Web release');
-      publish({ status: 'ready', release });
+      publish({ previews, status: 'ready', release });
     } catch {
       // A temporary network failure must not dismiss an already discovered update.
-      publish({ ...snapshot, status: 'unavailable' });
+      if (controller === active) publish({ ...snapshot, status: 'unavailable' });
     }
   })().finally(() => {
     window.clearTimeout(timeout);
-    pending = undefined;
+    if (controller === active) pending = undefined;
   });
   return pending;
+}
+
+function selectPreviews(previews: boolean) {
+  if (previews === snapshot.previews) return;
+  try { window.localStorage.setItem(CHANNEL_KEY, previews ? '1' : '0'); } catch { /* Session only. */ }
+  active?.abort();
+  pending = undefined;
+  publish({ previews, status: 'checking', release: null });
+  void checkNow();
 }
 
 function pollWhenVisible() {
@@ -73,12 +93,14 @@ const getSnapshot = () => snapshot;
 
 /** Share Xplore release notifications across the sidebar and About without changing the installed server. */
 export function useVersionCheck() {
-  const { status, release } = useSyncExternalStore(subscribe, getSnapshot);
+  const { status, release, previews } = useSyncExternalStore(subscribe, getSnapshot);
   const { version: runningVersion } = useServerHealth();
 
   return {
     status,
-    checkNow,
+    previews,
+    selectPreviews,
+    checkNow: () => Promise.all([checkNow(), refreshServerHealth()]),
     currentVersion: APP_VERSION,
     releaseInfo: release,
     latestVersion: release?.version ?? null,

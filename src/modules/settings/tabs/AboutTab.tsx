@@ -1,8 +1,8 @@
-import { Cloud, ExternalLink, MessageSquare, Star, Users } from 'lucide-react';
+import { Cloud, Download, ExternalLink, MessageSquare, Star, Users } from 'lucide-react';
 import { useTranslation, useTranslation as useUiTranslation } from 'react-i18next';
 
 import { CLOUDCLI_WORDMARK_FONT_FAMILY, XPLORE_RELEASES_URL, XPLORE_REPOSITORY } from '@/shared/constants';
-import { IS_PLATFORM } from '@/shared/utils';
+import { IS_PLATFORM, newerXploreVersion } from '@/shared/utils';
 import { useVersionCheck } from '@/shared/hooks/useVersionCheck';
 import PremiumFeatureCard from '@/modules/settings/PremiumFeatureCard';
 
@@ -32,7 +32,11 @@ export default function AboutTab() {
   const { t: tUi } = useUiTranslation('common');
 
   const { t } = useTranslation('settings');
-  const { updateAvailable, latestVersion, currentVersion, releaseInfo, checkNow, status } = useVersionCheck();
+  const {
+    updateAvailable, latestVersion, currentVersion, releaseInfo, checkNow, status, previews, selectPreviews, runningVersion,
+  } = useVersionCheck();
+  const readyToReload = !!runningVersion && newerXploreVersion(runningVersion, currentVersion);
+  const showDownloads = releaseInfo && (updateAvailable || latestVersion === currentVersion);
   const releasesUrl = releaseInfo?.htmlUrl || XPLORE_RELEASES_URL;
 
   return (
@@ -76,23 +80,56 @@ export default function AboutTab() {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border p-3">
-        <div className="min-w-0 flex-1 basis-44">
-          <a href={releasesUrl} target="_blank" rel="noopener noreferrer" className="text-sm font-medium hover:underline">
-            {tUi('versionUpdate.xploreChannel')} <ExternalLink className="inline size-3" aria-hidden />
-          </a>
-          <p role="status" className="mt-1 break-words text-xs text-muted-foreground">
-            {status === 'checking' ? tUi('versionUpdate.xploreChecking')
-              : status === 'unavailable' ? tUi('versionUpdate.xploreUnavailable')
-                : updateAvailable ? t('apiKeys.version.updateAvailable', { version: latestVersion })
-                  : tUi('versionUpdate.xploreCurrent')}
-          </p>
+      <section className="space-y-3 rounded-xl border border-border p-3 sm:p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 basis-40">
+            <a href={releasesUrl} target="_blank" rel="noreferrer" className="text-sm font-medium hover:underline">
+              {previews ? tUi('versionUpdate.xplorePreviewChannel') : tUi('versionUpdate.xploreChannel')}
+              <ExternalLink className="ml-1 inline size-3" aria-hidden />
+            </a>
+            <p role="status" className="mt-1 break-words text-xs text-muted-foreground">
+              {status === 'checking' ? tUi('versionUpdate.xploreChecking')
+                : status === 'unavailable' ? tUi('versionUpdate.xploreUnavailable')
+                  : updateAvailable ? t('apiKeys.version.updateAvailable', { version: latestVersion })
+                    : tUi('versionUpdate.xploreNoNewer')}
+            </p>
+          </div>
+          <button type="button" disabled={status === 'checking'} onClick={() => void checkNow()}
+            className="min-h-11 rounded-lg border border-border px-3 text-sm font-medium hover:bg-accent disabled:opacity-50">
+            {tUi('versionUpdate.xploreCheck')}
+          </button>
         </div>
-        <button type="button" disabled={status === 'checking'} onClick={() => void checkNow()}
-          className="min-h-10 rounded-lg border border-border px-3 text-sm font-medium hover:bg-accent disabled:opacity-50">
-          {tUi('versionUpdate.xploreCheck')}
-        </button>
-      </div>
+        {readyToReload && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted p-3 text-sm">
+            <span className="min-w-0 flex-1 basis-36">{tUi('versionUpdate.hostUpdated', { version: runningVersion })}</span>
+            <button type="button" onClick={() => window.location.reload()}
+              className="min-h-11 rounded-lg bg-primary px-3 font-medium text-primary-foreground hover:bg-primary/90">
+              {tUi('versionUpdate.reloadWeb')}
+            </button>
+          </div>
+        )}
+        {showDownloads && (
+          <div className="border-t border-border pt-3">
+            <p className="text-xs font-medium text-muted-foreground">
+              {tUi(releaseInfo.preview ? 'versionUpdate.previewDownloads' : 'versionUpdate.stableDownloads', { version: latestVersion })}
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {releaseInfo.downloads.map(({ label, url }) => (
+                <a key={url} href={url} target="_blank" rel="noreferrer"
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-muted px-3 text-sm font-medium hover:bg-accent">
+                  <Download className="size-4" aria-hidden />{label}
+                </a>
+              ))}
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{tUi('versionUpdate.xploreInstall')}</p>
+          </div>
+        )}
+        <label className="flex min-h-11 cursor-pointer items-center gap-2 border-t border-border pt-2 text-sm">
+          <input type="checkbox" className="size-4 shrink-0 accent-foreground" checked={previews}
+            onChange={event => selectPreviews(event.target.checked)} />
+          {tUi('versionUpdate.includePreviews')}
+        </label>
+      </section>
 
       {/* Star on GitHub button */}
       <a

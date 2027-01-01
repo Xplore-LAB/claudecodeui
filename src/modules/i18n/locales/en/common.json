@@ -641,6 +641,13 @@
   },
   "versionUpdate": {
     "xploreChannel": "Xplore stable releases",
+    "xplorePreviewChannel": "Xplore stable and preview",
+    "xploreNoNewer": "No newer Web version available",
+    "hostUpdated": "Server updated to {{version}}. Save drafts before refreshing.",
+    "reloadWeb": "Refresh Web app",
+    "stableDownloads": "Downloads · v{{version}}",
+    "previewDownloads": "Preview downloads · v{{version}}",
+    "includePreviews": "Include Web previews in this browser",
     "xploreChecking": "Checking for updates…",
     "xploreUnavailable": "Could not verify the latest release. Retry or open the releases page.",
     "xploreCurrent": "Up to date",

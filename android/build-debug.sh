@@ -50,6 +50,7 @@ if base and (url.scheme not in ("https", "http") or not url.hostname or url.user
     raise ValueError("Expected an Android update URL ending in / without credentials")
 (scratch / "generated/LocalEndpoints.java").write_text(
     "package ai.cloudcli.mobile;\nfinal class LocalEndpoints {\n"
+    "    static final boolean PUBLIC_UPDATES = " + str(not config.exists()).lower() + ";\n"
     "    static final String UPDATE_BASE = " + json.dumps(base) + ";\n"
     "    static final String[] SITES = {" + ", ".join(map(json.dumps, sites)) + "};\n}\n")
 for source, name in [("jsch-2.28.8.jar", "jsch"), ("bcprov-jdk18on-1.87.jar", "bcprov")]:

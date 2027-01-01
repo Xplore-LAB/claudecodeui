@@ -408,6 +408,20 @@ export class DesktopWindowManager {
     }));
   }
 
+  updateMenuItems() {
+    const [check, preview] = this.actions.updateLabels;
+    return [
+      { label: check, click: () => void this.actions.checkUpdates(true) },
+      {
+        label: preview, type: 'checkbox', checked: this.getLocalState().desktopSettings.previewUpdates,
+        click: item => void this.actions.updateDesktopSetting('previewUpdates', item.checked)
+          .then(() => this.actions.checkUpdates(true))
+          .catch(error => this.actions.showError('Could not change update channel', error)),
+      },
+      { type: 'separator' },
+    ];
+  }
+
   buildAppMenu() {
     if (!this.mainWindow) return;
     const cloudState = this.getCloudState();
@@ -578,10 +592,11 @@ export class DesktopWindowManager {
       {
         label: 'Help',
         submenu: [
-        {
-          label: 'Open cloudcli.ai',
-          click: () => void this.actions.openCloudDashboard(),
-        },
+          ...this.updateMenuItems(),
+          {
+            label: 'Open cloudcli.ai',
+            click: () => void this.actions.openCloudDashboard(),
+          },
           {
             label: 'Copy Diagnostics',
             click: () => void this.actions.copyDiagnostics(),
@@ -632,6 +647,7 @@ export class DesktopWindowManager {
         enabled: Boolean(cloudState.account?.apiKey),
       },
       { type: 'separator' },
+      ...this.updateMenuItems(),
       {
         label: `Quit ${this.appName}`,
         role: 'quit',

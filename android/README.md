@@ -1,4 +1,4 @@
-# CloudCLI Android 0.9.21
+# CloudCLI Android 0.9.22
 
 Android 8.0+ 的本地安装测试版，使用 Android 系统 WebView 连接已有 CloudCLI 服务。Claude/Codex 和项目文件仍在服务器运行。首次启动填写手机可访问的完整网址，例如 `https://example.com/cloudcli/`，然后使用现有网页账号登录。`localhost` 指手机本身；访问本机服务器时使用电脑的局域网地址或既有远程访问地址。
 
@@ -99,6 +99,10 @@ export ANDROID_SDK_ROOT=/path/to/Android/Sdk
 2026-11-05 附件修复：系统文件选择器显式传递多选模式，并读取相册通过 ClipData 返回的照片列表；取消仍清理回调。网页补充大于10MB或超出附件数量时的拒绝提示。构建通过不等于实体手机相册验收。
 
 ### 应用内更新
+
+0.9.22（版本码 35）起，未提供本地配置文件的公开构建使用 Xplore-LAB/claudecodeui 的 GitHub Releases。公开版 0.9.21 需要先手动覆盖安装一次。以后进入前台时每六小时最多检查一次，每个版本仅自动提醒一次。可随时在「我的服务器 → ⋯ → 检查更新」手动重试。「接收测试版更新」默认关闭，关闭后保留已安装的版本，直到有更高版本码的正式版。
+
+公开包命名为 `CloudCLI-Android-<versionName>-<versionCode>.apk`。仅识别最近 30 个发布中符合 Xplore 标签规则、上传完成且提供 SHA-256 的包。发布前先验证签名与旧包一致，上传完成后再公开版本。下载需用户确认，最终安装由 Android 系统确认。服务器网页的更新无需重新安装 APK。
 
 如需启用固定更新源和站点白名单，请在构建前将项目根目录的 `config/sites.example.json` 复制为 `config/sites.local.json`。在 `sites` 中逐项填写主机名，网页构建使用相同的站点配置。将 `androidUpdateBase` 设为以斜杠结尾的更新地址，建议使用 HTTPS。留空时关闭应用内更新。该本地文件由 Git 忽略，内容会写入构建产物，请勿填写凭据。
 

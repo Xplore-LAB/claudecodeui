@@ -240,6 +240,8 @@ export type ReleaseInfo = {
   body: string;
   htmlUrl: string;
   publishedAt: string;
+  preview: boolean;
+  downloads: { label: string; url: string }[];
 };
 
 // ---------------------------

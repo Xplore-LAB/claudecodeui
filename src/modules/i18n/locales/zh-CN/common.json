@@ -640,6 +640,13 @@
   },
   "versionUpdate": {
     "xploreChannel": "Xplore 正式版",
+    "xplorePreviewChannel": "Xplore 正式版与测试版",
+    "xploreNoNewer": "暂无更新的 Web 版本",
+    "hostUpdated": "服务器已更新到 {{version}}。请先保存草稿。",
+    "reloadWeb": "刷新网页",
+    "stableDownloads": "下载安装包 · v{{version}}",
+    "previewDownloads": "测试版下载 · v{{version}}",
+    "includePreviews": "此浏览器接收 Web 测试版提醒",
     "xploreChecking": "正在检查更新…",
     "xploreUnavailable": "暂时无法确认最新版本，可稍后重试或查看发布页。",
     "xploreCurrent": "已是最新正式版",

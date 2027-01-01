@@ -23,17 +23,48 @@ export function newerXploreVersion(candidate: string, installed: string): boolea
   return difference >= 0 && next[difference] > current[difference];
 }
 
-/** Build links locally and ignore drafts, upstream tags and unfinished or Android-only releases. */
-export function parseXploreRelease(data: unknown): ReleaseInfo | null {
+/** Select only the newest complete Web release from the requested channel. */
+export function parseXploreRelease(data: unknown, previews = false): ReleaseInfo | null {
+  if (!Array.isArray(data)) return parseRelease(data, previews);
+  let best: ReleaseInfo | null = null;
+  for (const item of data) {
+    const candidate = parseRelease(item, previews);
+    if (candidate && (!best || newerXploreVersion(candidate.version, best.version))) best = candidate;
+  }
+  return best;
+}
+
+/** Construct every URL locally, including the platform and runtime pair required by desktop builds. */
+function parseRelease(data: unknown, previews: boolean): ReleaseInfo | null {
   if (!data || typeof data !== 'object') return null;
   const raw = data as Record<string, unknown>;
-  if (raw.draft !== false || raw.prerelease !== false || typeof raw.tag_name !== 'string') return null;
+  if (raw.draft !== false || typeof raw.prerelease !== 'boolean' || (raw.prerelease && !previews)
+    || typeof raw.tag_name !== 'string') return null;
   const version = raw.tag_name.slice(1);
   if (!raw.tag_name.startsWith('v') || !xploreParts(version) || !Array.isArray(raw.assets)) return null;
-  const files = raw.assets.map(file => file?.name);
+  const files = raw.assets.filter(file => typeof file?.name === 'string' && (!file.state || file.state === 'uploaded'))
+    .map((file): string => file.name);
   if (!files.includes('CloudCLI-' + version + '-web.tar.gz') || !files.includes('SHA256SUMS')) return null;
+  const base = XPLORE_RELEASES_URL + '/download/' + raw.tag_name + '/';
+  const downloads = [{ label: 'Web', url: base + 'CloudCLI-' + version + '-web.tar.gz' }];
+  for (const os of ['win', 'mac']) {
+    for (const arch of ['x64', 'arm64']) {
+      const suffix = version + '-' + os + '-' + arch;
+      const installer = 'cloudcli-desktop-' + suffix + (os === 'win' ? '.exe' : '.dmg');
+      const runtime = 'cloudcli-local-server-' + suffix + '.tar.gz';
+      if (!files.includes(installer) || !files.includes(runtime) || !files.includes(runtime + '.sha256')) continue;
+      const label = os === 'win' ? 'Windows ' + arch : 'macOS ' + (arch === 'x64' ? 'Intel' : 'Apple Silicon');
+      downloads.push({ label, url: base + installer });
+    }
+  }
+  for (const file of files) {
+    const apk = /^CloudCLI-Android-(\d+\.\d+\.\d+)-(?:[1-9]\d{0,8}|debug)\.apk$/.exec(file);
+    if (apk) downloads.push({ label: 'Android ' + apk[1], url: base + file });
+  }
   return {
     version,
+    downloads,
+    preview: raw.prerelease,
     title: typeof raw.name === 'string' ? raw.name.slice(0, 200) : raw.tag_name,
     body: typeof raw.body === 'string' ? raw.body.slice(0, 12000) : '',
     htmlUrl: XPLORE_RELEASES_URL + '/tag/' + raw.tag_name,

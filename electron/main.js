@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CloudController } from './cloud.js';
+import { createDesktopUpdater } from './desktopUpdates.js';
 import { DesktopWindowManager } from './desktopWindow.js';
 import { DesktopNotificationsController } from './desktopNotifications.js';
 import { LocalServerController } from './localServer.js';
@@ -818,6 +819,11 @@ function registerAppEvents() {
 }
 
 async function createDesktopWindow() {
+  const checkUpdates = createDesktopUpdater({
+    app, dialog, shell,
+    getWindow: () => desktopWindow?.getMainWindow(),
+    getPreviews: () => localServer.getSettings().previewUpdates,
+  });
   desktopWindow = new DesktopWindowManager({
     appName: APP_NAME,
     getWindowIconPath,
@@ -831,6 +837,9 @@ async function createDesktopWindow() {
     getLocalState,
     tabs,
     actions: {
+      checkUpdates,
+      updateLabels: app.getLocale().startsWith('zh')
+        ? ['检查桌面版更新…', '接收测试版更新'] : ['Check for Desktop Updates…', 'Include Preview Releases'],
       copyDiagnostics,
       copyText: (text) => clipboard.writeText(text),
       clearCloudAccount,
@@ -859,6 +868,17 @@ async function createDesktopWindow() {
   desktopWindow.createTray();
   desktopWindow.configurePermissions();
   await desktopWindow.createWindow();
+  if (app.isPackaged) {
+    let lastCheck = 0;
+    function poll() {
+      if (!desktopWindow?.getMainWindow()?.isFocused() || Date.now() - lastCheck < 6 * 3600_000) return;
+      lastCheck = Date.now();
+      void checkUpdates();
+    }
+    setTimeout(poll, 5000).unref();
+    setInterval(poll, 6 * 3600_000).unref();
+    app.on('browser-window-focus', poll);
+  }
 }
 
 function registerSingleInstance() {

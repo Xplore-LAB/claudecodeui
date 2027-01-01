@@ -7,7 +7,8 @@ let health: { version: string | null; hostPanel: boolean | null } = { version: n
 const listeners = new Set<() => void>();
 let request: AbortController | undefined;
 
-async function refresh() {
+/** Recheck the running host independently of GitHub availability. */
+export async function refreshServerHealth() {
   request?.abort();
   const controller = new AbortController();
   request = controller;
@@ -26,17 +27,28 @@ async function refresh() {
   finally { window.clearTimeout(timeout); }
 }
 
+function refreshWhenVisible() {
+  if (!document.hidden) void refreshServerHealth();
+}
+
+// A tab may stay open across multiple server upgrades.
+let timer: number | undefined;
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   if (listeners.size === 1) {
-    void refresh();
-    window.addEventListener('online', refresh);
+    void refreshServerHealth();
+    timer = window.setInterval(refreshWhenVisible, 5 * 60_000);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    window.addEventListener('online', refreshServerHealth);
   }
   return () => {
     listeners.delete(listener);
     if (listeners.size) return;
     request?.abort();
-    window.removeEventListener('online', refresh);
+    window.clearInterval(timer);
+    document.removeEventListener('visibilitychange', refreshWhenVisible);
+    window.removeEventListener('online', refreshServerHealth);
   };
 }
 

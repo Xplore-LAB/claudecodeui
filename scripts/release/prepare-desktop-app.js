@@ -110,6 +110,11 @@ await fs.rm(stageDir, { recursive: true, force: true });
 await fs.mkdir(stageDir, { recursive: true });
 
 await copyRequired('electron');
+// Stamp the packaged launcher with the same version used to resolve runtime and update assets.
+const launcher = path.join(stageDir, 'electron', 'launcher', 'launcher.js');
+const source = await fs.readFile(launcher, 'utf8');
+await fs.writeFile(launcher, source.replace(/^window\.__APP_VERSION__ = .*?;/,
+  'window.__APP_VERSION__ = ' + JSON.stringify(packageJson.version) + ';'));
 await copyRequired('dist');
 await copyRequired('public');
 

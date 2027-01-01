@@ -8,7 +8,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.provider.Settings;
 
-import org.json.JSONObject;
+import android.content.SharedPreferences;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -35,32 +35,80 @@ final class AppUpdate {
 
     AppUpdate(Activity activity) { this.activity = activity; }
 
-    void check() {
-        if (BASE.isEmpty()) {
+    private boolean foreground;
+    private boolean manualRequested;
+    private Runnable deferred;
+
+    private SharedPreferences settings() {
+        return activity.getSharedPreferences("app-updates", Activity.MODE_PRIVATE);
+    }
+
+    boolean previews() { return settings().getBoolean("previews", false); }
+
+    void setPreviews(boolean enabled) {
+        settings().edit().putBoolean("previews", enabled).apply();
+        check();
+    }
+
+    void pause() { foreground = false; }
+
+    void resume() {
+        foreground = true;
+        if (deferred != null) {
+            Runnable result = deferred;
+            deferred = null;
+            result.run();
+            return;
+        }
+        long now = System.currentTimeMillis();
+        long last = settings().getLong("lastCheck", 0);
+        if (!running && (LocalEndpoints.PUBLIC_UPDATES || !BASE.isEmpty())
+                && (now < last || now - last >= 6 * 3600_000L)) {
+            check(true);
+        }
+    }
+
+    void check() { check(false); }
+
+    private void check(boolean quiet) {
+        if (running) {
+            if (!quiet) manualRequested = true;
+            return;
+        }
+        if (!LocalEndpoints.PUBLIC_UPDATES && BASE.isEmpty()) {
             message("尚未配置更新源", "请联系此版本的维护者获取安装包。");
             return;
         }
-        run("正在检查更新…", () -> {
+        boolean testing = previews();
+        settings().edit().putLong("lastCheck", System.currentTimeMillis()).apply();
+        run(quiet ? null : "正在检查更新…", () -> {
             PackageInfo installed = installedPackage();
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            download("latest.json", 4096, bytes);
-            JSONObject manifest = new JSONObject(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
-            int code = manifest.getInt("versionCode");
-            String name = manifest.getString("versionName");
-            String hash = manifest.getString("sha256");
-            if (code < 1 || !name.matches("[0-9]+\\.[0-9]+\\.[0-9]+") || !hash.matches("[a-f0-9]{64}")) {
-                throw new IOException("Invalid update manifest");
-            }
-            if (code <= installed.versionCode) return () -> message("当前已是最新版", "CloudCLI " + installed.versionName);
-            return () -> new AlertDialog.Builder(activity).setTitle("发现新版本 " + name)
-                .setMessage("当前版本 " + installed.versionName + "。下载完成后将在 Android 安装界面确认更新。")
-                .setNegativeButton("稍后", null)
-                .setPositiveButton("下载并安装", (dialog, which) -> requestInstall(code, name, hash))
-                .show();
+            boolean github = LocalEndpoints.PUBLIC_UPDATES;
+            download(github ? UpdateFeed.PUBLIC_URL : BASE + "latest.json", github ? 2 * 1024 * 1024 : 4096, bytes, false);
+            String text = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+            UpdateFeed update = github ? UpdateFeed.publicRelease(text, testing) : UpdateFeed.privateRelease(BASE, text);
+            return () -> {
+                if (testing != previews()) return;
+                if (update == null || update.code <= installed.versionCode) {
+                    if (!quiet) message("没有可用更新", "当前版本 CloudCLI " + installed.versionName);
+                    return;
+                }
+                if (quiet && settings().getInt("reminded", 0) == update.code) return;
+                settings().edit().putInt("reminded", update.code).apply();
+                new AlertDialog.Builder(activity).setTitle((update.preview ? "发现测试版 " : "发现新版本 ") + update.name)
+                    .setMessage("当前版本 " + installed.versionName + "。下载完成后将在 Android 安装界面确认更新。")
+                    .setNegativeButton("稍后", null)
+                    .setPositiveButton("下载并安装", (dialog, which) -> requestInstall(update))
+                    .show();
+            };
         });
     }
 
-    private void requestInstall(int code, String name, String hash) {
+    private void requestInstall(UpdateFeed release) {
+        int code = release.code;
+        String name = release.name;
+        String hash = release.hash;
         if (!activity.getPackageManager().canRequestPackageInstalls()) {
             new AlertDialog.Builder(activity).setTitle("允许 CloudCLI 安装更新")
                 .setMessage("请在系统设置中允许来自 CloudCLI 的安装，返回后再次检查更新。")
@@ -81,7 +129,7 @@ final class AppUpdate {
             try {
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 try (OutputStream output = new DigestOutputStream(new FileOutputStream(temporary), digest)) {
-                    download("cloudcli-" + code + ".apk", APK_LIMIT, output);
+                    download(release.url, APK_LIMIT, output, LocalEndpoints.PUBLIC_UPDATES);
                 }
                 StringBuilder actual = new StringBuilder();
                 for (byte value : digest.digest()) actual.append(String.format(Locale.ROOT, "%02x", value & 0xff));
@@ -118,14 +166,22 @@ final class AppUpdate {
         }
     }
 
-    private static void download(String file, int limit, OutputStream target) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(BASE + file).openConnection();
+    private static void download(String address, int limit, OutputStream target, boolean githubAsset) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
+        connection.setRequestProperty("User-Agent", "CloudCLI-Android-Updater");
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(6000);
         connection.setReadTimeout(12000);
         connection.setUseCaches(false);
         try {
-            if (connection.getResponseCode() != 200 || connection.getContentLengthLong() > limit) {
+            int status = connection.getResponseCode();
+            if (githubAsset && (status == 302 || status == 307)) {
+                URL next = new URL(connection.getHeaderField("Location"));
+                if (!UpdateFeed.assetRedirect(next)) throw new IOException("Unexpected APK redirect");
+                download(next.toString(), limit, target, false);
+                return;
+            }
+            if (status != 200 || connection.getContentLengthLong() > limit) {
                 throw new IOException("Update download unavailable");
             }
             try (InputStream source = connection.getInputStream()) {
@@ -148,20 +204,29 @@ final class AppUpdate {
     private void run(String title, Work work) {
         if (running) return;
         running = true;
-        AlertDialog progress = new AlertDialog.Builder(activity).setMessage(title).setCancelable(false).show();
+        AlertDialog progress = title == null ? null : new AlertDialog.Builder(activity).setMessage(title).setCancelable(false).show();
         new Thread(() -> {
             Runnable result;
             try {
                 result = work.execute();
             } catch (Exception failure) {
-                result = () -> message("更新失败", "请确认手机能访问 CloudCLI 更新服务器后重试。应用只接受与当前安装签名一致的新版。");
+                result = title == null ? () -> {} : () -> message("更新失败", "请确认手机能访问 CloudCLI 更新服务器后重试。应用只接受与当前安装签名一致的新版。");
             }
             Runnable finish = result;
             activity.runOnUiThread(() -> {
                 running = false;
                 if (activity.isFinishing() || activity.isDestroyed()) return;
-                progress.dismiss();
-                finish.run();
+                if (progress != null) progress.dismiss();
+                Runnable deliver = () -> {
+                    if (manualRequested) {
+                        manualRequested = false;
+                        check();
+                    } else {
+                        finish.run();
+                    }
+                };
+                if (foreground) deliver.run();
+                else deferred = deliver;
             });
         }, "cloudcli-update").start();
     }

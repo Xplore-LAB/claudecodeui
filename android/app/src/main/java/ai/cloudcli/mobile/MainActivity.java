@@ -195,6 +195,10 @@ public final class MainActivity extends Activity {
             }
             popup.getMenu().add("添加服务器").setOnMenuItemClickListener(item -> { showServerEditor(null); return true; });
             popup.getMenu().add("检查更新").setOnMenuItemClickListener(item -> { appUpdate.check(); return true; });
+            if (LocalEndpoints.PUBLIC_UPDATES) {
+                popup.getMenu().add("接收测试版更新").setCheckable(true).setChecked(appUpdate.previews())
+                    .setOnMenuItemClickListener(item -> { appUpdate.setPreviews(!item.isChecked()); return true; });
+            }
             popup.show();
         });
         toolbar.addView(menu, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -1706,8 +1710,13 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        appUpdate.resume();
         mainHandler.removeCallbacks(sshMonitor);
         watchSshTunnel();
+    }
+    @Override protected void onPause() {
+        appUpdate.pause();
+        super.onPause();
     }
     @Override protected void onDestroy() {
         if (pdfCitationDialog != null) pdfCitationDialog.dismiss();

@@ -58,3 +58,25 @@ test('sidebar and About share the latest release across retry and temporary outa
   expect(sidebar.result.current.updateAvailable).toBe(true);
   expect(about.result.current.restartRequired).toBe(false);
 });
+
+test('show only verified release destinations and require both desktop runtime assets', () => {
+  const installer = 'cloudcli-desktop-1.37.4-xplore.10-mac-arm64.dmg';
+  const runtime = 'cloudcli-local-server-1.37.4-xplore.10-mac-arm64.tar.gz';
+  const apk = 'CloudCLI-Android-0.9.22-35.apk';
+  const row = { ...next, assets: [...next.assets, ...[apk, installer, runtime, '../bad.apk'].map(name => ({
+    name, state: 'uploaded', browser_download_url: 'https://example.invalid',
+  }))] };
+  expect(parseXploreRelease(row)?.downloads.map(item => item.label)).toEqual(['Web', 'Android 0.9.22']);
+  const full = { ...row, assets: [...row.assets, { name: runtime + '.sha256' }] };
+  const release = parseXploreRelease(full);
+  expect(release?.downloads.map(item => item.label)).toEqual(['Web', 'macOS Apple Silicon', 'Android 0.9.22']);
+  expect(release?.downloads.every(item => item.url.startsWith('https://github.com/Xplore-LAB/claudecodeui/releases/download/v1.37.4-xplore.10/'))).toBe(true);
+});
+
+test('include only eligible previews, ordered numerically, and never offer a draft', () => {
+  const preview = { ...next, prerelease: true, tag_name: 'v1.37.4-xplore.11',
+    assets: [{ name: 'CloudCLI-1.37.4-xplore.11-web.tar.gz' }, { name: 'SHA256SUMS' }] };
+  expect(parseXploreRelease([preview, next])?.version).toBe('1.37.4-xplore.10');
+  expect(parseXploreRelease([preview, next], true)?.preview).toBe(true);
+  expect(parseXploreRelease([{ ...preview, draft: true }], true)).toBeNull();
+});

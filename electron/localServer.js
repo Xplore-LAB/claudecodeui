@@ -258,6 +258,7 @@ export class LocalServerController {
     this.startupLogs = [];
     this.desktopSettings = {
       keepLocalServerRunning: false,
+      previewUpdates: false,
       exposeLocalServerOnNetwork: false,
       themeMode: 'system',
     };
@@ -332,12 +333,14 @@ export class LocalServerController {
       const stored = JSON.parse(raw);
       this.desktopSettings = {
         keepLocalServerRunning: Boolean(stored.keepLocalServerRunning),
+        previewUpdates: stored.previewUpdates === true,
         exposeLocalServerOnNetwork: Boolean(stored.exposeLocalServerOnNetwork),
         themeMode: stored.themeMode === 'light' || stored.themeMode === 'dark' ? stored.themeMode : 'system',
       };
     } catch {
       this.desktopSettings = {
         keepLocalServerRunning: false,
+        previewUpdates: false,
         exposeLocalServerOnNetwork: false,
         themeMode: 'system',
       };
@@ -347,6 +350,7 @@ export class LocalServerController {
   async saveDesktopSettings(nextSettings = this.desktopSettings) {
     this.desktopSettings = {
       keepLocalServerRunning: Boolean(nextSettings.keepLocalServerRunning),
+      previewUpdates: nextSettings.previewUpdates === true,
       exposeLocalServerOnNetwork: Boolean(nextSettings.exposeLocalServerOnNetwork),
       themeMode: nextSettings.themeMode === 'light' || nextSettings.themeMode === 'dark' ? nextSettings.themeMode : 'system',
     };

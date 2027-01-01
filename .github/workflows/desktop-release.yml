@@ -3,6 +3,11 @@ name: Desktop Release
 on:
   workflow_dispatch:
     inputs:
+      platform:
+        description: 'Build for the selected platform'
+        type: choice
+        options: [both, windows, macos]
+        default: both
       tag:
         description: "Existing release tag to upload desktop assets to (defaults to v<package version>)"
         required: false
@@ -16,11 +21,11 @@ jobs:
       contents: read
     outputs:
       tag: ${{ steps.release.outputs.tag }}
-      server_bundle_tag: ${{ steps.release.outputs.server_bundle_tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Resolve release metadata
@@ -33,18 +38,13 @@ jobs:
           if [ -z "$TAG" ]; then
             TAG="v${VERSION}"
           fi
-          TAG="$(printf '%s' "$TAG" | tr -d '\r\n' | sed 's/[^A-Za-z0-9._-]/-/g')"
-          if [ -z "$TAG" ]; then
-            echo "Resolved release tag is empty after normalization." >&2
-            exit 1
-          fi
-
-          {
-            echo "tag=$TAG"
-            echo "server_bundle_tag=cloudcli-local-server-${TAG}"
-          } >> "$GITHUB_OUTPUT"
+          [[ "$TAG" == "v$VERSION" && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-xplore\.[0-9]+$ ]]
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          node --test scripts/release/desktopUpdates.test.js
 
   build-macos:
+    if: inputs.platform != 'windows'
     name: Build signed macOS desktop app
     needs: resolve-release
     runs-on: macos-latest
@@ -71,7 +71,7 @@ jobs:
 
       - name: Configure release server bundle source
         env:
-          SERVER_BUNDLE_TAG: ${{ needs.resolve-release.outputs.server_bundle_tag }}
+          SERVER_BUNDLE_TAG: ${{ needs.resolve-release.outputs.tag }}
         run: printf '{"releaseTag":"%s"}\n' "$SERVER_BUNDLE_TAG" > electron/server-bundle-config.json
 
       - name: Verify macOS signing secrets are configured
@@ -127,6 +127,7 @@ jobs:
           if-no-files-found: error
 
   build-windows:
+    if: inputs.platform != 'macos'
     name: Build Windows desktop app
     needs: resolve-release
     runs-on: windows-latest
@@ -156,7 +157,7 @@ jobs:
       - name: Configure release server bundle source
         shell: bash
         env:
-          SERVER_BUNDLE_TAG: ${{ needs.resolve-release.outputs.server_bundle_tag }}
+          SERVER_BUNDLE_TAG: ${{ needs.resolve-release.outputs.tag }}
         run: printf '{"releaseTag":"%s"}\n' "$SERVER_BUNDLE_TAG" > electron/server-bundle-config.json
 
       - name: Check Windows signing secrets
@@ -217,7 +218,11 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish desktop release
+    if: >-
+      always() && needs.resolve-release.result == 'success' &&
+      (inputs.platform == 'windows' || needs.build-macos.result == 'success') &&
+      (inputs.platform == 'macos' || needs.build-windows.result == 'success')
+    name: Attach installers and matching runtimes
     needs:
       - resolve-release
       - build-macos
@@ -240,50 +245,36 @@ jobs:
           path: release/local-server
           merge-multiple: true
 
-      - name: Verify release assets
-        run: |
-          test -n "$(find release/desktop -maxdepth 1 -name '*.dmg' -print -quit)"
-          test -n "$(find release/desktop -maxdepth 1 -name '*.exe' -print -quit)"
-          test -f release/desktop/SHASUMS256-macos.txt
-          test -f release/desktop/SHASUMS256-windows.txt
-          test -n "$(find release/local-server -maxdepth 1 -name 'cloudcli-local-server-*.tar.gz' -print -quit)"
-          test -n "$(find release/local-server -maxdepth 1 -name 'cloudcli-local-server-*.tar.gz.sha256' -print -quit)"
-          find release -maxdepth 2 -type f -print | sort
-
-      - name: Verify target GitHub release exists
+      - name: Upload versioned assets to the same Xplore release
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+          PLATFORM: ${{ inputs.platform }}
         run: |
-          if ! gh release view "$RELEASE_TAG" >/dev/null; then
-            echo "GitHub release $RELEASE_TAG does not exist. Run the normal Release workflow first, then rerun Desktop Release." >&2
-            exit 1
-          fi
-
-      - name: Publish local server runtime assets
-        uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3.0.0
-        with:
-          tag_name: ${{ needs.resolve-release.outputs.server_bundle_tag }}
-          target_commitish: ${{ github.sha }}
-          name: CloudCLI Local Server Runtime (${{ needs.resolve-release.outputs.tag }})
-          body: |
-            This prerelease contains the Local mode runtime for CloudCLI Desktop.
-
-            Download CloudCLI Desktop from the main ${{ needs.resolve-release.outputs.tag }} release. When you open Local CloudCLI, the desktop app automatically downloads the matching runtime from this prerelease.
-
-            You do not need to download these runtime files manually.
-          prerelease: true
-          fail_on_unmatched_files: false
-          overwrite_files: true
-          files: |
-            release/local-server/*
-
-      - name: Upload desktop assets to existing GitHub release
-        env:
-          GH_REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
-        run: |
-          mapfile -d '' DESKTOP_ASSETS < <(find release/desktop -maxdepth 1 -type f -print0 | sort -z)
-          gh release upload "$RELEASE_TAG" "${DESKTOP_ASSETS[@]}" --clobber
+          set -eu
+          gh release view "$RELEASE_TAG" >/dev/null
+          version="${RELEASE_TAG#v}"
+          shopt -s nullglob
+          files=()
+          for os in win mac; do
+            if [[ "$os" = win ]]; then
+              [[ "$PLATFORM" != macos ]] || continue
+              ext=exe
+            else
+              [[ "$PLATFORM" != windows ]] || continue
+              ext=dmg
+            fi
+            installers=(release/desktop/cloudcli-desktop-"$version-$os"-*."$ext")
+            test "${#installers[@]}" -gt 0
+            for installer in "${installers[@]}"; do
+              arch="${installer##*-}"
+              arch="${arch%.*}"
+              [[ "$arch" = arm64 || "$arch" = x64 ]]
+              bundle="cloudcli-local-server-$version-$os-$arch.tar.gz"
+              (cd release/local-server && sha256sum -c "$bundle.sha256")
+              files+=("release/local-server/$bundle" "release/local-server/$bundle.sha256" "$installer")
+            done
+          done
+          # Existing installers are immutable. Use a higher revision to replace them.
+          gh release upload "$RELEASE_TAG" "${files[@]}"

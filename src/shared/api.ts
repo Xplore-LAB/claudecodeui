@@ -837,7 +837,8 @@ export const api = {
   system: {
     health: (signal: AbortSignal) => fetch('/health', { signal, cache: 'no-store' }),
     // Never send CloudCLI cookies, authorization or the workspace URL to the public release feed.
-    xploreRelease: (signal: AbortSignal) => fetch('https://api.github.com/repos/' + XPLORE_REPOSITORY + '/releases/latest', {
+    xploreRelease: (signal: AbortSignal, previews = false) => fetch('https://api.github.com/repos/' + XPLORE_REPOSITORY
+      + (previews ? '/releases?per_page=30' : '/releases/latest'), {
       signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'error',
     }),
   },

@@ -8,7 +8,18 @@
 
 Use the [Xplore release page](https://github.com/Xplore-LAB/claudecodeui/releases/latest) for this fork. Verify the Web archive against SHA256SUMS, extract it to a new directory, run npm ci with Node.js 22 or later, then start it with npm run server. For an existing installation, keep the original folder and back up the database and configuration before switching. Reuse the same OS account and data paths. Rebuild the Web client with the existing VITE_BASE_PATH for subpath deployments.
 
-Settings → About checks for stable Xplore Web releases. The update command shows the release page. Installing the upstream npm package can replace this fork.
+**Settings → About** checks stable Xplore releases, lists available installers and offers a refresh when the connected host has upgraded. Preview alerts are opt-in per browser. The update command shows the release page. Installing the upstream npm package can replace this fork.
+
+**Windows and macOS** check on launch and periodically in the foreground. Open Help or the tray menu to check manually or include preview releases. The desktop app offers the matching installer only when the matching local server archive and checksum are also available. Confirm the download and then open the verified installer. Save work and quit the old app before replacing it. On macOS, copy CloudCLI from the DMG into Applications. Older desktop builds need one manual installation.
+
+**Android** uses its own installer and version code. In the public 0.9.21 build, install 0.9.22 manually once. Then check updates or enable previews in My Servers → ⋯. Private builds keep their configured update server. [Android distribution](android/README.md#应用内更新).
+
+#### Publishing Xplore builds
+
+1. Increase the numeric Xplore revision in both npm files. Give each Android build a higher version code, including previews. Promotion uses the same tested files. Changing channels never installs an older version.
+2. On the Linux release machine, run `scripts/release/package-xplore.sh <reviewed-git-ref>` with the configured Android SDK, JDK and the existing signing identity. Review the output in `release/v<version>/`. The script builds the selected source, Web bundle and APK in isolation. It does not publish. Keep site settings and secrets out of the reviewed tree.
+3. Tag exactly that commit as `v<version>` in Xplore-LAB/claudecodeui and attach the Web tarball, APK and SHA256SUMS to a draft release. Mark previews as prereleases. Keep the stable Web release as Latest.
+4. Where GitHub Actions is enabled and Desktop Release is registered, dispatch it on that exact tag. Windows and macOS may be built separately. macOS requires signing and notarization. Alternatively build on each native OS with npm ci, npm run desktop:dist:win or npm run desktop:dist:mac, then node scripts/release/build-server-bundle.js. Attach the installer, local server tarball and its .sha256 to the same tag. Verify all asset digests and test on each supported OS before announcing availability.
 
 On supported self-hosted systems, start the server with CLOUDCLI_HOST_PANEL=1 to enable the owner-only resource center. Refresh the page after restarting. No client rebuild is required. Remote desktop and external tools require local configuration.
 
