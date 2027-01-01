@@ -27,7 +27,6 @@ type SidebarProjectSessionsProps = {
   onStartEditingSession: (projectId: string, sessionId: string, initialName: string) => void;
   onCancelEditingSession: () => void;
   onSaveEditingSession: (projectName: string, sessionId: string, summary: string, provider: LLMProvider) => void;
-  onProjectSelect: (project: Project) => void;
   onSessionSelect: (session: SessionWithProvider, projectName: string) => void;
   onDeleteSession: (sessionId: string, sessionTitle: string) => void;
   onForkSession?: (session: SessionWithProvider) => void;
@@ -79,7 +78,6 @@ export default function SidebarProjectSessions({
   onStartEditingSession,
   onCancelEditingSession,
   onSaveEditingSession,
-  onProjectSelect,
   onSessionSelect,
   onDeleteSession,
   onForkSession,
@@ -133,10 +131,7 @@ export default function SidebarProjectSessions({
           <div className="project-session-create min-w-0 px-3 pb-1 pt-1">
             <button
               className="flex h-8 w-full items-center justify-center gap-2 rounded-md bg-primary text-xs font-medium text-primary-foreground transition-all duration-150 hover:bg-primary/90"
-              onClick={() => {
-                onProjectSelect(project);
-                onNewSession(project);
-              }}
+              onClick={() => onNewSession(project)}
             >
               <Plus className="h-3 w-3" />
               <span className="truncate">{t('sessions.newSession')}</span>
@@ -234,7 +229,6 @@ export default function SidebarProjectSessions({
               onStartEditingSession={onStartEditingSession}
               onCancelEditingSession={onCancelEditingSession}
               onSaveEditingSession={onSaveEditingSession}
-              onProjectSelect={onProjectSelect}
               onSessionSelect={onSessionSelect}
               onDeleteSession={onDeleteSession}
               onForkSession={onForkSession}

@@ -45,13 +45,15 @@ function boundAreas(areas: number[][]): string | undefined {
 const CONTROL = 'inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 text-sm font-medium hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-40';
 
 /** Displays one workspace PDF page with a responsive reading panel, used in chat, the file sidebar, and the paper library. */
-export function WorkspacePaperPreview({ projectId, path, page, quote, region, onDraft, inLibrary, onOpenLibrary, initialReadPage, onViewedPage }: {
+export function WorkspacePaperPreview({ projectId, path, page, quote, region, onDraft, inLibrary, onOpenLibrary, initialReadPage, onViewedPage, onVisiblePage, onBookmarked }: {
   projectId: string; path: string; page: number; quote?: string; region?: string;
   onDraft?: (prompt: string) => boolean;
   inLibrary?: boolean;
   onOpenLibrary?: (id: string, anchor: PaperEvidence) => void;
   initialReadPage?: number;
-  onViewedPage?: (page: number) => void;
+  onViewedPage?: (page: number, total: number) => void;
+  onVisiblePage?: (page?: number) => void;
+  onBookmarked?: (entry: PaperLibraryEntry) => void;
 }) {
   const { t, i18n } = useTranslation();
   const targetLanguage = /^zh[-_](TW|HK|Hant)(?:[-_]|$)/i.test(i18n?.resolvedLanguage ?? i18n?.language ?? '') ? 'zh-TW' : 'zh-CN';
@@ -71,7 +73,7 @@ export function WorkspacePaperPreview({ projectId, path, page, quote, region, on
   // Retry or refresh the current page without losing the reading position or zoom.
   const [attempt, setAttempt] = useState(0);
   // Hide the side panel or mobile sheet without discarding its notes and translation.
-  const [panelOpen, setPanelOpen] = useState(Boolean(inLibrary || quote || region));
+  const [panelOpen, setPanelOpen] = useState(Boolean(quote || region || (inLibrary && !onBookmarked)));
   // Returning to an anchor reveals its passage regardless of the prior tab.
   const [panelTab, setPanelTab] = useState<'citation' | 'notes'>('citation');
   // Bookmark state belongs to one PDF edition and survives a page change.
@@ -89,6 +91,9 @@ export function WorkspacePaperPreview({ projectId, path, page, quote, region, on
   const renderKey = JSON.stringify([requestedPage, anchorQuote, citationRegion]);
   const data = preview?.key === renderKey ? preview.data : undefined;
   const total = preview?.data.total;
+  useEffect(() => {
+    onVisiblePage?.(failed ? undefined : data?.page);
+  }, [data?.page, failed, onVisiblePage]);
   const fingerprints = preview?.data.fingerprints;
   const edition = fingerprints?.[0] ? JSON.stringify(fingerprints) : undefined;
   const libraryId = edition ? `workspace:${projectId}:${edition}` : undefined;
@@ -120,7 +125,7 @@ export function WorkspacePaperPreview({ projectId, path, page, quote, region, on
           throw new Error('Invalid PDF preview response');
         }
         setPreview({ key: renderKey, data: result });
-        onViewedPage?.(result.page);
+        onViewedPage?.(result.page, result.total);
       }).catch(() => { if (!cancellation.signal.aborted) setFailed('previewError'); });
     return () => cancellation.abort();
   }, [projectId, path, renderKey, requestedPage, anchorQuote, citationRegion, onViewedPage, attempt]);
@@ -175,7 +180,10 @@ export function WorkspacePaperPreview({ projectId, path, page, quote, region, on
     setBookmark({ id: libraryId, state: 'saving' });
     // A second tab bookmarking the same edition must preserve the existing entry and read state.
     void accessLibrary('readwrite', (store) => store.add(entry))
-      .then(() => setBookmark({ id: libraryId, state: 'saved' }))
+      .then(() => {
+        setBookmark({ id: libraryId, state: 'saved' });
+        onBookmarked?.(entry);
+      })
       .catch((error) => setBookmark({ id: libraryId, state: error?.name === 'ConstraintError' ? 'saved' : 'error' }));
   };
 
@@ -214,6 +222,8 @@ export function WorkspacePaperPreview({ projectId, path, page, quote, region, on
           title={t('papers.returnToCitation')} onClick={() => jump({ page, quote, region })}>
           <Crosshair className="size-4" /><span className="hidden text-xs xl:inline">{t('papers.returnToCitation')}</span>
         </button>}
+        {inLibrary && onBookmarked && <span className="grid size-8 shrink-0 place-items-center text-violet-700 dark:text-violet-300"
+          role="status" title={t('shelf.saved')}><BookmarkCheck className="size-4" /><span className="sr-only">{t('shelf.saved')}</span></span>}
         {!inLibrary && libraryId && <button type="button" className={CONTROL} title={t(isSaved ? 'papers.openInLibrary' : 'papers.addToLibrary')}
           aria-label={t(isSaved ? onOpenLibrary ? 'papers.openInLibrary' : 'papers.savedToLibrary' : 'papers.addToLibrary')}
           disabled={!data || isSaving || (isSaved && !onOpenLibrary)} onClick={saveToLibrary}>

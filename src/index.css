@@ -1503,3 +1503,29 @@
   from { opacity: .45; transform: scale(.82) translateY(2px); }
   to { opacity: 1; transform: none; }
 }
+
+/* Shared by the workspace launcher, paper shelf and plugin controls. */
+.work-control {
+  @apply inline-flex min-h-11 items-center justify-center rounded-xl hover:bg-muted disabled:opacity-50;
+}
+.work-tile {
+  @apply flex min-w-0 items-stretch rounded-2xl border bg-card hover:bg-muted/50;
+}
+.work-glyph {
+  @apply grid size-8 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground;
+}
+.work-tile[data-current], .work-control[aria-expanded="true"] {
+  @apply border-violet-500/30 bg-violet-500/10 text-violet-800 dark:text-violet-200;
+}
+.work-tile[data-current] .work-glyph {
+  @apply bg-violet-600 text-white;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .work-control, .work-tile, .work-glyph {
+    transition: background-color 140ms ease, color 140ms ease, scale 140ms ease;
+  }
+  .work-control:active:not(:disabled), .work-tile:has(> button:active) { scale: .975; }
+}
+.shelf-primary {
+  @apply inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-violet-700 px-3 text-sm font-medium text-white hover:bg-violet-800 disabled:opacity-50 dark:bg-violet-500 dark:hover:bg-violet-600;
+}

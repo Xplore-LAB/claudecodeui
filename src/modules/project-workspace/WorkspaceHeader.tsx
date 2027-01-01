@@ -1,8 +1,8 @@
-import { ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { PopupDetails } from '@/shared/ui';
+import WorkspaceTools from '@/modules/project-workspace/WorkspaceTools';
 import type { AppTab, Project, ProjectSession } from '@/shared/types';
 import { cn } from '@/shared/utils';
 import MobileMenuButton from '@/modules/project-workspace/MobileMenuButton';
@@ -17,7 +17,8 @@ type WorkspaceHeaderProps = {
   workspaceAction?: ReactNode;
   hideLiveTerminal?: boolean;
   setActiveTab: Dispatch<SetStateAction<AppTab>>;
-  shellOpen?: boolean;
+  shouldShowBrowserTab: boolean;
+  onManagePlugins: () => void;
   selectedProject: Project;
   selectedSession: ProjectSession | null;
   shouldShowTasksTab: boolean;
@@ -37,7 +38,8 @@ export default function WorkspaceHeader({
   workspaceAction,
   hideLiveTerminal,
   setActiveTab,
-  shellOpen = false,
+  shouldShowBrowserTab,
+  onManagePlugins,
   selectedProject,
   selectedSession,
   shouldShowTasksTab,
@@ -108,9 +110,12 @@ export default function WorkspaceHeader({
     el.scrollBy({ left: direction * Math.max(180, el.clientWidth * 0.65), behavior: 'smooth' });
   };
 
+  const tools = <WorkspaceTools activeTab={activeTab} onSelect={setActiveTab} sessionId={selectedSession?.id}
+    shouldShowTasksTab={shouldShowTasksTab} shouldShowBrowserTab={shouldShowBrowserTab}
+    hideLiveTerminal={hideLiveTerminal} onManagePlugins={onManagePlugins} />;
   if (isMobile) {
     return (
-      <header className="pwa-header-safe relative z-30 flex shrink-0 items-center gap-2 border-b border-border/60 bg-background px-3 py-1.5">
+      <header className="pwa-header-safe relative z-30 flex shrink-0 items-center gap-1 border-b border-border/60 bg-background px-2 py-1.5 sm:gap-2 sm:px-3">
         <MobileMenuButton onMenuClick={onMenuClick} />
         <WorkspaceTitle activeTab={activeTab} workspaceAgentLabel={workspaceAgentLabel} selectedProject={selectedProject}
           selectedSession={selectedSession} shouldShowTasksTab={shouldShowTasksTab}
@@ -119,18 +124,7 @@ export default function WorkspaceHeader({
         <PinnedReferencesMenu projectId={selectedProject.projectId} onOpenFile={onOpenFile} />
         {workspaceAction}
         {mobileHeaderAction}
-        <PopupDetails closeOnSelect className="group shrink-0" key={`${activeTab}:${shellOpen ? '1' : '0'}`}>
-          <summary aria-label={t('tabs.views', { defaultValue: 'Workspace views' })}
-            className="flex h-9 w-9 cursor-pointer list-none items-center justify-center rounded-md hover:bg-muted [&::-webkit-details-marker]:hidden">
-            <MoreHorizontal className="h-5 w-5" aria-hidden />
-          </summary>
-          <div className="absolute left-2 right-2 top-full mt-1 overflow-x-auto rounded-xl border border-border bg-background p-2 shadow-lg">
-            <WorkspaceTabs placement="workspace" activeTab={activeTab} setActiveTab={setActiveTab}
-              shouldShowTasksTab={shouldShowTasksTab}
-              hideLiveTerminal={hideLiveTerminal}
-              showLabels />
-          </div>
-        </PopupDetails>
+        {tools}
       </header>
     );
   }
@@ -200,6 +194,7 @@ export default function WorkspaceHeader({
             )}
           </div>
         </div>
+        {tools}
       </div>
     </header>
   );

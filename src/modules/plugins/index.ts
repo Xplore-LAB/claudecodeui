@@ -9,3 +9,4 @@ export { DshGoComposerActions } from '@/modules/plugins/DshGoComposerActions';
 export { DshGoComposerStrip } from '@/modules/plugins/DshGoComposerStrip';
 export { DshGoPlacementActions } from '@/modules/plugins/DshGoPlacementActions';
 export { DshGoMessageActions } from '@/modules/plugins/DshGoMessageActions';
+export { DshGoPluginPanels } from '@/modules/plugins/DshGoPluginPanels';

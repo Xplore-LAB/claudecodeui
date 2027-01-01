@@ -1,11 +1,16 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
-import { BookOpen, Download, ExternalLink, Globe, Upload } from 'lucide-react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Download, ExternalLink, Globe, MessageSquarePlus, MoreHorizontal, Upload } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import { useTranslation } from 'react-i18next';
 
+import { PaperDiscussion } from '@/modules/paper-library/PaperDiscussion';
+import { PaperShelf } from '@/modules/paper-library/PaperShelf';
+import { useReadingHistory } from '@/modules/paper-library/hooks/useReadingHistory';
+import { paperReference, readingKey } from '@/modules/paper-library/utils/shelf';
+import '@/modules/paper-library/PaperShelf.css';
 import { PaperReaderBoundary } from '@/modules/paper-library/PaperReaderBoundary';
 import { WorkspacePaperPreview } from '@/modules/paper-library/WorkspacePaperPreview';
 import { ZoteroCloudPanel } from '@/modules/paper-library/ZoteroCloudPanel';
@@ -40,6 +45,19 @@ function ReflowArticle({ content }: { content: Reflow }) {
   );
 }
 
+function LocalPdfLink({ file }: { file: File }) {
+  const { t } = useTranslation();
+  const link = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    const anchor = link.current;
+    if (!anchor) return;
+    const url = URL.createObjectURL(file.slice(0, file.size, 'application/pdf'));
+    anchor.href = url;
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return <a ref={link} target="_blank" rel="noreferrer" className="work-control px-2 underline">{t('papers.open')}</a>;
+}
+
 function parseDoi(value: string): string | undefined {
   let doi = value.trim().replace(/^doi:\s*/i, '');
   if (/^https?:\/\/(?:dx\.)?doi\.org\//i.test(doi)) {
@@ -59,18 +77,24 @@ function doiUrl(doi: string): string {
 }
 
 /** Used by the project workspace to manage local PDFs and bookmarked workspace copies. */
-export function PaperLibrary({ projectId, initialPaperId, initialAnchor }: {
+export function PaperLibrary({ projectId, initialPaperId, initialAnchor, onBrowseFiles, target, onDraft }: {
   projectId?: string; initialPaperId?: string; initialAnchor?: PaperEvidence;
+  onBrowseFiles?: () => void; target?: string; onDraft?: (text: string) => boolean;
 } = {}) {
   const { t } = useTranslation();
   // The list reflects committed IndexedDB records.
   const [papers, setPapers] = useState<PaperLibraryEntry[]>([]);
-  // These controls retain the reader's current selection and filter.
-  const [selectedId, setSelectedId] = useState(initialPaperId);
-  // The query narrows the visible list while retaining the selected PDF.
-  const [query, setQuery] = useState('');
-  // The preview URL is tied to the selected PDF and revoked when it changes.
-  const [preview, setPreview] = useState<{ file: File; url: string }>();
+  // An unsaved project preview becomes a shelf entry only after a successful bookmark.
+  const [selection, setSelection] = useState<{ id: string; preview?: PaperLibraryEntry; anchor?: PaperEvidence } | undefined>(
+    initialPaperId ? { id: initialPaperId, anchor: initialAnchor } : undefined);
+  // Collapse the import panel after a successful import, keeping it open on errors.
+  const [adding, setAdding] = useState(false);
+  // Keep secondary reader actions out of the narrow title row.
+  const [options, setOptions] = useState(false);
+  // Snapshot the chosen sources and page while the user edits a question.
+  const [discussion, setDiscussion] = useState<{ papers: PaperLibraryEntry[]; page?: number }>();
+  // Tell the user why a repeated DOI opened immediately.
+  const [duplicate, setDuplicate] = useState(false);
   // Disable mutations until initial loading or the current database operation completes.
   const [busy, setBusy] = useState(true);
   // Show failures without discarding the user's current library view.
@@ -88,8 +112,22 @@ export function PaperLibrary({ projectId, initialPaperId, initialAnchor }: {
   const [convertingId, setConvertingId] = useState<string>();
   // Failures belong to a specific paper, even when selection changes mid-request.
   const [reflowErrorId, setReflowErrorId] = useState<string>();
-  const paper = papers.find((entry) => entry.id === selectedId && (!entry.workspace || entry.workspace.projectId === projectId));
-  const file = paper?.file;
+  const entries = useMemo(() => papers.filter(entry => !entry.workspace || entry.workspace.projectId === projectId), [papers, projectId]);
+  const saved = entries.find(entry => entry.id === selection?.id);
+  const paper = saved ?? selection?.preview;
+  // Only the page reported by the current reader can become a discussion reference.
+  const [visiblePage, setVisiblePage] = useState<number>();
+  const activeKey = paper && readingKey(paper);
+  const reading = useReadingHistory(activeKey);
+  const progress = activeKey ? reading.history[activeKey]?.position : undefined;
+  const open = (entry?: PaperLibraryEntry, exists = false) => {
+    setPublisherDoi(undefined);
+    setDuplicate(exists);
+    setAdding(false);
+    setOptions(false);
+    setVisiblePage(undefined);
+    setSelection(entry ? { id: entry.id, preview: entry } : undefined);
+  };
 
   useEffect(() => {
     let active = true;
@@ -99,13 +137,6 @@ export function PaperLibrary({ projectId, initialPaperId, initialAnchor }: {
     ).finally(() => { if (active) setBusy(false); });
     return () => { active = false; };
   }, []);
-
-  useEffect(() => {
-    if (!file) return;
-    const url = URL.createObjectURL(file.slice(0, file.size, 'application/pdf'));
-    setPreview({ file, url });
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
 
   const importPdf = async (candidate: File, doi?: string) => {
     setBusy(true);
@@ -118,8 +149,7 @@ export function PaperLibrary({ projectId, initialPaperId, initialAnchor }: {
       const entry = { id: createUuid(), title: candidate.name.replace(/\.pdf$/i, ''), file: candidate, read: false, ...(doi ? { doi } : {}) };
       await accessLibrary('readwrite', (store) => store.add(entry));
       setPapers((previous) => [entry, ...previous]);
-      setPublisherDoi(undefined);
-      setSelectedId(entry.id);
+      open(entry);
     } catch {
       setError('storageError');
     } finally {
@@ -130,6 +160,12 @@ export function PaperLibrary({ projectId, initialPaperId, initialAnchor }: {
   const fetchPaper = async () => {
     const citation = reference.trim().replace(/\s+/g, ' ');
     if (busy || !citation) return;
+    const existing = inputDoi && entries.find(entry => entry.doi?.toLowerCase() === inputDoi.toLowerCase());
+    if (existing) {
+      setError(undefined);
+      open(existing, true);
+      return;
+    }
     setBusy(true);
     setDownloading(true);
     setError(undefined);
@@ -184,15 +220,15 @@ export function PaperLibrary({ projectId, initialPaperId, initialAnchor }: {
     }
   };
 
-  const matching = papers.filter(({ title, workspace }) => (!workspace || workspace.projectId === projectId)
-    && title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  const previewUrl = preview && preview.file === file ? preview.url : undefined;
-  const workspaceAnchor = paper?.workspace && (paper.id === initialPaperId && initialAnchor ? initialAnchor : paper.workspace.anchor);
+  const workspaceAnchor = selection?.anchor ?? paper?.workspace?.anchor;
+  const notice = error ? t('papers.' + error) : reading.failed ? t('shelf.notSaved') : undefined;
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background text-foreground md:flex-row">
-      <aside className={`w-full shrink-0 flex-col border-border md:flex md:w-72 md:border-r ${paper || publisherDoi ? "hidden" : "flex flex-1 md:flex-none"}`}>
-        <div className="space-y-3 border-b border-border p-3">
-          <label className={`inline-flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm focus-within:ring-2 focus-within:ring-ring ${busy ? 'opacity-50' : 'cursor-pointer hover:bg-muted'}`}>
+    <div className="flex h-full min-h-0 min-w-0 flex-col bg-background text-foreground">
+      {notice && <p role="alert" className="px-3 py-2 text-sm text-destructive">{notice}</p>}
+      <div className="paper-library flex min-h-0 flex-1" data-reading={paper || publisherDoi ? true : undefined}>
+        <PaperShelf adding={adding} setAdding={setAdding} projectId={projectId} entries={entries} current={activeKey} busy={busy} open={open}
+          onBrowseFiles={onBrowseFiles} reading={reading} compare={onDraft && (pair => setDiscussion({ papers: pair }))}>
+          <label className={`inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-border px-3 py-2 text-sm focus-within:ring-2 focus-within:ring-ring ${busy ? 'opacity-50' : 'cursor-pointer hover:bg-muted'}`}>
             <Upload className="h-4 w-4" aria-hidden />
             {t('papers.import')}
             <input type="file" className="sr-only" accept=".pdf,application/pdf" disabled={busy} onChange={(event) => {
@@ -207,9 +243,9 @@ export function PaperLibrary({ projectId, initialPaperId, initialAnchor }: {
           }}>
             <textarea aria-label={t('papers.reference')} placeholder={t('papers.reference')} value={reference}
               rows={2} maxLength={2000} onChange={(event) => setReference(event.target.value)}
-              className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm" />
+              className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-base md:text-sm" />
             <button type="submit" disabled={busy || !reference.trim()}
-              className="inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50">
+              className="shelf-primary">
               <Download className="h-4 w-4" aria-hidden />{t(downloading ? 'papers.downloading' : 'papers.download')}
             </button>
             {inputDoi && (
@@ -221,81 +257,80 @@ export function PaperLibrary({ projectId, initialPaperId, initialAnchor }: {
           </form>
           <p className="text-xs text-muted-foreground">{t('papers.local')}</p>
           <ZoteroCloudPanel />
-          <input type="search" aria-label={t('papers.search')} placeholder={t('papers.search')} value={query} onChange={(event) => setQuery(event.target.value)}
-            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" />
-          {error && <p role="alert" className="text-xs text-destructive">{t(`papers.${error}`)}</p>}
-        </div>
-        <ul className="min-h-0 overflow-y-auto p-2">
-          {matching.map((entry) => (
-            <li key={entry.id}>
-              <button type="button" aria-pressed={entry.id === selectedId} onClick={() => { setPublisherDoi(undefined); setSelectedId(entry.id); }}
-                className="block w-full rounded-lg px-3 py-2 text-left hover:bg-muted aria-pressed:bg-muted">
-                <span className="block truncate text-sm font-medium" title={entry.title}>{entry.title}</span>
-                <span className="text-xs text-muted-foreground">{t(entry.read ? 'papers.read' : 'papers.unread')}</span>
+        </PaperShelf>
+        {publisherDoi ? (
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="flex flex-wrap items-center gap-3 border-b border-border p-3 text-sm">
+              <button type="button" className="rounded-md border border-border px-2 py-1 hover:bg-muted" onClick={() => { setVisiblePage(undefined); setPublisherDoi(undefined); }}>
+                {t(paper ? 'papers.backToPdf' : 'papers.back')}
               </button>
-            </li>
-          ))}
-        </ul>
-      </aside>
-      {publisherDoi ? (
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="flex flex-wrap items-center gap-3 border-b border-border p-3 text-sm">
-            <button type="button" className="rounded-md border border-border px-2 py-1 hover:bg-muted" onClick={() => setPublisherDoi(undefined)}>
-              {t(paper ? 'papers.backToPdf' : 'papers.back')}
-            </button>
-            <span className="min-w-0 flex-1 truncate font-medium" title={publisherDoi}>{publisherDoi}</span>
-            <a href={doiUrl(publisherDoi)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">
-              <ExternalLink className="h-4 w-4" aria-hidden />{t('papers.openPublisherTab')}
-            </a>
-          </div>
-          <p className="border-b border-border px-3 py-2 text-xs text-muted-foreground">{t('papers.publisherHint')}</p>
-          <iframe title={t('papers.browseDoi')} key={publisherDoi} src={doiUrl(publisherDoi)}
-            sandbox="allow-scripts" referrerPolicy="no-referrer" className="min-h-0 w-full flex-1 border-0 bg-white" />
-        </section>
-      ) : paper && (paper.workspace || previewUrl) ? (
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="flex flex-wrap items-center gap-3 border-b border-border p-3 text-sm">
-            <button type="button" className="shrink-0 rounded-md border border-border px-2 py-1 md:hidden" onClick={() => setSelectedId(undefined)}>{t('papers.back')}</button>
-            <h2 className="min-w-0 flex-1 truncate font-semibold">{paper.title}</h2>
-            <button type="button" disabled={busy || convertingId === paper.id} onClick={() => void toggleRead(paper)} className="rounded-md border border-border px-2 py-1 hover:bg-muted">
-              {t(paper.read ? 'papers.markUnread' : 'papers.markRead')}
-            </button>
-            {paper.doi && <button type="button" className="underline" onClick={() => setPublisherDoi(paper.doi)}>
-              {t('papers.browseDoi')}
-            </button>}
-            {paper.file && <button type="button" className="rounded-md border border-border px-2 py-1 hover:bg-muted"
-              disabled={Boolean(convertingId && convertingId !== paper.id)}
-              onClick={() => reflowViewId === paper.id ? setReflowViewId(undefined) : void showReflow(paper)}>
-              {t(reflowViewId === paper.id ? 'papers.originalPdf' : 'papers.reflow')}
-            </button>}
-            {previewUrl && <a href={previewUrl} target="_blank" rel="noreferrer" className="underline">{t('papers.open')}</a>}
-            {paper.workspace && <WorkspaceFileDownloadButton projectId={paper.workspace.projectId} filePath={paper.workspace.path} />}
-          </div>
-          {paper.workspace && workspaceAnchor ? (
-            <PaperReaderBoundary key={paper.id}>
-              <WorkspacePaperPreview projectId={paper.workspace.projectId} path={paper.workspace.path} {...workspaceAnchor} inLibrary />
-            </PaperReaderBoundary>
-          ) : paper.file && (reflowViewId === paper.id ? (
-            paper.reflow ? <ReflowArticle content={paper.reflow} /> : (
-              <div className="space-y-3 p-5 text-sm">
-                {reflowErrorId === paper.id ? (
-                  <>
-                    <p role="alert" className="text-destructive">{t('papers.reflowError')}</p>
-                    <button type="button" className="underline" onClick={() => void showReflow(paper)}>{t('papers.reflowRetry')}</button>
-                  </>
-                ) : <p role="status" className="text-muted-foreground">{t('papers.reflowLoading')}</p>}
-              </div>
-            )
-          ) : <PaperReaderBoundary key={paper.id}><Suspense fallback={<p className="p-4 text-sm text-muted-foreground">{t('papers.loadingPdf')}</p>}>
-            <PaperReader key={paper.id} file={paper.file} title={paper.title} reference={paper.doi} exportProjectId={projectId} />
-          </Suspense></PaperReaderBoundary>)}
-        </section>
-      ) : (
-        <div className="hidden flex-1 place-content-center md:grid justify-items-center gap-3 p-6 text-center text-sm text-muted-foreground">
-          <BookOpen className="h-7 w-7" aria-hidden />
-          {t(papers.length ? 'papers.select' : 'papers.empty')}
-        </div>
-      )}
+              <span className="min-w-0 flex-1 truncate font-medium" title={publisherDoi}>{publisherDoi}</span>
+              <a href={doiUrl(publisherDoi)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">
+                <ExternalLink className="h-4 w-4" aria-hidden />{t('papers.openPublisherTab')}
+              </a>
+            </div>
+            <p className="border-b border-border px-3 py-2 text-xs text-muted-foreground">{t('papers.publisherHint')}</p>
+            <iframe title={t('papers.browseDoi')} key={publisherDoi} src={doiUrl(publisherDoi)}
+              sandbox="allow-scripts" referrerPolicy="no-referrer" className="min-h-0 w-full flex-1 border-0 bg-white" />
+          </section>
+        ) : paper ? (
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="flex items-center gap-1 border-b border-border px-2 py-1 text-sm">
+              <button className="work-control w-11 shrink-0" aria-label={t('papers.back')} onClick={() => open()}><ArrowLeft size={18} /></button>
+              <h2 className="min-w-0 flex-1 truncate font-medium" title={paper.title}>{paper.title}</h2>
+              {onDraft && <button className="work-control shrink-0 gap-1.5 px-2 font-medium text-violet-700 dark:text-violet-300"
+                onClick={() => setDiscussion({ papers: [paper], page: reflowViewId === paper.id ? undefined : visiblePage })}>
+                <MessageSquarePlus size={17} />{t('shelf.ask')}</button>}
+              <button className="work-control w-11 shrink-0" aria-label={t('shelf.showActions')} aria-expanded={options}
+                onClick={() => setOptions(!options)}><MoreHorizontal size={19} /></button>
+            </div>
+            {duplicate && <p role="status" className="px-3 py-2 text-xs text-muted-foreground">{t('shelf.duplicates')}</p>}
+            {options && <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1 text-sm">
+              {saved && <button type="button" disabled={busy || convertingId === paper.id} onClick={() => void toggleRead(paper)} className="work-control border px-2">
+                {t(paper.read ? 'papers.markUnread' : 'papers.markRead')}
+              </button>}
+              {paper.doi && <button type="button" className="work-control px-2 underline" onClick={() => setPublisherDoi(paper.doi)}>
+                {t('papers.browseDoi')}
+              </button>}
+              {paper.file && <button type="button" className="work-control border px-2"
+                disabled={busy || Boolean(convertingId && convertingId !== paper.id)}
+                onClick={() => { setVisiblePage(undefined); if (reflowViewId === paper.id) setReflowViewId(undefined); else void showReflow(paper); }}>
+                {t(reflowViewId === paper.id ? 'papers.originalPdf' : 'papers.reflow')}
+              </button>}
+              {paper.file && <LocalPdfLink file={paper.file} />}
+              {paper.workspace && <WorkspaceFileDownloadButton projectId={paper.workspace.projectId} filePath={paper.workspace.path} />}
+            </div>}
+            {paper.workspace && workspaceAnchor ? (
+              <PaperReaderBoundary key={activeKey}>
+                <WorkspacePaperPreview projectId={paper.workspace.projectId} path={paper.workspace.path} {...workspaceAnchor}
+                  inLibrary={Boolean(saved)} initialReadPage={selection?.anchor ? undefined : progress?.page}
+                  onVisiblePage={setVisiblePage} onViewedPage={reading.onViewedPage} onDraft={onDraft} onBookmarked={entry => {
+                    setPapers(previous => [entry, ...previous.filter(item => item.id !== entry.id)]);
+                    setSelection(previous => previous?.id === paper.id ? { id: entry.id } : previous);
+                  }} />
+              </PaperReaderBoundary>
+            ) : paper.file && (reflowViewId === paper.id ? (
+              paper.reflow ? <ReflowArticle content={paper.reflow} /> : (
+                <div className="space-y-3 p-5 text-sm">
+                  {reflowErrorId === paper.id ? (
+                    <>
+                      <p role="alert" className="text-destructive">{t('papers.reflowError')}</p>
+                      <button type="button" className="underline" onClick={() => void showReflow(paper)}>{t('papers.reflowRetry')}</button>
+                    </>
+                  ) : <p role="status" className="text-muted-foreground">{t('papers.reflowLoading')}</p>}
+                </div>
+              )
+            ) : <PaperReaderBoundary key={paper.id}><Suspense fallback={<p className="p-4 text-sm text-muted-foreground">{t('papers.loadingPdf')}</p>}>
+              <PaperReader key={paper.id} file={paper.file} title={paper.title} reference={paper.doi} exportProjectId={projectId}
+                initialPage={progress?.page} onVisiblePage={setVisiblePage} onViewedPage={reading.onViewedPage}
+                onAsk={onDraft && ((note, question) => onDraft([question, t('shelf.materials'), JSON.stringify({
+                  ...paperReference(paper, note.page), quote: note.quote, region: note.region, comment: note.comment,
+                }), t('shelf.missing')].join('\n')))} />
+            </Suspense></PaperReaderBoundary>)}
+          </section>
+        ) : null}
+      </div>
+      {discussion && onDraft && <PaperDiscussion {...discussion} target={target} onDraft={onDraft} onClose={() => setDiscussion(undefined)} />}
     </div>
   );
 }

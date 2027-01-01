@@ -1,5 +1,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, type Dispatch, type SetStateAction, useRef, useState } from 'react';
 
+import { getSessionTitle } from '@/shared/utils';
 import { ChatInterface } from '@/modules/chat';
 import { PaperLibrary } from '@/modules/paper-library';
 import { useUiPreferences } from '@/shared/context/UiPreferencesContext';
@@ -111,6 +112,9 @@ function WorkspaceMain({
   // A chat citation can open a bookmarked PDF at the position just being read.
   const [paperDestination, setPaperDestination] = useState<{ projectId: string; id: string; anchor: PaperEvidence }>();
   const projectId = selectedProject?.projectId;
+  const paperDraft = useRef<((scope: string, text: string) => boolean) | null>(null);
+  // A deep link owns only the first visit. Reopening the shelf should not jump to a stale citation.
+  if (paperDestination && (activeTab !== 'papers' || paperDestination.projectId !== projectId)) setPaperDestination(undefined);
   const paperTarget = paperDestination?.projectId === projectId ? paperDestination : undefined;
   const openPaperLibrary = useCallback((id: string, anchor: PaperEvidence) => {
     if (!projectId) return;
@@ -339,7 +343,8 @@ function WorkspaceMain({
           onOpenWorkspace={openWorkspace} onProjectsRefresh={onProjectsRefresh} />}
         hideLiveTerminal={isAcpSession}
         setActiveTab={setActiveTab}
-        shellOpen={shellOverlayOpen}
+        shouldShowBrowserTab={shouldShowBrowserTab}
+        onManagePlugins={() => onShowSettings('plugins')}
         selectedProject={selectedProject}
         selectedSession={selectedSession}
         shouldShowTasksTab={shouldShowTasksTab}
@@ -389,6 +394,7 @@ function WorkspaceMain({
                 sendMessage={sendMessage}
                 onFileOpen={handleFileOpen}
                 onOpenPaperLibrary={openPaperLibrary}
+                paperDraftRef={paperDraft}
                 onNavigateToSession={onNavigateToSession}
                 onSessionEstablished={onSessionEstablished}
                 onShowSettings={onShowSettings}
@@ -424,7 +430,14 @@ function WorkspaceMain({
           </div>}
 
           {activeTab === 'papers' && <WorkspaceErrorBoundary showDetails>
-            <PaperLibrary key={selectedProject.projectId} projectId={selectedProject.projectId} initialPaperId={paperTarget?.id} initialAnchor={paperTarget?.anchor} />
+            <PaperLibrary key={selectedProject.projectId} projectId={selectedProject.projectId} initialPaperId={paperTarget?.id} initialAnchor={paperTarget?.anchor}
+              onBrowseFiles={() => setActiveTab('files')}
+              target={selectedSession ? getSessionTitle(selectedSession) : selectedProject.displayName}
+              onDraft={text => {
+                if (!paperDraft.current?.(selectedSession?.id ?? 'project:' + selectedProject.projectId, text)) return false;
+                setActiveTab('chat');
+                return true;
+              }} />
           </WorkspaceErrorBoundary>}
 
           {activeTab === 'files' && (

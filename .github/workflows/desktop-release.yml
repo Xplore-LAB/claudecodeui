@@ -1,6 +1,8 @@
 name: Desktop Release
 
 on:
+  push:
+    tags: ['v*-xplore.*']
   workflow_dispatch:
     inputs:
       platform:
@@ -15,12 +17,14 @@ on:
 
 jobs:
   resolve-release:
+    if: github.repository == 'Xplore-LAB/claudecodeui' && github.ref_type == 'tag' && !github.event.deleted
     name: Resolve release metadata
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
       tag: ${{ steps.release.outputs.tag }}
+      platform: ${{ steps.release.outputs.platform }}
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -31,20 +35,25 @@ jobs:
       - name: Resolve release metadata
         id: release
         env:
-          TAG_INPUT: ${{ inputs.tag }}
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
+          PLATFORM: ${{ inputs.platform }}
+          MAC_READY: ${{ secrets.CSC_LINK != '' && secrets.CSC_KEY_PASSWORD != '' && secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           TAG="$TAG_INPUT"
-          if [ -z "$TAG" ]; then
-            TAG="v${VERSION}"
+          test "$TAG" = "$GITHUB_REF_NAME"
+          if [[ -z "$PLATFORM" ]]; then
+            PLATFORM=windows
+            if [[ "$MAC_READY" == true ]]; then PLATFORM=both; fi
           fi
+          echo "platform=$PLATFORM" >> "$GITHUB_OUTPUT"
           [[ "$TAG" == "v$VERSION" && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-xplore\.[0-9]+$ ]]
           test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           node --test scripts/release/desktopUpdates.test.js
 
   build-macos:
-    if: inputs.platform != 'windows'
+    if: needs.resolve-release.outputs.platform != 'windows'
     name: Build signed macOS desktop app
     needs: resolve-release
     runs-on: macos-latest
@@ -127,7 +136,7 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    if: inputs.platform != 'macos'
+    if: needs.resolve-release.outputs.platform != 'macos'
     name: Build Windows desktop app
     needs: resolve-release
     runs-on: windows-latest
@@ -220,8 +229,8 @@ jobs:
   publish:
     if: >-
       always() && needs.resolve-release.result == 'success' &&
-      (inputs.platform == 'windows' || needs.build-macos.result == 'success') &&
-      (inputs.platform == 'macos' || needs.build-windows.result == 'success')
+      (needs.resolve-release.outputs.platform == 'windows' || needs.build-macos.result == 'success') &&
+      (needs.resolve-release.outputs.platform == 'macos' || needs.build-windows.result == 'success')
     name: Attach installers and matching runtimes
     needs:
       - resolve-release
@@ -250,9 +259,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
-          PLATFORM: ${{ inputs.platform }}
+          PLATFORM: ${{ needs.resolve-release.outputs.platform }}
         run: |
           set -eu
+          # The tag may be pushed before the draft has been staged.
+          for attempt in {1..12}; do
+            gh release view "$RELEASE_TAG" >/dev/null 2>&1 && break
+            sleep 10
+          done
           gh release view "$RELEASE_TAG" >/dev/null
           version="${RELEASE_TAG#v}"
           shopt -s nullglob

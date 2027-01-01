@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownIcon } from 'lucide-react';
 
@@ -62,6 +62,8 @@ type ChatInterfaceProps = {
   onTerminalReconnect?: () => void;
   /** Keep the editor visible while its native process starts, with sends disabled until ownership is confirmed. */
   terminalStarting?: boolean;
+  /** Lets the paper library append to the mounted composer only while the same draft is editable. */
+  paperDraftRef?: React.Ref<(scope: string, text: string) => boolean>;
   researchDraft?: string;
   onResearchDraftInserted?: () => void;
   showRawParameters?: boolean;
@@ -95,6 +97,7 @@ function ChatInterface({
   terminalOwned = false,
   onTerminalReconnect,
   terminalStarting = false,
+  paperDraftRef,
   researchDraft,
   onResearchDraftInserted,
   showRawParameters,
@@ -498,6 +501,20 @@ function ChatInterface({
   // Subscribe only to the selected draft's save failure, independent of message delivery.
   const saveFailed = useSyncExternalStore(subscribeToChatDrafts,
     () => Boolean(draftScope && draftSaveFailed(draftScope)), () => false);
+
+  useImperativeHandle(paperDraftRef, () => (scope, text) => {
+    const field = textareaRef.current;
+    if (!field || field.disabled || field.value !== input || !text.trim() || draftScope !== scope ||
+      editingAnchorId || queuedDraft || saveFailed || terminalStarting || terminalComposer.accountSwitching ||
+      terminalComposer.composerProps.submissionPending) return false;
+    if (!replaceDraftInScope(scope, input, input ? input + '\n\n' + text : text)) return false;
+    requestAnimationFrame(() => {
+      if (textareaRef.current !== field || !field.isConnected || !field.getClientRects().length) return;
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(field.value.length, field.value.length);
+    });
+    return true;
+  });
 
   const selectedProviderLabel =
     provider === 'acp' ? agentLabel ?? 'Agent' : provider === 'cursor'

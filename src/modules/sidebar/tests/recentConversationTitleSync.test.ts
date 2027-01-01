@@ -17,6 +17,7 @@ const recentConversationsResponse = vi.fn();
 
 vi.mock('@/shared/api', () => ({
   api: {
+    searchConversationsUrl: (query: string) => '/search?q=' + encodeURIComponent(query),
     recentConversations: (options: unknown) => recentConversationsResponse(options),
     archivedProjects: () => Promise.resolve({ ok: true, json: async () => ({ data: { projects: [] } }) }),
     getArchivedSessions: () => Promise.resolve({ ok: true, json: async () => ({ data: { sessions: [] } }) }),
@@ -90,6 +91,60 @@ beforeEach(() => {
       },
     }),
   });
+});
+
+test('project filters apply on the same render as the edit', () => {
+  const { result } = renderController([buildProject({})]);
+  act(() => result.current.setSearchFilter('not-in-the-list'));
+  assert.equal(result.current.filteredProjects.length, 0);
+  act(() => result.current.setSearchFilter('REP'));
+  assert.equal(result.current.filteredProjects.length, 1);
+});
+
+test('local title hits precede the remote scan and survive a late or failed response', async () => {
+  const { result } = await openConversationsTab([buildProject({ 'session-3': 'Original from project' })]);
+  const streams: EventTarget[] = [];
+  const close = vi.fn();
+  vi.stubGlobal('EventSource', class extends EventTarget {
+    close = close;
+    constructor() { super(); streams.push(this); }
+  });
+  vi.useFakeTimers();
+  try {
+    const ids = () => result.current.conversationResults?.titleResults.map(row => row.sessionId);
+    const titles = () => new MessageEvent('title-results', { data: JSON.stringify({ titleResults: [
+      conversation('session-1', 'Original title'), conversation('session-4', 'Original remote'),
+    ] }) });
+    act(() => result.current.setSearchFilter('ORI'));
+    act(() => result.current.setSearchFilter('original'));
+    assert.deepEqual(ids(), ['session-1', 'session-3']);
+    assert.equal(streams.length, 0);
+    act(() => { vi.advanceTimersByTime(200); });
+    assert.equal(streams.length, 1);
+    act(() => { streams[0].dispatchEvent(titles()); });
+    assert.deepEqual(ids(), ['session-1', 'session-3', 'session-4']);
+    act(() => result.current.setSearchFilter('from project'));
+    assert.equal(close.mock.calls.length, 1);
+    act(() => { streams[0].dispatchEvent(titles()); vi.advanceTimersByTime(200); });
+    act(() => { streams[1].dispatchEvent(new Event('error')); });
+    assert.deepEqual(ids(), ['session-3']);
+    assert.equal(result.current.isSearching, false);
+    act(() => result.current.setSearchFilter(''));
+    assert.equal(result.current.conversationResults, null);
+    assert.equal(recentConversationsResponse.mock.calls.length, 1);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+test('a broad query ranks prefix hits first and bounds the initial title list', async () => {
+  const sessions = Object.fromEntries(Array.from({ length: 180 }, (_, i) => ['s' + i, 'a very broad query ' + i]));
+  const { result } = await openConversationsTab([buildProject({ ...sessions, last: 'Broad  query' })]);
+  act(() => result.current.setSearchFilter('broad query'));
+  assert.equal(result.current.conversationResults?.titleResults[0].sessionId, 'last');
+  assert.equal(result.current.conversationResults?.titleResults.length, 50);
+  act(() => result.current.setSearchFilter(''));
 });
 
 test('a title renamed in `projects` lands on the matching conversation row', async () => {

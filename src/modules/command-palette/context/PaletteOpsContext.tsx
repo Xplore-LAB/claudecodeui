@@ -8,6 +8,8 @@ export type PaletteOps = {
   openFileInEditor: (path: string, line?: number | null) => void;
   // Directories cannot be read as text: they open in the file tree instead.
   openDirectory: (path: string) => void;
+  // Open an enabled plugin in the selected project and dismiss the mobile drawer.
+  openPlugin: (name: string) => boolean;
   openSettings: (tab?: string) => void;
   refreshProjects: () => Promise<void> | void;
   // Appends text to the chat composer and focuses it (used by the quick
@@ -24,6 +26,7 @@ const defaultOps: PaletteOps = {
   openFile: () => undefined,
   openFileInEditor: () => undefined,
   openDirectory: () => undefined,
+  openPlugin: () => false,
   openSettings: () => undefined,
   refreshProjects: () => undefined,
   insertComposerText: () => false,
@@ -44,6 +47,7 @@ export function usePaletteOps(): PaletteOps {
       openFileInEditor: (path, line) =>
         (ref?.current.openFileInEditor ?? defaultOps.openFileInEditor)(path, line),
       openDirectory: (path) => (ref?.current.openDirectory ?? defaultOps.openDirectory)(path),
+      openPlugin: name => (ref?.current.openPlugin ?? defaultOps.openPlugin)(name),
       openSettings: (tab) => (ref?.current.openSettings ?? defaultOps.openSettings)(tab),
       refreshProjects: () => (ref?.current.refreshProjects ?? defaultOps.refreshProjects)(),
       runReadOnlyChatCommand: (name) =>
@@ -61,6 +65,7 @@ export function usePaletteOpsRegister(partial: Partial<PaletteOps>) {
     openFile,
     openFileInEditor,
     openDirectory,
+    openPlugin,
     openSettings,
     refreshProjects,
     insertComposerText,
@@ -77,6 +82,7 @@ export function usePaletteOpsRegister(partial: Partial<PaletteOps>) {
     if (openFile) registry.openFile = openFile;
     if (openFileInEditor) registry.openFileInEditor = openFileInEditor;
     if (openDirectory) registry.openDirectory = openDirectory;
+    if (openPlugin) registry.openPlugin = openPlugin;
     if (openSettings) registry.openSettings = openSettings;
     if (refreshProjects) registry.refreshProjects = refreshProjects;
     if (insertComposerText) registry.insertComposerText = insertComposerText;
@@ -85,10 +91,11 @@ export function usePaletteOpsRegister(partial: Partial<PaletteOps>) {
       if (openFile && registry.openFile === openFile) registry.openFile = prev.openFile;
       if (openFileInEditor && registry.openFileInEditor === openFileInEditor) registry.openFileInEditor = prev.openFileInEditor;
       if (openDirectory && registry.openDirectory === openDirectory) registry.openDirectory = prev.openDirectory;
+      if (openPlugin && registry.openPlugin === openPlugin) registry.openPlugin = prev.openPlugin;
       if (openSettings && registry.openSettings === openSettings) registry.openSettings = prev.openSettings;
       if (refreshProjects && registry.refreshProjects === refreshProjects) registry.refreshProjects = prev.refreshProjects;
       if (insertComposerText && registry.insertComposerText === insertComposerText) registry.insertComposerText = prev.insertComposerText;
       if (runReadOnlyChatCommand && registry.runReadOnlyChatCommand === runReadOnlyChatCommand) registry.runReadOnlyChatCommand = prev.runReadOnlyChatCommand;
     };
-  }, [ref, openFile, openFileInEditor, openDirectory, openSettings, refreshProjects, insertComposerText, runReadOnlyChatCommand]);
+  }, [ref, openFile, openFileInEditor, openDirectory, openPlugin, openSettings, refreshProjects, insertComposerText, runReadOnlyChatCommand]);
 }

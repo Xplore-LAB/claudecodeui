@@ -17,6 +17,10 @@ import {
 } from '@/modules/sidebar/utils/sidebarStoredPreferences';
 
 
+// Keep broad queries bounded to the same page size as the streaming search.
+const TITLE_PAGE_SIZE = 50;
+const normalizeQuery = (value: string) => value.toLocaleLowerCase().replace(/\s+/g, ' ');
+
 type ArchivedSessionsApiPayload = {
   success?: boolean;
   data?: {
@@ -44,7 +48,7 @@ type UseSidebarControllerArgs = {
   t: TFunction;
   onRefresh: () => Promise<void> | void;
   onProjectSelect: (project: Project) => void;
-  onSessionSelect: (session: ProjectSession) => void;
+  onSessionSelect: (session: ProjectSession, project?: Project) => void;
   onSessionDelete?: (sessionId: string) => void;
   onLoadMoreSessions?: (projectId: string) => Promise<void> | void;
   // `projectId` is the DB-assigned identifier; callbacks use that post-migration.
@@ -82,7 +86,15 @@ export function useSidebarController({
   // session cannot both be mid-rename. See ActiveSidebarRename.
   const [activeRename, setActiveRename] = useState<ActiveSidebarRename | null>(null);
   const [showNewProject, setShowNewProject] = useState(false);
-  const [initialSessionsLoaded, setInitialSessionsLoaded] = useState<Set<string>>(new Set());
+  const initialSessionsLoaded = useMemo(() => {
+    const loaded = new Set<string>();
+    if (!isLoading) {
+      for (const project of projects) {
+        if (project.sessions) loaded.add(project.projectId);
+      }
+    }
+    return loaded;
+  }, [isLoading, projects]);
   const [currentTime, setCurrentTime] = useState(new Date());
   const [projectSortOrder, setProjectSortOrder] = useState<ProjectSortOrder>('name');
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -103,8 +115,9 @@ export function useSidebarController({
   const sessionIdsBeingDeletedRef = useRef<Set<string>>(new Set());
   const [showVersionModal, setShowVersionModal] = useState(false);
   const [searchMode, setSearchMode] = useState<SidebarSearchMode>('projects');
-  const [conversationResults, setConversationResults] = useState<ConversationSearchResults | null>(null);
-  const [isSearching, setIsSearching] = useState(false);
+  // Keep server matches separate so switching queries cannot show stale rows.
+  const [serverResults, setConversationResults] = useState<ConversationSearchResults | null>(null);
+  const [isScanning, setIsSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState<SearchProgress | null>(null);
   const [archivedProjects, setArchivedProjects] = useState<ArchivedProjectListItem[]>([]);
   const [archivedSessions, setArchivedSessions] = useState<ArchivedSessionListItem[]>([]);
@@ -115,7 +128,10 @@ export function useSidebarController({
   const [isRecentConversationsLoading, setIsRecentConversationsLoading] = useState(false);
   const [isLoadingMoreRecentConversations, setIsLoadingMoreRecentConversations] = useState(false);
   const [recentConversationsError, setRecentConversationsError] = useState(false);
-  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
+  const query = searchFilter.trim();
+  const conversationQuery = searchMode === 'conversations' && query.length >= 2 ? query : '';
+  const projectQuery = searchMode === 'projects' || searchMode === 'running' ? query : '';
+  const archiveQuery = searchMode === 'archived' ? query : '';
   const [optimisticStarByProjectId, setOptimisticStarByProjectId] = useState<Map<string, boolean>>(new Map());
   const [loadingMoreProjects, setLoadingMoreProjects] = useState<Set<string>>(new Set());
   const searchSeqRef = useRef(0);
@@ -139,9 +155,9 @@ export function useSidebarController({
     return () => clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    setInitialSessionsLoaded(new Set());
-  }, [projects]);
+  // Session rows share a stable click handler across live project updates.
+  const projectsRef = useRef(projects);
+  useEffect(() => { projectsRef.current = projects; }, [projects]);
 
   useEffect(() => {
     // Auto-expand only when the selected project identity changes.
@@ -161,18 +177,6 @@ export function useSidebarController({
       return next;
     });
   }, [selectedProject?.projectId]);
-
-  useEffect(() => {
-    if (projects.length > 0 && !isLoading) {
-      const loadedProjects = new Set<string>();
-      projects.forEach((project) => {
-        if (project.sessions && project.sessions.length >= 0) {
-          loadedProjects.add(project.projectId);
-        }
-      });
-      setInitialSessionsLoaded(loadedProjects);
-    }
-  }, [projects, isLoading]);
 
   // The sort order used to be polled once a second (plus a `storage` listener
   // for other tabs) because nothing announced a change. The preference store
@@ -325,7 +329,7 @@ export function useSidebarController({
     void fetchArchivedSessions();
   }, [fetchArchivedSessions]);
 
-  const recentFeedOpen = workbenchOpen || (searchMode === 'conversations' && debouncedSearchQuery.length < 2);
+  const recentFeedOpen = workbenchOpen || searchMode === 'conversations';
   // Projects receive live transcript updates. Keep the global page from the
   // server, applying activity and header renames to its matching rows locally.
   const { rows: recentConversationsWithCurrentMetadata, missingActivity } = useMemo(() => {
@@ -430,137 +434,160 @@ export function useSidebarController({
     });
   }, [projects]);
 
-  // Debounce search text updates so both project filtering and conversation
-  // SSE requests avoid running on every keypress.
-  useEffect(() => {
-    const timeout = setTimeout(() => {
-      setDebouncedSearchQuery(searchFilter.trim());
-    }, 300);
-
-    return () => {
-      clearTimeout(timeout);
-    };
-  }, [searchFilter]);
-
-  // Debounced conversation search with SSE streaming
-  useEffect(() => {
-    if (eventSourceRef.current) {
-      eventSourceRef.current.close();
-      eventSourceRef.current = null;
+  // Search already loaded titles during the network debounce, even when offline.
+  // Project snapshots take precedence over the feed after a local rename.
+  const titleIndex = useMemo(() => {
+    if (searchMode !== 'conversations') return [];
+    const rows = new Map<string, SessionTitleSearchResult>();
+    for (const recent of recentConversationsWithCurrentMetadata) {
+      if (typeof recent.sessionTitle === 'string' && recent.sessionTitle.trim()) {
+        rows.set(recent.sessionId, recent);
+      }
     }
-
-    const query = debouncedSearchQuery;
-    if (searchMode !== 'conversations' || query.length < 2) {
-      searchSeqRef.current += 1;
-      setConversationResults(null);
-      setSearchProgress(null);
-      setIsSearching(false);
-      return;
+    for (const project of projects) {
+      for (const session of project.sessions ?? []) {
+        if (rows.has(session.id) || session.isArchived) continue;
+        const provider = session.__provider ?? session.provider;
+        const sessionTitle = session.summary?.trim() || session.name?.trim() || session.title?.trim();
+        if (!provider || !sessionTitle) continue;
+        rows.set(session.id, {
+          projectId: project.projectId, projectDisplayName: project.displayName,
+          sessionId: session.id, provider, sessionTitle, lastActivity: session.lastActivity ?? null,
+        });
+      }
     }
+    return Array.from(rows.values(), row => ({
+      row,
+      title: normalizeQuery(row.sessionTitle),
+      activity: Date.parse(row.lastActivity ?? '') || 0,
+    }));
+  }, [projects, recentConversationsWithCurrentMetadata, searchMode]);
 
-    setIsSearching(true);
+  const matches = useMemo(() => {
+    if (!conversationQuery) return [];
+    const needle = normalizeQuery(conversationQuery);
+    const hits = [];
+    for (const item of titleIndex) {
+      const position = item.title.indexOf(needle);
+      if (position >= 0) hits.push({ position, item });
+    }
+    hits.sort((a, b) => a.position - b.position || b.item.activity - a.item.activity);
+    return hits.slice(0, TITLE_PAGE_SIZE).map(hit => hit.item.row);
+  }, [conversationQuery, titleIndex]);
+
+  const currentResult = conversationQuery && serverResults?.query === conversationQuery ? serverResults : null;
+  const isSearching = Boolean(conversationQuery) && (!currentResult || isScanning);
+  const conversationResults = useMemo<ConversationSearchResults | null>(() => {
+    if (!conversationQuery || matches.length === 0) return currentResult;
+    if (!currentResult) return { results: [], titleResults: matches, totalMatches: 0, query: conversationQuery };
+    // Keep visible targets stationary while the full-text scan streams in.
+    const seen = new Set(matches.map(row => row.sessionId));
+    const additional = currentResult.titleResults.filter(row => !seen.has(row.sessionId));
+    return { ...currentResult, titleResults: [...matches, ...additional] };
+  }, [conversationQuery, currentResult, matches]);
+
+  // Invalidate the previous scan immediately. Only starting a new scan is delayed.
+  useEffect(() => {
+    const seq = ++searchSeqRef.current;
     setConversationResults(null);
     setSearchProgress(null);
-    const seq = ++searchSeqRef.current;
+    setIsSearching(Boolean(conversationQuery));
+    if (!conversationQuery) return;
+    const timeout = window.setTimeout(() => {
+      const url = api.searchConversationsUrl(conversationQuery, TITLE_PAGE_SIZE);
+      const es = new EventSource(url);
+      eventSourceRef.current = es;
 
-    if (seq !== searchSeqRef.current) {
-      return;
-    }
+      const accumulated: ConversationProjectResult[] = [];
+      let titleResults: SessionTitleSearchResult[] = [];
+      let totalMatches = 0;
 
-    const url = api.searchConversationsUrl(query);
-    const es = new EventSource(url);
-    eventSourceRef.current = es;
-
-    const accumulated: ConversationProjectResult[] = [];
-    let titleResults: SessionTitleSearchResult[] = [];
-    let totalMatches = 0;
-
-    es.addEventListener('title-results', (evt) => {
-      if (seq !== searchSeqRef.current) { es.close(); return; }
-      try {
-        const data = JSON.parse(evt.data) as { titleResults: SessionTitleSearchResult[] };
-        titleResults = Array.isArray(data.titleResults) ? data.titleResults : [];
-        setConversationResults({
-          results: [...accumulated],
-          titleResults: [...titleResults],
-          totalMatches,
-          query,
-        });
-      } catch {
-        // Ignore malformed SSE data
-      }
-    });
-
-    es.addEventListener('result', (evt) => {
-      if (seq !== searchSeqRef.current) { es.close(); return; }
-      try {
-        const data = JSON.parse(evt.data) as {
-          projectResult: ConversationProjectResult;
-          totalMatches: number;
-          scannedProjects: number;
-          totalProjects: number;
-        };
-        accumulated.push(data.projectResult);
-        totalMatches = data.totalMatches;
-        setConversationResults({
-          results: [...accumulated],
-          titleResults: [...titleResults],
-          totalMatches,
-          query,
-        });
-        setSearchProgress({ scannedProjects: data.scannedProjects, totalProjects: data.totalProjects });
-      } catch {
-        // Ignore malformed SSE data
-      }
-    });
-
-    es.addEventListener('progress', (evt) => {
-      if (seq !== searchSeqRef.current) { es.close(); return; }
-      try {
-        const data = JSON.parse(evt.data) as { totalMatches: number; scannedProjects: number; totalProjects: number };
-        totalMatches = data.totalMatches;
-        setSearchProgress({ scannedProjects: data.scannedProjects, totalProjects: data.totalProjects });
-      } catch {
-        // Ignore malformed SSE data
-      }
-    });
-
-    es.addEventListener('done', () => {
-      if (seq !== searchSeqRef.current) { es.close(); return; }
-      es.close();
-      eventSourceRef.current = null;
-      setIsSearching(false);
-      setSearchProgress(null);
-      setConversationResults({
-        results: [...accumulated],
-        titleResults: [...titleResults],
-        totalMatches,
-        query,
+      es.addEventListener('title-results', (evt) => {
+        if (seq !== searchSeqRef.current) { es.close(); return; }
+        try {
+          const data = JSON.parse(evt.data) as { titleResults: SessionTitleSearchResult[] };
+          titleResults = Array.isArray(data.titleResults) ? data.titleResults : [];
+          setConversationResults({
+            results: [...accumulated],
+            titleResults: [...titleResults],
+            totalMatches,
+            query: conversationQuery,
+          });
+        } catch {
+          // Ignore malformed SSE data
+        }
       });
-    });
 
-    es.addEventListener('error', () => {
-      if (seq !== searchSeqRef.current) { es.close(); return; }
-      es.close();
-      eventSourceRef.current = null;
-      setIsSearching(false);
-      setSearchProgress(null);
-      setConversationResults({
-        results: [...accumulated],
-        titleResults: [...titleResults],
-        totalMatches,
-        query,
-        failed: true,
+      es.addEventListener('result', (evt) => {
+        if (seq !== searchSeqRef.current) { es.close(); return; }
+        try {
+          const data = JSON.parse(evt.data) as {
+            projectResult: ConversationProjectResult;
+            totalMatches: number;
+            scannedProjects: number;
+            totalProjects: number;
+          };
+          accumulated.push(data.projectResult);
+          totalMatches = data.totalMatches;
+          setConversationResults({
+            results: [...accumulated],
+            titleResults: [...titleResults],
+            totalMatches,
+            query: conversationQuery,
+          });
+          setSearchProgress({ scannedProjects: data.scannedProjects, totalProjects: data.totalProjects });
+        } catch {
+          // Ignore malformed SSE data
+        }
       });
-    });
 
-    return () => {
-      if (eventSourceRef.current) {
-        eventSourceRef.current.close();
+      es.addEventListener('progress', (evt) => {
+        if (seq !== searchSeqRef.current) { es.close(); return; }
+        try {
+          const data = JSON.parse(evt.data) as { totalMatches: number; scannedProjects: number; totalProjects: number };
+          totalMatches = data.totalMatches;
+          setSearchProgress({ scannedProjects: data.scannedProjects, totalProjects: data.totalProjects });
+        } catch {
+          // Ignore malformed SSE data
+        }
+      });
+
+      es.addEventListener('done', () => {
+        if (seq !== searchSeqRef.current) { es.close(); return; }
+        es.close();
         eventSourceRef.current = null;
-      }
+        setIsSearching(false);
+        setSearchProgress(null);
+        setConversationResults({
+          results: [...accumulated],
+          titleResults: [...titleResults],
+          totalMatches,
+          query: conversationQuery,
+        });
+      });
+
+      es.addEventListener('error', () => {
+        if (seq !== searchSeqRef.current) { es.close(); return; }
+        es.close();
+        eventSourceRef.current = null;
+        setIsSearching(false);
+        setSearchProgress(null);
+        setConversationResults({
+          results: [...accumulated],
+          titleResults: [...titleResults],
+          totalMatches,
+          query: conversationQuery,
+          failed: true,
+        });
+      });
+    }, 180);
+    return () => {
+      window.clearTimeout(timeout);
+      searchSeqRef.current += 1;
+      eventSourceRef.current?.close();
+      eventSourceRef.current = null;
     };
-  }, [debouncedSearchQuery, searchMode]);
+  }, [conversationQuery]);
 
   // All sidebar state keys (expanded, starred, loading, etc.) use the DB
   // `projectId` as their identifier after the migration.
@@ -602,9 +629,10 @@ export function useSidebarController({
 
   const handleSessionClick = useCallback(
     (session: SessionWithProvider, projectId: string) => {
-      // Tag the session with its owning projectId so downstream handlers
-      // can correlate it with the selectedProject in the app state.
-      onSessionSelect({ ...session, __projectId: projectId });
+      // One navigation updates the project and session together, including on mobile.
+      // WorkspaceMain synchronizes TaskMaster only when the project changes.
+      const project = projectsRef.current.find(candidate => candidate.projectId === projectId);
+      onSessionSelect({ ...session, __projectId: projectId }, project);
     },
     [onSessionSelect],
   );
@@ -774,12 +802,12 @@ export function useSidebarController({
   }, [activeSessionIds, sortedProjects]);
 
   const filteredProjects = useMemo(
-    () => filterProjects(searchMode === 'running' ? runningProjects : sortedProjects, debouncedSearchQuery),
-    [debouncedSearchQuery, runningProjects, searchMode, sortedProjects],
+    () => filterProjects(searchMode === 'running' ? runningProjects : sortedProjects, projectQuery),
+    [projectQuery, runningProjects, searchMode, sortedProjects],
   );
 
   const filteredArchivedSessions = useMemo(() => {
-    const normalizedSearch = debouncedSearchQuery.trim().toLowerCase();
+    const normalizedSearch = archiveQuery.trim().toLowerCase();
     if (!normalizedSearch) {
       return archivedSessions;
     }
@@ -794,10 +822,10 @@ export function useSidebarController({
 
       return searchableFields.some((value) => value.toLowerCase().includes(normalizedSearch));
     });
-  }, [archivedSessions, debouncedSearchQuery]);
+  }, [archivedSessions, archiveQuery]);
 
   const filteredArchivedProjects = useMemo(() => {
-    const normalizedSearch = debouncedSearchQuery.trim().toLowerCase();
+    const normalizedSearch = archiveQuery.trim().toLowerCase();
     if (!normalizedSearch) {
       return archivedProjects;
     }
@@ -826,7 +854,7 @@ export function useSidebarController({
         ].some((value) => value.toLowerCase().includes(normalizedSearch));
       });
     });
-  }, [archivedProjects, debouncedSearchQuery]);
+  }, [archivedProjects, archiveQuery]);
 
   // Keyed by projectId so the rename survives display-name mutations that arrive
   // while the input is open.
@@ -1121,12 +1149,8 @@ export function useSidebarController({
     // Archived sessions still need a selected project context. Active projects
     // come from the normal sidebar list, while archived-project sessions resolve
     // through the archive payload loaded by this controller.
-    if (matchingProject) {
-      handleProjectSelect(matchingProject);
-    }
-
-    onSessionSelect(sessionPayload);
-  }, [archivedProjects, handleProjectSelect, onSessionSelect, projects]);
+    onSessionSelect(sessionPayload, matchingProject ?? undefined);
+  }, [archivedProjects, onSessionSelect, projects]);
 
   const restoreArchivedProject = useCallback(async (projectId: string) => {
     try {

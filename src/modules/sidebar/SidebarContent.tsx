@@ -186,6 +186,7 @@ export default function SidebarContent({
   const shortSidebar = useShortSidebar();
   const compactTools = isMobile || shortSidebar;
   const showConversationSearch = searchMode === 'conversations' && searchFilter.trim().length >= 2;
+  const firstMatch = showConversationSearch ? conversationResults?.titleResults[0] : undefined;
   const hasSearchResults = Boolean(
     conversationResults
     && (conversationResults.titleResults.length > 0 || conversationResults.results.length > 0),
@@ -218,6 +219,9 @@ export default function SidebarContent({
         searchFilter={searchFilter}
         onSearchFilterChange={onSearchFilterChange}
         onClearSearchFilter={onClearSearchFilter}
+        onOpenFirstMatch={firstMatch ? () => onConversationResultClick(
+          firstMatch.projectId, firstMatch.sessionId, firstMatch.provider,
+        ) : undefined}
         searchMode={searchMode}
         onSearchModeChange={mode => {
           if (isMobile && mode === searchMode) scrollToTop();

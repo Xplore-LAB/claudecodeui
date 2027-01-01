@@ -21,7 +21,7 @@ type SidebarProps = {
   selectedSession: ProjectSession | null;
   attentionSessionIds: ReadonlySet<string>;
   onProjectSelect: (project: Project) => void;
-  onSessionSelect: (session: ProjectSession) => void;
+  onSessionSelect: (session: ProjectSession, project?: Project) => void;
   onNewSession: (project: Project) => void;
   onSessionDelete?: (sessionId: string) => void;
   onLoadMoreSessions?: (projectId: string) => Promise<void> | void;
@@ -185,7 +185,6 @@ function Sidebar({
     const project = projectId ? projects.find((candidate) => candidate.projectId === projectId) : undefined;
     const existing = project && getProjectSessions(project).find((session) => session.id === sessionId);
     const agentId = existing?.agentId ?? recentConversations.find((session) => session.sessionId === sessionId)?.agentId;
-    if (project) handleProjectSelect(project);
     handleSessionClick({
       ...existing,
       id: sessionId,
@@ -202,6 +201,11 @@ function Sidebar({
 
   // Stable so memo() on the row components can bail out; an inline arrow here
   // would give every row a new callback on each sidebar render.
+  const handleNewChat = useCallback((project: Project) => {
+    onNewSession(project);
+    if (isMobile) onCloseMobileSidebar?.();
+  }, [isMobile, onCloseMobileSidebar, onNewSession]);
+
   const handleSaveProjectName = useCallback((projectId: string, nextName: string) => {
     void saveProjectName(projectId, nextName);
   }, [saveProjectName]);
@@ -245,7 +249,7 @@ function Sidebar({
     onDeleteSession: showDeleteSessionConfirmation,
     onForkSession: forkSession,
     onLoadMoreSessions: loadMoreSessionsForProject,
-    onNewSession,
+    onNewSession: handleNewChat,
     onStartEditingSession: startEditingSession,
     onCancelEditingSession: cancelRename,
     onSaveEditingSession: handleSaveSessionName,

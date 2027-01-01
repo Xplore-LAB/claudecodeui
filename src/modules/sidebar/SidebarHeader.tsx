@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import type { ReactNode } from 'react';
 import { FolderPlus, SquarePen, RefreshCw, Search, X, PanelLeftClose } from 'lucide-react';
 import type { TFunction } from 'i18next';
@@ -21,6 +22,7 @@ type SidebarHeaderProps = {
   searchFilter: string;
   onSearchFilterChange: (value: string) => void;
   onClearSearchFilter: () => void;
+  onOpenFirstMatch?: () => void;
   searchMode: SidebarSearchMode;
   onSearchModeChange: (mode: SidebarSearchMode) => void;
   onRefresh: () => void;
@@ -33,9 +35,11 @@ type SidebarHeaderProps = {
 
 /** Used by SidebarContent for the folder workspace's primary navigation and search. */
 export default function SidebarHeader({ isPWA, isMobile, compactTools, generalTools, isLoading, projectsCount, runningSessionsCount,
-  archivedSessionsCount, isArchivedSessionsLoading, searchFilter, onSearchFilterChange, onClearSearchFilter,
+  archivedSessionsCount, isArchivedSessionsLoading, searchFilter, onSearchFilterChange, onClearSearchFilter, onOpenFirstMatch,
   searchMode, onSearchModeChange, onRefresh, isRefreshing, onCreateProject, onNewChat, onCollapseSidebar, t,
 }: SidebarHeaderProps) {
+  // Safari may end composition immediately before the confirming Enter.
+  const compositionEnded = useRef(-Infinity);
   const showSearchTools = (projectsCount > 0 || runningSessionsCount > 0 || archivedSessionsCount > 0 || isArchivedSessionsLoading) && !isLoading;
   const searchPlaceholder = searchMode === 'conversations' ? t('search.conversationsPlaceholder')
     : searchMode === 'archived' ? t('search.archivedPlaceholder', 'Search archived sessions...')
@@ -67,6 +71,21 @@ export default function SidebarHeader({ isPWA, isMobile, compactTools, generalTo
       {showSearchTools && <div className="relative mb-1.5">
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <Input aria-label={searchPlaceholder} placeholder={searchPlaceholder} value={searchFilter}
+          enterKeyHint={searchMode === 'conversations' ? 'search' : undefined}
+          onCompositionEnd={() => { compositionEnded.current = performance.now(); }}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229 || performance.now() - compositionEnded.current < 30
+              || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+            if (event.key === 'Escape' && searchFilter) {
+              event.preventDefault();
+              event.stopPropagation();
+              onClearSearchFilter();
+            } else if (event.key === 'Enter' && !event.repeat && onOpenFirstMatch) {
+              event.preventDefault();
+              event.currentTarget.blur();
+              onOpenFirstMatch();
+            }
+          }}
           onChange={(event) => onSearchFilterChange(event.target.value)} className="h-9 rounded-lg border-border/50 bg-transparent pl-9 pr-8 text-sm shadow-none" />
         {searchFilter && <button type="button" onClick={onClearSearchFilter} aria-label={t('tooltips.clearSearch')}
           className="absolute right-2 top-1/2 -translate-y-1/2 p-1"><X className="h-3 w-3" /></button>}

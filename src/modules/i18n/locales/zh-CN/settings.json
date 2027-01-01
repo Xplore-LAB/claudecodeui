@@ -1,4 +1,17 @@
 {
+  "catalog": {
+    "search": "搜索插件名称或用途",
+    "installed": "已安装",
+    "discover": "发现",
+    "bridge": "DSH Go",
+    "launch": "打开",
+    "launchName": "打开 {{name}}",
+    "enabled": "已启用",
+    "disabled": "已停用",
+    "refresh": "刷新",
+    "noResults": "没有匹配的插件",
+    "noProject": "请先选择一个项目，再打开插件。"
+  },
   "title": "设置",
   "tabs": {
     "account": "账户",

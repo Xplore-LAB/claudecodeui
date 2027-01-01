@@ -1,4 +1,17 @@
 {
+  "catalog": {
+    "search": "Search by name or purpose",
+    "installed": "Installed",
+    "discover": "Discover",
+    "bridge": "DSH Go",
+    "launch": "Open",
+    "launchName": "Open {{name}}",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "refresh": "Refresh",
+    "noResults": "No matching plugins",
+    "noProject": "Select a project to open this plugin."
+  },
   "title": "Settings",
   "tabs": {
     "account": "Account",

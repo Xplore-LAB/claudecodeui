@@ -40,6 +40,10 @@ type DraftRecord = {
 export const CHAT_DRAFTS_CHANGED_EVENT = 'chat-drafts:changed';
 
 const MIRROR_STORAGE_KEY = 'chat-drafts';
+// One synchronous write per edited scope. Unrelated conversations stay in the
+// last complete snapshot until the save response or the next hydration.
+const EDIT_PREFIX = 'chat-drafts:edit:';
+const mirroredEdits = new Map<string, string>();
 
 /**
  * Longer than the preference debounce: this fires on every keystroke, and a
@@ -104,6 +108,40 @@ function readMirror(): Map<string, DraftRecord> {
   }
 }
 
+function editKeys(): string[] {
+  const keys: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (key?.startsWith(EDIT_PREFIX)) keys.push(key);
+  }
+  return keys;
+}
+
+function restoreEdits(): void {
+  try {
+    for (const key of editKeys()) {
+      const scope = key.slice(EDIT_PREFIX.length);
+      const text = localStorage.getItem(key);
+      if (!scope || text === null) continue;
+      mirroredEdits.set(scope, text);
+      failedScopes.add(scope);
+      // Empty text is a pending deletion. Never resurrect the old snapshot.
+      if (text) drafts.set(scope, { text, queuedMessage: null });
+      else drafts.delete(scope);
+    }
+  } catch { /* Private browsing may disable local storage. */ }
+}
+
+function persistTextEdit(scope: string, text: string): void {
+  try {
+    localStorage.setItem(EDIT_PREFIX + scope, text);
+    mirroredEdits.set(scope, text);
+  } catch {
+    // Replacing the old snapshot may still fit when an additional key does not.
+    writeMirror();
+  }
+}
+
 function writeMirror(): void {
   try {
     const mirror = new Map<string, DraftRecord & { unsynced?: boolean }>(drafts);
@@ -113,6 +151,13 @@ function writeMirror(): void {
       if (!draft.queuedMessage) mirror.set(scope, { ...draft, unsynced: true });
     }
     localStorage.setItem(MIRROR_STORAGE_KEY, JSON.stringify(Object.fromEntries(mirror)));
+    // Compact only after the snapshot succeeds. Do not remove newer typing in
+    // another tab when an older network request finishes in this one.
+    for (const [scope, text] of mirroredEdits) {
+      const key = EDIT_PREFIX + scope;
+      if (localStorage.getItem(key) === text) localStorage.removeItem(key);
+    }
+    mirroredEdits.clear();
   } catch {
     // A full localStorage costs the first-paint restore, not the draft: the
     // server copy is authoritative and arrives on hydrate.
@@ -201,16 +246,12 @@ function updateDraft(scope: string, update: Partial<DraftRecord>): void {
     return;
   }
 
-  const nextDrafts = new Map(drafts);
-  if (isEmptyDraft(next)) {
-    nextDrafts.delete(scope);
-  } else {
-    nextDrafts.set(scope, next);
-  }
-  drafts = nextDrafts;
+  if (isEmptyDraft(next)) drafts.delete(scope);
+  else drafts.set(scope, next);
 
   queueServerWrite(scope);
-  writeMirror();
+  if ('queuedMessage' in update || next.queuedMessage) writeMirror();
+  else persistTextEdit(scope, next.text);
   notifyListeners();
 }
 
@@ -339,6 +380,7 @@ export function resetChatDrafts(): void {
   writingScopes.clear();
   failedScopes.clear();
   drafts = new Map();
+  mirroredEdits.clear();
   pendingScopes.clear();
   if (serverWriteTimer !== null) {
     clearTimeout(serverWriteTimer);
@@ -346,6 +388,7 @@ export function resetChatDrafts(): void {
   }
   try {
     localStorage.removeItem(MIRROR_STORAGE_KEY);
+    for (const key of editKeys()) localStorage.removeItem(key);
   } catch {
     // The in-memory copy is already cleared, which is what readers use.
   }
@@ -356,4 +399,5 @@ export function resetChatDrafts(): void {
 // input value is a `useState` initializer that runs before any effect.
 if (typeof localStorage !== 'undefined') {
   drafts = readMirror();
+  restoreEdits();
 }

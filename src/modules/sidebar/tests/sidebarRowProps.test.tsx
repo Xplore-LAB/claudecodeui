@@ -245,7 +245,6 @@ const sessionsProps = (
   onStartEditingSession: noop,
   onCancelEditingSession: noop,
   onSaveEditingSession: noop,
-  onProjectSelect: noop,
   onSessionSelect: noop,
   onDeleteSession: noop,
   onLoadMoreSessions: noop,

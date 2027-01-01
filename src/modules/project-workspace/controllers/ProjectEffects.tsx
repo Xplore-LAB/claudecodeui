@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import { reportAndroidRecentSession } from '@/shared/api';
@@ -17,7 +17,7 @@ export default function ProjectEffects({
     setActiveTab,
     setSidebarOpen,
   } = useProjectEffectsState();
-  const { selectedSession } = useProjectMainState();
+  const { selectedProject, selectedSession } = useProjectMainState();
   const recentSessionId = selectedSession?.isArchived ? null : selectedSession?.id;
   const recentSessionTitle = selectedSession ? getSessionTitle(selectedSession) : '';
 
@@ -25,7 +25,15 @@ export default function ProjectEffects({
     if (recentSessionId && recentSessionTitle) reportAndroidRecentSession(recentSessionTitle);
   }, [recentSessionId, recentSessionTitle]);
 
+  const openPlugin = useCallback((name: string) => {
+    if (!selectedProject) return false;
+    setActiveTab(`plugin:${name}`);
+    setSidebarOpen(false);
+    return true;
+  }, [selectedProject, setActiveTab, setSidebarOpen]);
+
   usePaletteOpsRegister({
+    openPlugin,
     openSettings,
     refreshProjects: refreshProjectsSilently,
   });

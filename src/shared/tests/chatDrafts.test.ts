@@ -80,6 +80,38 @@ test('a draft is readable synchronously and reaches the server after the debounc
   ]);
 });
 
+test('editing preserves the snapshot, and offline reload restores only the changed scopes', async () => {
+  const snapshot = JSON.stringify({ a: { text: 'old' }, b: { text: 'delete me' }, c: { text: 'unchanged' } });
+  localStorage.setItem('chat-drafts', snapshot);
+  const store = await loadStore();
+  store.writeDraftText('a', 'n');
+  store.writeDraftText('a', 'new');
+  store.writeDraftText('b', '');
+  assert.equal(localStorage.getItem('chat-drafts'), snapshot);
+  assert.equal(localStorage.getItem('chat-drafts:edit:a'), 'new');
+  assert.equal(localStorage.getItem('chat-drafts:edit:b'), '');
+  draftsRequestFailed = true;
+  const restored = await loadStore();
+  await restored.hydrateChatDrafts();
+  assert.equal(restored.readDraftText('a'), 'new');
+  assert.equal(restored.readDraftText('b'), '');
+  assert.equal(restored.readDraftText('c'), 'unchanged');
+  restored.resetChatDrafts();
+  assert.equal(localStorage.length, 0);
+});
+
+test('compaction after a save leaves a newer edit from another tab intact', async () => {
+  const store = await loadStore();
+  store.writeDraftText('a', 'first');
+  store.writeDraftText('b', 'second');
+  localStorage.setItem('chat-drafts:edit:a', 'another tab');
+  await vi.advanceTimersByTimeAsync(1100);
+  assert.equal(localStorage.getItem('chat-drafts:edit:b'), null);
+  const restored = await loadStore();
+  assert.equal(restored.readDraftText('a'), 'another tab');
+  assert.equal(restored.readDraftText('b'), 'second');
+});
+
 test('each session keeps its own draft', async () => {
   const store = await loadStore();
 

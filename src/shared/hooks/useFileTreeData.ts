@@ -37,6 +37,7 @@ function readResponseErrorMessage(responseBody: string): string | null {
   }
 }
 
+/** Shared by the file browser and project PDF shelf, including the bounded fallback for large projects. */
 export function useFileTreeData(
   projectId?: string,
   linkedFolder?: string,

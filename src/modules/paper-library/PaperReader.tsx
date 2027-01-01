@@ -21,7 +21,7 @@ const CITATION_OPTIONS = { ...PDF_OPTIONS, disableAutoFetch: true, disableStream
 const CONTROL = 'inline-flex h-9 min-w-9 items-center justify-center rounded-md px-2 hover:bg-muted disabled:opacity-40';
 
 // Used by the paper library and workspace citations to render a PDF in place.
-export default function PaperReader({ file, initialPage = 1, quote, region, title, onAsk, source, onDraft, reference, exportProjectId }: { file: File | { url: string; httpHeaders: Record<string, string> }; initialPage?: number; quote?: string; region?: string; title?: string; reference?: string; exportProjectId?: string; source?: PaperEvidenceSource; onDraft?: (prompt: string) => boolean; onAsk?: (note: PaperEvidenceNote, question: string) => boolean }) {
+export default function PaperReader({ file, initialPage = 1, onViewedPage, onVisiblePage, quote, region, title, onAsk, source, onDraft, reference, exportProjectId }: { file: File | { url: string; httpHeaders: Record<string, string> }; initialPage?: number; onVisiblePage?: (page?: number) => void; onViewedPage?: (page: number, total: number) => void; quote?: string; region?: string; title?: string; reference?: string; exportProjectId?: string; source?: PaperEvidenceSource; onDraft?: (prompt: string) => boolean; onAsk?: (note: PaperEvidenceNote, question: string) => boolean }) {
   const { t } = useTranslation();
   const constrainedRenderer = /CloudCLIAndroid\//.test(navigator.userAgent);
   const documentOptions = file instanceof File
@@ -55,6 +55,12 @@ export default function PaperReader({ file, initialPage = 1, quote, region, titl
   useEffect(() => {
     viewport.current?.scrollTo({ top: 0, left: 0 });
   }, [page]);
+
+  useEffect(() => {
+    if (!total || page < 1 || page > total) return;
+    onVisiblePage?.(page);
+    onViewedPage?.(page, total);
+  }, [page, total, onViewedPage, onVisiblePage]);
 
   const anchor = noteAnchor ?? { page: initialPage, quote, region };
   const pageAnchor = page === anchor.page ? anchor : undefined;
@@ -123,7 +129,21 @@ export default function PaperReader({ file, initialPage = 1, quote, region, titl
       </div>
       <div className="flex shrink-0 flex-wrap items-center justify-center gap-1 border-t border-border bg-background px-2 py-1.5 text-sm">
         <button type="button" className={CONTROL} aria-label={t('papers.previousPage')} disabled={page <= 1} onClick={() => setPage(page - 1)}><ChevronLeft size={18} /></button>
-        <span aria-live="polite" className="min-w-12 text-center tabular-nums">{total ? `${page} / ${total}` : '–'}</span>
+        <form className="flex items-center gap-1 text-xs tabular-nums" onSubmit={event => {
+          event.preventDefault();
+          const field = event.currentTarget.elements.namedItem('page') as HTMLInputElement;
+          const next = Number(field.value);
+          if (!total || !field.value.trim() || !Number.isInteger(next)) return;
+          const destination = Math.min(total, Math.max(1, next));
+          field.value = String(destination);
+          setPage(destination);
+        }}>
+          <input key={page} name="page" type="text" inputMode="numeric" enterKeyHint="go" pattern="[0-9]*" maxLength={9}
+            disabled={!total} aria-label={t('papers.goToPage')} defaultValue={page}
+            className="h-9 w-10 rounded-lg border bg-muted/40 text-center text-sm" />
+          <span aria-hidden>/ {total || '–'}</span>
+          <span aria-live="polite" className="sr-only">{page} / {total}</span>
+        </form>
         <button type="button" className={CONTROL} aria-label={t('papers.nextPage')} disabled={page >= total} onClick={() => setPage(page + 1)}><ChevronRight size={18} /></button>
         <span aria-hidden="true" className="mx-1 h-5 border-l border-border" />
         <button type="button" className={CONTROL} aria-label={t('papers.zoomOut')} disabled={zoom <= 1} onClick={() => setZoom(zoom - 0.25)}><Minus size={16} /></button>

@@ -538,7 +538,7 @@ export function useChatComposerState({
   });
 
   const syncInputOverlayScroll = useCallback((target: HTMLTextAreaElement) => {
-    if (!inputHighlightRef.current || !target) {
+    if (!inputHighlightRef.current || !target || !inputHighlightRef.current.textContent) {
       return;
     }
     inputHighlightRef.current.scrollTop = target.scrollTop;
@@ -546,11 +546,13 @@ export function useChatComposerState({
   }, []);
 
   const resizeTextarea = useCallback((target: HTMLTextAreaElement) => {
+    lastAutosizedInputRef.current = target.value;
+    // Modern browsers wrap and shrink the native field without forcing two
+    // layout passes on every edit. Retain the fallback for older WebViews.
+    if (typeof CSS !== 'undefined' && CSS.supports?.('field-sizing', 'content')) return;
     target.style.height = 'auto';
     const nextHeight = Math.max(22, target.scrollHeight);
     target.style.height = `${nextHeight}px`;
-
-    lastAutosizedInputRef.current = target.value;
   }, []);
 
   const handleAttachmentFiles = useCallback((files: File[]) => {

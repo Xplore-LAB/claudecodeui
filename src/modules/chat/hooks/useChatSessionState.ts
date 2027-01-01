@@ -809,6 +809,7 @@ export function useChatSessionState({
       }
 
       setCurrentSessionId(null);
+      setIsLoadingSessionMessages(false);
       messagesOffsetRef.current = 0;
       setHasMoreMessages(false);
       setTotalMessages(0);
@@ -830,14 +831,9 @@ export function useChatSessionState({
       lastLoadedSessionKeyRef.current === sessionKey
       && Boolean(existingSlot?.fetchedAt);
 
-    // Returning from another tab must not reset pagination or scroll. Refresh
-    // a stale hydrated session through the bounded tail path instead.
-    if (isCurrentHydratedSession) {
-      if (sessionStore.isStale(selectedSessionId)) {
-        void requestLatestMessages(selectedSessionId);
-      }
-      return;
-    }
+    // Activation recovery below owns the tail check, even for a stale tab.
+    // Keep the reader's pagination and scroll position when returning to it.
+    if (isCurrentHydratedSession) return;
 
     const sessionChanged = currentSessionId !== null && currentSessionId !== selectedSessionId;
     // Reset pagination/scroll state
@@ -862,7 +858,22 @@ export function useChatSessionState({
 
     lastLoadedSessionKeyRef.current = sessionKey;
 
-    // Fetch from server → store updates → chatMessages re-derives automatically
+    // A previously opened transcript is already usable, including older pages.
+    // The activation recovery below still checks its latest page in the background.
+    if (existingSlot?.fetchedAt && existingSlot.status !== 'error') {
+      setHasMoreMessages(existingSlot.hasMore);
+      setTotalMessages(existingSlot.total);
+      messagesOffsetRef.current = existingSlot.offset;
+      if (existingSlot.tokenUsage !== undefined) {
+        setTokenBudget((existingSlot.tokenUsage as Record<string, unknown> | null) ?? null);
+      }
+      setIsLoadingSessionMessages(false);
+      return;
+    }
+
+    // A slow response may populate its own store slot after navigation. Only
+    // this visit may change the active transcript's pager, budget and spinner.
+    let currentVisit = true;
     setIsLoadingSessionMessages(true);
     sessionStore.fetchFromServer(selectedSessionId, {
       limit: SESSION_MESSAGES_PAGE_SIZE,
@@ -872,6 +883,7 @@ export function useChatSessionState({
         && activeSessionIdRef.current === selectedSessionId
       ),
     }).then(slot => {
+      if (!currentVisit || activeSessionIdRef.current !== selectedSessionId) return;
       if (slot) {
         setHasMoreMessages(slot.hasMore);
         setTotalMessages(slot.total);
@@ -882,12 +894,12 @@ export function useChatSessionState({
       }
       setIsLoadingSessionMessages(false);
     }).catch(() => {
-      setIsLoadingSessionMessages(false);
+      if (currentVisit && activeSessionIdRef.current === selectedSessionId) setIsLoadingSessionMessages(false);
     });
+    return () => { currentVisit = false; };
   }, [
     isActive,
-    requestLatestMessages,
-    selectedProject,
+    selectedProject?.projectId,
     selectedSession?.id,
     sessionStore,
   ]);
@@ -937,7 +949,12 @@ export function useChatSessionState({
   useTerminalTranscriptSync({
     enabled: isActive && hasSyncProject,
     sessionId: selectedSession?.id ?? null,
-    refresh: reloadExternalMessages,
+    refresh: async () => {
+      // Initial load marks its slot synchronously. Do not enqueue an identical
+      // second page behind it. File notifications still take the separate path below.
+      if (syncSessionId && sessionStore.getSessionSlot(syncSessionId)?.status === 'loading') return;
+      await reloadExternalMessages();
+    },
   });
 
   useEffect(() => {

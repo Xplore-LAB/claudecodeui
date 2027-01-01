@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { NativeDshReply } from '@/modules/chat';
 import { usePaletteOps } from '@/modules/command-palette';
 import { readDshGoEvents } from '@/modules/plugins/dshGoEvents';
+import { ToolSearch } from '@/shared/ui/ToolSearch';
 import { authenticatedFetch } from '@/shared/api';
 
 export type DshGoPanel = { pkg: string; id: string; title: string };
@@ -48,10 +49,13 @@ function mergePanelData(previous: unknown, patch: unknown): unknown {
   return Object.fromEntries(entries);
 }
 
-/** Lists bridge-provided panels in plugin settings and previews them in the native renderer. */
+/** Lists bridge-provided panels in the workspace picker and plugin settings and previews them in the native renderer. */
 export function DshGoPluginPanels({ onRunCommand, autoLoad = false, sessionId = '', initialPanel }: { onRunCommand?: () => void; autoLoad?: boolean; sessionId?: string; initialPanel?: DshGoPanel } = {}) {
   const { t, i18n } = useTranslation('settings');
   const locale = i18n.resolvedLanguage ?? i18n.language ?? 'zh-CN';
+  // Filter available panels locally, without requesting their live contents.
+  const [search, setSearch] = useState('');
+  // The host only exposes panels that are ready for use.
   const [panels, setPanels] = useState<Panel[] | null>(null);
   const [preview, setPreview] = useState<{ panel: Panel; content: Preview } | null>(null);
   const [assets, setAssets] = useState<{ pkg: string; images: Record<string, string> } | null>(null);
@@ -342,8 +346,11 @@ export function DshGoPluginPanels({ onRunCommand, autoLoad = false, sessionId = 
     }
   }
 
+  const matching = panels?.filter(panel => [panel.title, panel.id, panel.pkg].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
   return (
     <section className="space-y-2">
+      {Boolean(panels?.length) && <ToolSearch value={search} onChange={setSearch} label={t('catalog.search')} />}
+      {Boolean(panels?.length) && !matching?.length && <p role="status" className="text-sm text-muted-foreground">{t('catalog.noResults')}</p>}
       {(!autoLoad || failed) && <button type="button" className="text-sm underline" disabled={busy} onClick={() => { setBackStack([]); void load(initialPanel); }}>
         {autoLoad ? t('pluginSettings.dshGoRetry', { defaultValue: '重新加载' })
           : t('pluginSettings.dshGoPanels', { defaultValue: 'DSH Go 插件面板' })}
@@ -357,9 +364,9 @@ export function DshGoPluginPanels({ onRunCommand, autoLoad = false, sessionId = 
       {panels?.length === 0 && <p className="text-sm text-muted-foreground">
         {t('pluginSettings.dshGoEmpty', { defaultValue: '没有可用的 DSH Go 插件面板。' })}
       </p>}
-      {Boolean(panels?.length) && <ul className="flex flex-wrap gap-2">
-        {panels?.map(panel => <li key={`${panel.pkg}/${panel.id}`}>
-          <button className="rounded border px-2 py-1 text-sm" type="button" disabled={busy} onClick={() => { setBackStack([]); void load(panel); }}>
+      {Boolean(panels?.length) && <ul className="flex max-h-[26dvh] flex-wrap gap-2 overflow-y-auto overscroll-contain">
+        {matching?.map(panel => <li key={`${panel.pkg}/${panel.id}`}>
+          <button aria-pressed={preview?.panel.id === panel.id && panel.pkg === preview.panel.pkg} className="work-control border px-3 text-sm aria-pressed:bg-muted" type="button" disabled={busy} onClick={() => { setBackStack([]); void load(panel); }}>
             {panel.title}
           </button>
         </li>)}

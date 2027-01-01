@@ -131,6 +131,44 @@ afterEach(() => {
   vi.resetModules();
 });
 
+it('reuses cached pages and checks the tail just once per activation', async () => {
+  const store = createStore(new Map([[SESSION_A, [buildMessage(1, '2026-01-01T00:00:01.000Z')]]]));
+  const session = { id: SESSION_A } as ProjectSession;
+  const { result, rerender } = await renderChatSessionState({ session, store });
+  await act(async () => {});
+  assert.equal(result.current.totalMessages, 1);
+  assert.equal(result.current.isLoadingSessionMessages, false);
+  expect(store.fetchFromServer).not.toHaveBeenCalled();
+  expect(store.refreshLatestFromServer).toHaveBeenCalledTimes(1);
+  rerender({ session, isActive: false });
+  store.isStale.mockReturnValue(true);
+  rerender({ session });
+  await act(async () => {});
+  expect(store.refreshLatestFromServer).toHaveBeenCalledTimes(2);
+});
+
+it('a cold open has one request and a late page cannot reset another session', async () => {
+  const store = createStore(new Map([[SESSION_B, [buildMessage(1, '2026-01-01T00:00:01.000Z')]]]));
+  const cold = { ...store.getSessionSlot(SESSION_A), fetchedAt: 0 };
+  const warm = store.getSessionSlot(SESSION_B);
+  store.getSessionSlot.mockImplementation(id => id === SESSION_A ? cold : warm);
+  let finish!: () => void;
+  store.fetchFromServer.mockImplementation(async () => {
+    Object.assign(cold, { status: 'loading' });
+    await new Promise<void>(resolve => { finish = resolve; });
+    return { ...cold, fetchedAt: 1, total: 100 };
+  });
+  const { result, rerender } = await renderChatSessionState({ session: { id: SESSION_A }, store });
+  assert.equal(result.current.isLoadingSessionMessages, true);
+  expect(store.fetchFromServer).toHaveBeenCalledTimes(1);
+  expect(store.refreshLatestFromServer).not.toHaveBeenCalled();
+  rerender({ session: { id: SESSION_B } });
+  await act(async () => { finish(); });
+  assert.equal(result.current.totalMessages, 1);
+  assert.equal(result.current.isLoadingSessionMessages, false);
+  expect(store.refreshLatestFromServer).toHaveBeenCalledTimes(1);
+});
+
 describe('deferred scroll-to-bottom', () => {
   it('does not yank the view back down when the user scrolls up inside the delay', async () => {
     const messages = new Map<string, NormalizedMessage[]>([

@@ -1,11 +1,11 @@
-import { BookOpen, LayoutDashboard, MessageSquare, Terminal, Folder, GitBranch, ClipboardCheck, MonitorPlay, type LucideIcon } from 'lucide-react';
 import { Fragment } from 'react';
 import type { Dispatch, KeyboardEvent, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Tooltip, PillBar, Pill } from '@/shared/ui';
 import type { AppTab } from '@/shared/types';
-import { usePlugins,PluginIcon } from '@/modules/plugins';
+import { useWorkspaceTabs } from '@/modules/project-workspace/hooks/useWorkspaceTabs';
+import { PluginIcon } from '@/modules/plugins';
 
 type WorkspaceTabsProps = {
   activeTab: AppTab;
@@ -17,48 +17,7 @@ type WorkspaceTabsProps = {
   hideLiveTerminal?: boolean;
 };
 
-type BuiltInTab = {
-  kind: 'builtin';
-  id: AppTab;
-  labelKey: string;
-  icon: LucideIcon;
-};
-
-type PluginTab = {
-  kind: 'plugin';
-  id: AppTab;
-  label: string;
-  pluginName: string;
-  iconFile: string;
-};
-
-type TabDefinition = BuiltInTab | PluginTab;
-
 const GENERAL_TAB_IDS = new Set<AppTab>(['shell', 'papers', 'browser', 'plugin:agent-monitor', 'plugin:web-terminal']);
-
-const BASE_TABS: BuiltInTab[] = [
-  { kind: 'builtin', id: 'overview', labelKey: 'tabs.overview', icon: LayoutDashboard },
-  { kind: 'builtin', id: 'chat',  labelKey: 'tabs.chat',  icon: MessageSquare },
-  { kind: 'builtin', id: 'terminal', labelKey: 'tabs.terminal', icon: Terminal },
-  { kind: 'builtin', id: 'shell', labelKey: 'tabs.shell', icon: Terminal },
-  { kind: 'builtin', id: 'papers', labelKey: 'tabs.papers', icon: BookOpen },
-  { kind: 'builtin', id: 'files', labelKey: 'tabs.files', icon: Folder },
-  { kind: 'builtin', id: 'git',   labelKey: 'tabs.git',   icon: GitBranch },
-];
-
-const BROWSER_TAB: BuiltInTab = {
-  kind: 'builtin',
-  id: 'browser',
-  labelKey: 'tabs.browser',
-  icon: MonitorPlay,
-};
-
-const TASKS_TAB: BuiltInTab = {
-  kind: 'builtin',
-  id: 'tasks',
-  labelKey: 'tabs.tasks',
-  icon: ClipboardCheck,
-};
 
 /** Used by WorkspaceHeader and ProjectSidebarRegion to render their respective workspace and general tool tabs. */
 export default function WorkspaceTabs({
@@ -71,25 +30,7 @@ export default function WorkspaceTabs({
   hideLiveTerminal = false,
 }: WorkspaceTabsProps) {
   const { t } = useTranslation();
-  const { plugins } = usePlugins();
-
-  const builtInTabs: BuiltInTab[] = [
-    ...BASE_TABS.filter((tab) => !hideLiveTerminal || tab.id !== 'terminal'),
-    ...(shouldShowBrowserTab ? [BROWSER_TAB] : []),
-    ...(shouldShowTasksTab ? [TASKS_TAB] : []),
-  ];
-
-  const pluginTabs: PluginTab[] = plugins
-    .filter((p) => p.enabled)
-    .map((p) => ({
-      kind: 'plugin',
-      id: `plugin:${p.name}` as AppTab,
-      label: p.displayName,
-      pluginName: p.name,
-      iconFile: p.icon,
-    }));
-
-  const tabs: TabDefinition[] = [...builtInTabs, ...pluginTabs].filter(
+  const tabs = useWorkspaceTabs({ shouldShowTasksTab, shouldShowBrowserTab, hideLiveTerminal }).filter(
     (tab) => GENERAL_TAB_IDS.has(tab.id) === (placement === 'general'),
   );
   const selectedIndex = tabs.findIndex(({ id }) => id === activeTab);

@@ -156,13 +156,14 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
     setShowFileDropdown(true);
     setSelectedFileIndex(-1);
 
-    const matchingFiles = fileList
-      .filter(
-        (file) =>
-          file.name.toLowerCase().includes(textAfterAt.toLowerCase()) ||
-          file.path.toLowerCase().includes(textAfterAt.toLowerCase()),
-      )
-      .slice(0, 10);
+    const needle = textAfterAt.toLowerCase();
+    const matchingFiles: MentionableFile[] = [];
+    for (const file of fileList) {
+      if (file.name.toLowerCase().includes(needle) || file.path.toLowerCase().includes(needle)) {
+        matchingFiles.push(file);
+        if (matchingFiles.length === 10) break;
+      }
+    }
 
     setFilteredFiles(matchingFiles);
   }, [input, cursorPosition, fileList]);
@@ -197,9 +198,9 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
       if (!text) {
         return '';
       }
-      if (!fileMentionRegex) {
-        return text;
-      }
+      // Plain text is already drawn by the native field. Only duplicate it
+      // in the transparent overlay when there are actual highlights to paint.
+      if (!fileMentionRegex) return '';
 
       const parts = text.split(fileMentionRegex);
       return parts.map((part, index) =>

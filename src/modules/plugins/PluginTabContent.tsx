@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { usePaletteOps } from '@/modules/command-palette';
 import { useTheme } from '@/shared/context/ThemeContext';
 import { api } from '@/shared/api';
 import { usePlugins } from '@/modules/plugins/context/PluginsContext';
@@ -44,24 +45,39 @@ function buildContext(
 }
 
 /** Rendered by the project-workspace module to host a plugin's own UI inside its workspace tab. */
-export default function PluginTabContent({
+export default function PluginTabContent(props: PluginTabContentProps) {
+  const { t } = useTranslation();
+  const { plugins, loading, refreshPlugins } = usePlugins();
+  const { openSettings } = usePaletteOps();
+  // Each attempt gets a separate mount point, even if the previous plugin is still starting.
+  const [attempt, setAttempt] = useState(0);
+  const plugin = plugins.find(item => item.name === props.pluginName);
+  if (loading) return <p role="status" className="p-4 text-sm text-muted-foreground">{t('toolbox.loading')}</p>;
+  if (!plugin?.enabled) return <div className="grid h-full place-content-center justify-items-center gap-3 p-4 text-sm">
+    <p role="status">{t('toolbox.unavailable')}</p>
+    <button className="work-control border px-3" onClick={() => openSettings('plugins')}>{t('toolbox.manage')}</button>
+    <button className="work-control px-3" onClick={() => void refreshPlugins()}>{t('toolbox.retry')}</button>
+  </div>;
+  return <PluginMount {...props} key={JSON.stringify([plugin.name, plugin.entry, plugin.version, attempt])}
+    entryFile={plugin.entry || 'index.js'} retry={() => setAttempt(value => value + 1)} />;
+}
+
+function PluginMount({
   pluginName,
   selectedProject,
   selectedSession,
-}: PluginTabContentProps) {
+  entryFile,
+  retry,
+}: PluginTabContentProps & { entryFile: string; retry: () => void }) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // Keep feedback visible until the external module has actually mounted.
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const { isDarkMode } = useTheme();
-  const { plugins } = usePlugins();
 
   // Stable refs so effects don't need context values in their dep arrays
   const contextRef = useRef<PluginContext>(buildContext(isDarkMode, selectedProject, selectedSession));
   const contextCallbacksRef = useRef<Set<(ctx: PluginContext) => void>>(new Set());
-
-  const moduleRef = useRef<any>(null);
-
-  const plugin = plugins.find(p => p.name === pluginName);
 
   // Keep contextRef current and notify the mounted plugin on every context change
   useEffect(() => {
@@ -74,14 +90,10 @@ export default function PluginTabContent({
   }, [isDarkMode, selectedProject, selectedSession]);
 
   useEffect(() => {
-    // Drop any previous plugin's error before this load attempt starts, so a
-    // stale overlay never covers a different (or successfully loaded) plugin.
-    setLoadError(null);
-    if (!containerRef.current || !plugin?.enabled) return;
-
+    if (!containerRef.current) return;
+    let unmount: ((container: HTMLDivElement) => void) | undefined;
     let active = true;
     const container = containerRef.current;
-    const entryFile = plugin?.entry ?? 'index.js';
     const contextCallbacks = contextCallbacksRef.current;
 
     (async () => {
@@ -91,13 +103,14 @@ export default function PluginTabContent({
         const res = await api.plugins.asset(pluginName, entryFile);
         if (!res.ok) throw new Error(`Failed to fetch plugin (HTTP ${res.status})`);
         const jsText = await res.text();
+        if (!active) return;
         const blob = new Blob([jsText], { type: 'application/javascript' });
         const blobUrl = URL.createObjectURL(blob);
         // @vite-ignore
         const mod = await import(/* @vite-ignore */ blobUrl).finally(() => URL.revokeObjectURL(blobUrl));
         if (!active || !containerRef.current) return;
 
-        moduleRef.current = mod;
+        if (typeof mod.mount !== 'function') throw new Error('Missing plugin mount function');
 
         // The host surface handed to the plugin module, distinct from the
         // app's own `api` client that backs `rpc` below.
@@ -116,35 +129,31 @@ export default function PluginTabContent({
           },
         };
 
-        await mod.mount?.(container, pluginHostApi);
-        if (!active) {
-          try { mod.unmount?.(container); } catch { /* ignore */ }
-          moduleRef.current = null;
-          return;
-        }
+        unmount = mod.unmount;
+        await mod.mount(container, pluginHostApi);
+        if (active) setState('ready');
       } catch (err) {
         if (!active) return;
         console.error(`[Plugin:${pluginName}] Failed to load:`, err);
-        setLoadError(String(err));
+        setState('error');
       }
     })();
 
     return () => {
       active = false;
-      try { moduleRef.current?.unmount?.(container); } catch { /* ignore */ }
+      try { unmount?.(container); } catch { /* ignore */ }
       contextCallbacks.clear();
-      moduleRef.current = null;
     };
-  }, [pluginName, plugin?.entry, plugin?.enabled]); // re-mount when plugin or enabled state changes
+  }, [pluginName, entryFile]);
 
   return (
     <div className="relative h-full w-full overflow-auto">
       <div ref={containerRef} className="h-full w-full overflow-auto" />
-      {loadError && (
-        <div className="absolute inset-0 p-4 text-[13px] text-red-600">
-          {t('common:misc.pluginLoadFailed', { error: loadError })}
-        </div>
-      )}
+      {state !== 'ready' && <div className="absolute inset-0 grid place-content-center justify-items-center gap-3 bg-background p-4 text-sm">
+        {state === 'loading' ? <p role="status" className="text-muted-foreground">{t('toolbox.loading')}</p>
+          : <><p role="alert">{t('toolbox.failed', { name: pluginName })}</p>
+            <button type="button" onClick={retry} className="work-control border px-3">{t('toolbox.retry')}</button></>}
+      </div>}
     </div>
   );
 }

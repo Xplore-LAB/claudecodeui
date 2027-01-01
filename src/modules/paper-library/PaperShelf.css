@@ -1,0 +1,13 @@
+.paper-library { container: library / inline-size; }
+.paper-shelf { display: flex; container: shelf / inline-size; }
+.paper-library[data-reading] .paper-shelf { display: none; }
+@container library (min-width: 72rem) {
+  .paper-library[data-reading] .paper-shelf {
+    display: flex;
+    flex: 0 0 21rem;
+    border-inline-end: 1px solid hsl(var(--border));
+  }
+}
+@container shelf (min-width: 42rem) {
+  .paper-results { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

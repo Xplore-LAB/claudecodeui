@@ -86,6 +86,8 @@ const header = (activeTab: AppTab) => (
       selectedProject={PROJECT}
       selectedSession={null}
       shouldShowTasksTab={false}
+      shouldShowBrowserTab={false}
+      onManagePlugins={() => undefined}
       isMobile={false}
       onMenuClick={() => undefined}
       onRenameSession={async () => true}
